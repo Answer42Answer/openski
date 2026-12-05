@@ -37,6 +37,14 @@ interface MixamoRig {
   stanceGroup: THREE.Group; // unified Regular<->Goofy / Forward<->Switch pivot (rotates body + board together!)
   bodyYawGroup: THREE.Group;
   bodyMeshes: THREE.Object3D[]; // hidden in First-Person POV while keeping skis, snowboard & ski poles 100% visible!
+  sharedSkeleton?: THREE.Skeleton;
+  anchorSkinnedMesh?: THREE.SkinnedMesh;
+  boneUniformData: Float32Array;
+  boneUniformRef: { value: Float32Array };
+  boneTexRing: THREE.DataTexture[];
+  boneTexRingIdx: number;
+  syncedThisStep: boolean;
+  depthMaterial?: THREE.MeshDepthMaterial;
   packNode?: THREE.Object3D;
   bones: Record<string, THREE.Bone>;
   restQuats: Record<string, THREE.Quaternion>;
@@ -139,6 +147,9 @@ export class SkiCharacterRig {
   private tmpQuat3 = new THREE.Quaternion();
   private tmpBodyQuatInv = new THREE.Quaternion();
   private tmpInvMat = new THREE.Matrix4();
+  private tmpInvMeshWorld = new THREE.Matrix4();
+  private tmpBoneOffset = new THREE.Matrix4();
+  private readonly identityMat = new THREE.Matrix4();
   private tmpHandL = new THREE.Vector3();
   private tmpHandR = new THREE.Vector3();
   private tmpTipPos = new THREE.Vector3();
@@ -253,6 +264,7 @@ export class SkiCharacterRig {
     const bones: Record<string, THREE.Bone> = {};
     const restQuats: Record<string, THREE.Quaternion> = {};
     const bodyMeshes: THREE.Object3D[] = [];
+    const skinnedMeshes: THREE.SkinnedMesh[] = [];
 
     scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -262,6 +274,9 @@ export class SkiCharacterRig {
         mesh.frustumCulled = false;
         mesh.material = this.upgradeGarmentMaterial(mesh.material as THREE.Material);
         bodyMeshes.push(mesh);
+        if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+          skinnedMeshes.push(mesh as THREE.SkinnedMesh);
+        }
       }
       if ((obj as THREE.Bone).isBone) {
         const b = obj as THREE.Bone;
@@ -270,6 +285,55 @@ export class SkiCharacterRig {
         restQuats[shortName] = b.quaternion.clone();
       }
     });
+
+    // Unify all 19 garment SkinnedMesh primitives onto ONE shared Skeleton with Rig-Local Uniform Skinning:
+    // 1. Eliminates 19x duplicated Skeletons & per-frame RGBA32F DataTexture gl.texSubImage2D uploads created by SkeletonUtils.clone(),
+    //    which hit a TBDR GPU texture-pipelining race on mobile WebKit/ANGLE/Metal & Adreno/Mali (stale frame N-1 boneTexture +
+    //    frame N inline bindMatrixInverse -> 1m protagonist body snap at 110 km/h while snowboard & '42' pack stayed rock-solid!).
+    // 2. Pre-cancels mesh world transform on CPU in float64 (`inv(mesh.matrixWorld) * bone.matrixWorld * boneInverse`) with
+    //    DetachedBindMode identity bindMatrix, so bone matrices hold ONLY local pose offsets (zero ±1500m world translation!).
+    const anchorSkinnedMesh = skinnedMeshes[0];
+    const sharedSkeleton = anchorSkinnedMesh?.skeleton;
+    const boneCount = Math.max(1, sharedSkeleton ? sharedSkeleton.bones.length : 49);
+    const boneUniformData = new Float32Array(boneCount * 16);
+    for (let i = 0; i < boneCount; i++) {
+      this.identityMat.toArray(boneUniformData, i * 16);
+    }
+    const boneUniformRef = { value: boneUniformData };
+
+    const boneTexRing: THREE.DataTexture[] = [];
+    let depthMaterial: THREE.MeshDepthMaterial | undefined;
+
+    if (sharedSkeleton && anchorSkinnedMesh) {
+      let texSide = Math.ceil(Math.sqrt(boneCount * 4) / 4) * 4;
+      texSide = Math.max(texSide, 4);
+      for (let r = 0; r < 4; r++) {
+        const buf = new Float32Array(texSide * texSide * 4);
+        buf.set(boneUniformData);
+        const tex = new THREE.DataTexture(buf, texSide, texSide, THREE.RGBAFormat, THREE.FloatType);
+        tex.needsUpdate = true;
+        boneTexRing.push(tex);
+      }
+      sharedSkeleton.boneMatrices = boneTexRing[0].image.data as Float32Array;
+      sharedSkeleton.boneTexture = boneTexRing[0];
+
+      depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+      this.injectUniformSkinning(depthMaterial, boneCount, boneUniformRef);
+
+      for (const sm of skinnedMeshes) {
+        if (sm.skeleton !== sharedSkeleton) {
+          sm.bind(sharedSkeleton, this.identityMat);
+        }
+        sm.bindMode = THREE.DetachedBindMode;
+        sm.bindMatrix.identity();
+        sm.bindMatrixInverse.identity();
+        sm.customDepthMaterial = depthMaterial;
+        const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
+        for (const m of mats) {
+          this.injectUniformSkinning(m, boneCount, boneUniformRef);
+        }
+      }
+    }
 
     const restHipsPos = bones.Hips ? bones.Hips.position.clone() : new THREE.Vector3(0, 0, 106);
 
@@ -313,6 +377,14 @@ export class SkiCharacterRig {
       stanceGroup,
       bodyYawGroup,
       bodyMeshes,
+      sharedSkeleton,
+      anchorSkinnedMesh,
+      boneUniformData,
+      boneUniformRef,
+      boneTexRing,
+      boneTexRingIdx: 0,
+      syncedThisStep: false,
+      depthMaterial,
       packNode,
       bones,
       restQuats,
@@ -320,6 +392,16 @@ export class SkiCharacterRig {
       restFootBodyQuatL,
       restFootBodyQuatR,
     };
+
+    if (sharedSkeleton) {
+      sharedSkeleton.update = () => {
+        if (rig.syncedThisStep) {
+          rig.syncedThisStep = false;
+          return;
+        }
+        this.syncRigSkinning(rig);
+      };
+    }
 
     if (style === 'ski' && skisScene) {
       skisScene.traverse((c) => {
@@ -372,7 +454,84 @@ export class SkiCharacterRig {
       rig.boardGroup = boardScene;
     }
 
+    wrapper.updateMatrixWorld(true);
+    this.syncRigSkinning(rig);
+
     return rig;
+  }
+
+  /**
+   * Replaces Three.js's `sampler2D boneTexture` (`texelFetch` on an in-place mutated RGBA32F DataTexture)
+   * with direct inline WebGL command-buffer `uniform mat4 uBoneMats[N]` skinning in rig-local space.
+   */
+  private injectUniformSkinning(
+    mat: THREE.Material,
+    boneCount: number,
+    boneUniformRef: { value: Float32Array }
+  ): void {
+    const prevKey = mat.customProgramCacheKey?.bind(mat);
+    mat.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}_rigLocalSkin_${boneCount}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uBoneMats = boneUniformRef;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <skinning_pars_vertex>',
+        `#ifdef USE_SKINNING
+          const mat4 bindMatrix = mat4( 1.0 );
+          const mat4 bindMatrixInverse = mat4( 1.0 );
+          uniform mat4 uBoneMats[ ${boneCount} ];
+          mat4 getBoneMatrix( const in float i ) {
+            int idx = clamp( int( i ), 0, ${boneCount - 1} );
+            return uBoneMats[ idx ];
+          }
+        #endif`
+      );
+    };
+  }
+
+  /**
+   * Computes all 49 Mixamo bone skinning matrices strictly in rig-local space (`inv(mesh.matrixWorld) * bone.matrixWorld * boneInverse`)
+   * using 64-bit JS floats, completely stripping out world coordinates (±1500m) and updating both the inline uniform buffer
+   * and a 4-way rotating DataTexture ring (for desktop GTAO overrideMaterial passes).
+   */
+  private syncRigSkinning(rig: MixamoRig): void {
+    const skel = rig.sharedSkeleton;
+    const anchor = rig.anchorSkinnedMesh;
+    if (!skel || !anchor) return;
+
+    this.tmpInvMeshWorld.copy(anchor.matrixWorld).invert();
+    const bones = skel.bones;
+    const boneInverses = skel.boneInverses;
+    const out = rig.boneUniformData;
+
+    for (let i = 0, il = bones.length; i < il; i++) {
+      const boneWorld = bones[i] ? bones[i].matrixWorld : this.identityMat;
+      this.tmpBoneOffset.copy(this.tmpInvMeshWorld).multiply(boneWorld).multiply(boneInverses[i]);
+      this.tmpBoneOffset.toArray(out, i * 16);
+    }
+
+    if (rig.boneTexRing.length > 0) {
+      rig.boneTexRingIdx = (rig.boneTexRingIdx + 1) % rig.boneTexRing.length;
+      const ringTex = rig.boneTexRing[rig.boneTexRingIdx];
+      (ringTex.image.data as Float32Array).set(out);
+      ringTex.needsUpdate = true;
+      skel.boneMatrices = ringTex.image.data as Float32Array;
+      skel.boneTexture = ringTex;
+    }
+  }
+
+  public dispose(): void {
+    this.fabricBumpMap.dispose();
+    const shadowMat = this.contactShadow.material as THREE.MeshBasicMaterial;
+    shadowMat.map?.dispose();
+    shadowMat.dispose();
+    this.contactShadow.geometry.dispose();
+    for (const rig of [this.skierRig, this.boarderRig]) {
+      if (!rig) continue;
+      rig.depthMaterial?.dispose();
+      for (const tex of rig.boneTexRing) {
+        tex.dispose();
+      }
+    }
   }
 
   /** Upgrades imported GLB materials into tactile Physical Gore-Tex Ripstop, Clearcoat MIPS Helmet & Iridescent Mirrored Goggles! */
@@ -734,6 +893,15 @@ export class SkiCharacterRig {
     }
     this.wasAirborne = inp.airborne;
     this.stanceInitialized = true;
+
+    // Flush full character hierarchy world matrices AFTER bodyYawGroup & trickGroup offsets are finalized,
+    // and pre-compute rig-local bone uniform matrices so First-Person camera, Shadow pass, and Main pass stay 100% coherent!
+    this.container.updateMatrixWorld(true);
+    const activeRig = this.style === 'ski' ? this.skierRig : this.boarderRig;
+    if (activeRig) {
+      this.syncRigSkinning(activeRig);
+      activeRig.syncedThisStep = true;
+    }
   }
 
   private animateSkier(

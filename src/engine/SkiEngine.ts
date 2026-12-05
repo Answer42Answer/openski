@@ -2151,6 +2151,7 @@ export class SkiEngine {
     });
     if (this.terrain.splatTexture) this.terrain.splatTexture.dispose();
     if (this.terrain.snowNormalMap) this.terrain.snowNormalMap.dispose();
+    this.character.dispose();
     this.controls.dispose();
     this.postFX.dispose();
     this.atmosphere.dispose();

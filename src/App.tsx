@@ -45,6 +45,7 @@ import type {
   WeatherMode,
 } from './types';
 import { DIFFICULTY_INFO } from './types';
+import { installDebugBridge } from './utils/debugBridge';
 import { TopBar } from './components/TopBar';
 import { TrailSidebar } from './components/TrailSidebar';
 import { PreviewControls } from './components/PreviewControls';
@@ -152,6 +153,7 @@ export function App() {
   const [cameraMode, setCameraMode] = useState<CameraMode>('third');
   const [heatmap, setHeatmap] = useState(false);
   const [goggleRim, setGoggleRim] = useState(false);
+  const [ambientOcclusion, setAmbientOcclusion] = useState(true);
   const [bgmTrackId, setBgmTrackId] = useState<BgmTrackId>('sunset_dreams');
   const [muted, setMuted] = useState(false);
   const [autoCruise, setAutoCruise] = useState(false);
@@ -271,6 +273,8 @@ export function App() {
     const sharedAudio = getSharedAudio();
     sharedAudio.onTrackChange = (tid) => setBgmTrackId(tid);
     const hostEl = canvasHostRef.current;
+    const q = new URLSearchParams(window.location.search);
+    const qTod = q.get('tod') as TimeOfDay | null;
 
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Tab') {
@@ -309,6 +313,29 @@ export function App() {
                 }));
               }
               setLoading(false);
+
+              // QA deep-link automation: ?resort=..&tod=..&cam=..&outfit=..&style=..&weather=..&autostart=1&trail=..&progress=0.2&cruise=1&freeze=1
+              const qCam = q.get('cam') as CameraMode | null;
+              if (qCam) created.setCameraMode(qCam);
+              const qOutfit = q.get('outfit') as OutfitId | null;
+              if (qOutfit) created.setOutfit(qOutfit, false);
+              const qStyle = q.get('style') as RideStyle | null;
+              if (qStyle) created.setRideStyle(qStyle);
+              const qWeather = q.get('weather') as WeatherMode | null;
+              if (qWeather) created.setWeatherMode(qWeather);
+              if (q.get('autostart') === '1') {
+                const qTrail = q.get('trail');
+                const trail = qTrail ? data.trails.find((t) => t.name === qTrail || t.id === qTrail) : def;
+                setMode('ski');
+                setDrawerOpen(false);
+                created.startSkiing(trail ?? def, Number(q.get('progress') ?? 0.04), q.get('cruise') === '1');
+                if (q.get('freeze') === '1') {
+                  window.setTimeout(() => created.setPaused(true), Number(q.get('freezeDelay') ?? 1500));
+                }
+              } else if (q.get('freeze') === '1') {
+                created.setPaused(true);
+              }
+              created.setAmbientOcclusion(ambientOcclusion);
             },
             onTelemetry: (t) => setTelemetry(t),
             onPinsUpdate: (p) => setPins(p),
@@ -341,7 +368,7 @@ export function App() {
             initialRideStyle: rideStyle,
             initialStance: stance,
             initialOutfit: outfitId,
-            initialTimeOfDay: defaultResortTimeOfDay(activeResortMeta.id),
+            initialTimeOfDay: qTod ?? defaultResortTimeOfDay(activeResortMeta.id),
             initialWeatherMode: weatherMode,
             initialCrowdLevel: crowdLevel,
             initialHeatmap: heatmap,
@@ -349,6 +376,7 @@ export function App() {
         );
         engine = created;
         engineRef.current = created;
+        installDebugBridge(created);
         document.title = `${activeResortMeta.name} · OpenSki`;
 
         created.init().catch((err) => {
@@ -1001,6 +1029,21 @@ export function App() {
                 }`}
               >
                 {heatmap ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-white/80">环境光遮蔽 (GTAO)</span>
+              <button
+                onClick={() => {
+                  const next = !ambientOcclusion;
+                  setAmbientOcclusion(next);
+                  engineRef.current?.setAmbientOcclusion(next);
+                }}
+                className={`px-3 py-1 text-[10px] font-mono font-bold transition ${
+                  ambientOcclusion ? 'bg-white text-[#0a0c10]' : 'game-btn'
+                }`}
+              >
+                {ambientOcclusion ? 'ON' : 'OFF'}
               </button>
             </div>
             <div className="flex items-center justify-between">

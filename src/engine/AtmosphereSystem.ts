@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import type { LiveWeatherInfo, TimeOfDay } from '../types';
+import type { HeightFieldSource } from './TerrainLightBaker';
+import { createNeutralLightTexture } from './TerrainLighting';
+import { setEnvironmentTexture } from './EnvReflections';
 
 export interface AtmospherePreset {
   elevation: number;
@@ -21,6 +24,12 @@ export interface AtmospherePreset {
   cloudTint: number;
   cloudRim: number;
   cloudOpacity: number;
+  /**
+   * Scene-wide sky-environment (IBL) intensity. Kept low on purpose: a physically bright sky PMREM floods
+   * the snow with ambient light and flattens the whole frame. Glossy materials opt into strong reflections
+   * separately (see EnvReflections.ts).
+   */
+  envIntensity: number;
 }
 
 const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
@@ -32,17 +41,19 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     mieCoefficient: 0.0045,
     mieDirectionalG: 0.82,
     sunColor: 0xffdeb8,
-    sunIntensity: 2.6,
-    hemiSky: 0x6ea0e8,
-    hemiGround: 0x3b4d6e,
-    hemiIntensity: 0.72,
+    sunIntensity: 3.4,
+    // Soft alpine sky + snow bounce fill: keeps shadows luminous blue-grey without over-brightening protagonist or snow
+    hemiSky: 0x8fb4e4,
+    hemiGround: 0x6c82a4,
+    hemiIntensity: 1.28,
     fogColor: 0xb8cfe8,
     fogDensity: 0.00008,
-    exposure: 0.84,
+    exposure: 0.86,
     nightFactor: 0.0,
     cloudTint: 0xeaf2fc,
     cloudRim: 0xffd7a8,
     cloudOpacity: 0.72,
+    envIntensity: 0.18,
   },
   noon: {
     elevation: 36,
@@ -52,17 +63,18 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     mieCoefficient: 0.0018,
     mieDirectionalG: 0.80,
     sunColor: 0xfff8eb,
-    sunIntensity: 2.75,
-    hemiSky: 0x4f8ee8,
-    hemiGround: 0x3d5478,
-    hemiIntensity: 0.76,
+    sunIntensity: 3.6,
+    hemiSky: 0x8cb4e8,
+    hemiGround: 0x6f87ab,
+    hemiIntensity: 1.35,
     fogColor: 0x99bfe6,
     fogDensity: 0.000046,
-    exposure: 0.82,
+    exposure: 0.84,
     nightFactor: 0.0,
     cloudTint: 0xf4f8ff,
     cloudRim: 0xffffff,
     cloudOpacity: 0.52,
+    envIntensity: 0.18,
   },
   sunset: {
     elevation: 4.5,
@@ -71,18 +83,19 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     rayleigh: 3.1,
     mieCoefficient: 0.0085,
     mieDirectionalG: 0.90,
-    sunColor: 0xff8e3c,
-    sunIntensity: 3.15,
-    hemiSky: 0x5d77bf,
-    hemiGround: 0x2e2948,
-    hemiIntensity: 0.72,
+    sunColor: 0xff9b4e,
+    sunIntensity: 2.95,
+    hemiSky: 0x8ea0d0,
+    hemiGround: 0x766c8e,
+    hemiIntensity: 1.42,
     fogColor: 0xc99482,
     fogDensity: 0.000060,
-    exposure: 0.88,
+    exposure: 0.92,
     nightFactor: 0.36,
     cloudTint: 0x56608a,
     cloudRim: 0xff8538,
     cloudOpacity: 0.72,
+    envIntensity: 0.24,
   },
   night: {
     elevation: -8,
@@ -92,10 +105,10 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     mieCoefficient: 0.002,
     mieDirectionalG: 0.7,
     sunColor: 0x5d84c9,
-    sunIntensity: 0.42, // Deep starry moonlight off-piste -> dramatic contrast against blazing floodlit pistes!
-    hemiSky: 0x16294a,
-    hemiGround: 0x060b14,
-    hemiIntensity: 0.24,
+    sunIntensity: 0.62, // Deep starry moonlight off-piste -> crisp contrast against floodlit pistes
+    hemiSky: 0x1a3158,
+    hemiGround: 0x0d172a,
+    hemiIntensity: 0.42,
     fogColor: 0x060c18,
     fogDensity: 0.000125,
     exposure: 1.06,
@@ -103,6 +116,7 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     cloudTint: 0x0e192e,
     cloudRim: 0x2b436e,
     cloudOpacity: 0.30,
+    envIntensity: 0.10,
   },
 };
 
@@ -157,7 +171,14 @@ export class AtmosphereSystem {
     uFogColor: { value: THREE.Color };
     uWaterLevelY: { value: number };
     uBaseElev: { value: number };
+    uOuterSunVis: { value: THREE.Texture };
+    uOuterSkyVis: { value: THREE.Texture };
+    uOuterBounds: { value: THREE.Vector4 };
+    uOuterLightStrength: { value: number };
   };
+  private outerHeights: Float32Array | null = null;
+  private outerGridSize = 0;
+  private outerWorldSize = 0;
   private pmrem: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
   public nightFactor = 0.42;
@@ -179,6 +200,7 @@ export class AtmosphereSystem {
 
     this.sky = new Sky();
     this.sky.scale.setScalar(28000);
+    this.sky.userData.noAO = true;
     scene.add(this.sky);
 
     // 4K Razor-Sharp Shadow Map on desktop; 1K fast shadow map on mobile GPUs
@@ -210,9 +232,11 @@ export class AtmosphereSystem {
       uAltFactor: { value: 0.2 },
     };
     this.sunsetDome = this.buildSunsetHorizonDome();
+    this.sunsetDome.userData.noAO = true;
     scene.add(this.sunsetDome);
 
     this.sunGlow = this.buildSunGlow();
+    this.sunGlow.userData.noAO = true;
     scene.add(this.sunGlow);
 
     this.cloudUniforms = {
@@ -224,6 +248,7 @@ export class AtmosphereSystem {
       uSunsetStrength: { value: 1.0 },
     };
     this.cloudDome = this.buildCloudDome();
+    this.cloudDome.userData.noAO = true;
     scene.add(this.cloudDome);
 
     this.peakUniforms = {
@@ -234,6 +259,10 @@ export class AtmosphereSystem {
       uFogColor: { value: new THREE.Color(0xc99482) },
       uWaterLevelY: { value: -99999.0 },
       uBaseElev: { value: 865.0 },
+      uOuterSunVis: { value: createNeutralLightTexture() },
+      uOuterSkyVis: { value: createNeutralLightTexture() },
+      uOuterBounds: { value: new THREE.Vector4(-28000, -28000, 56000, 56000) },
+      uOuterLightStrength: { value: 1.0 },
     };
     this.horizonPeaks = new THREE.Group();
     scene.add(this.horizonPeaks);
@@ -302,9 +331,11 @@ export class AtmosphereSystem {
           vec3 skyGrad = mix(horizonCol, roseMagenta * 0.95, clamp(d.y * 2.8, 0.0, 1.0));
           skyGrad = mix(skyGrad, cobaltBlueHour, zenithBand);
 
-          float sunCore = smoothstep(0.9992, 0.99988, sunDot) * 1.65;
-          float sunAureole = pow(max(sunDot, 0.0001), 24.0) * 0.52 + pow(max(sunDot, 0.0001), 5.0) * 0.22;
-          vec3 sunsetCol = skyGrad + vec3(1.35, 0.62, 0.16) * (sunCore + sunAureole);
+          // Soft molten-gold solar orb + silky radial Mie aureole (zero hard edge or bloom clipping)
+          float sunCore = smoothstep(0.99935, 0.99988, sunDot) * 1.45;
+          float sunInnerHalo = pow(max(sunDot, 0.0001), 96.0) * 0.58;
+          float sunAureole = pow(max(sunDot, 0.0001), 22.0) * 0.44 + pow(max(sunDot, 0.0001), 5.0) * 0.20;
+          vec3 sunsetCol = skyGrad + vec3(1.32, 0.66, 0.22) * (sunCore + sunInnerHalo + sunAureole);
 
           float sunsetAlpha = clamp((hBand * (0.88 + 0.12 * solarFocus) + midBand * 0.72 + zenithBand * 0.78 + sunAureole * 0.45) * uSunsetStrength, 0.0, 0.98);
           vec3 finalCol = mix(dayCol, sunsetCol, clamp(uSunsetStrength, 0.0, 1.0));
@@ -440,6 +471,16 @@ export class AtmosphereSystem {
       const halfOuter = meta.outerWorldSize * 0.5;
       const innerHalf = meta.innerWorldSize * 0.5;
 
+      // Keep a float copy of the real outer DEM for the GPU macro-light bake (56 km horizon shadows + AO).
+      const outerH = new Float32Array(gs * gs);
+      for (let i = 0; i < gs * gs; i++) {
+        outerH[i] = meta.minElev + (u16[i] / 65535.0) * span - meta.baseElev;
+      }
+      this.outerHeights = outerH;
+      this.outerGridSize = gs;
+      this.outerWorldSize = meta.outerWorldSize;
+      this.peakUniforms.uOuterBounds.value.set(-halfOuter, -halfOuter, meta.outerWorldSize, meta.outerWorldSize);
+
       const positions = new Float32Array(gs * gs * 3);
       const indices: number[] = [];
 
@@ -516,6 +557,10 @@ export class AtmosphereSystem {
           uniform vec3 uFogColor;
           uniform float uWaterLevelY;
           uniform float uBaseElev;
+          uniform sampler2D uOuterSunVis;
+          uniform sampler2D uOuterSkyVis;
+          uniform vec4 uOuterBounds;
+          uniform float uOuterLightStrength;
           varying vec3 vNormalW;
           varying vec3 vWorldPos;
 
@@ -578,11 +623,15 @@ export class AtmosphereSystem {
             }
 
             float ndl = max(dot(n, sDir), 0.0);
+            vec2 oUv = clamp((vWorldPos.xz - uOuterBounds.xy) / uOuterBounds.zw, 0.0, 1.0);
+            float oSun = mix(1.0, texture2D(uOuterSunVis, oUv).r, uOuterLightStrength);
+            float oSky = mix(1.0, texture2D(uOuterSkyVis, oUv).r * 1.5, uOuterLightStrength);
             vec3 shadowAmbient = mix(vec3(0.32, 0.44, 0.64), vec3(0.06, 0.09, 0.17), uNightFactor);
             shadowAmbient = mix(shadowAmbient, vec3(0.28, 0.28, 0.48), uSunsetStrength * 0.62);
+            shadowAmbient *= mix(1.0, oSky, 0.9);
 
             vec3 sunTint = mix(uSunColor, vec3(1.0, 0.54, 0.30), uSunsetStrength * 0.55);
-            float sunCatch = ndl * (1.0 - uNightFactor * 0.86);
+            float sunCatch = ndl * (1.0 - uNightFactor * 0.86) * oSun;
             vec3 lit = albedo * (shadowAmbient + sunTint * sunCatch * (1.18 + uSunsetStrength * 0.55));
 
             // Natural atmospheric aerial perspective over 5km..28km
@@ -611,6 +660,30 @@ export class AtmosphereSystem {
 
   public update(elapsed: number): void {
     this.cloudUniforms.uTime.value = elapsed;
+  }
+
+  /** Real outer 56 km DEM as a heightfield source for the GPU macro-light bake (null until loaded). */
+  public getOuterHeightFieldSource(): HeightFieldSource | null {
+    if (!this.outerHeights) return null;
+    const half = this.outerWorldSize * 0.5;
+    return {
+      heights: this.outerHeights,
+      gridSize: this.outerGridSize,
+      worldSize: this.outerWorldSize,
+      minX: -half,
+      minZ: -half,
+    };
+  }
+
+  /** Hand the baked outer-vista light masks to the horizon-peak shader. */
+  public setOuterLightTextures(sunVis: THREE.Texture, skyVis: THREE.Texture): void {
+    this.peakUniforms.uOuterSunVis.value = sunVis;
+    this.peakUniforms.uOuterSkyVis.value = skyVis;
+  }
+
+  /** QA toggle for the baked outer-vista light terms (1 = on, 0 = off). */
+  public setOuterLightStrength(strength: number): void {
+    this.peakUniforms.uOuterLightStrength.value = strength;
   }
 
   public setShadowFrustum(halfExtent: number): void {
@@ -736,11 +809,11 @@ export class AtmosphereSystem {
       (this.starField.material as THREE.PointsMaterial).opacity = mode === 'sunset' ? 0.22 : 0.0;
       this.sunGlow.visible = true;
       this.sunGlow.position.copy(sunPos).multiplyScalar(12000);
-      const glowScale = mode === 'sunset' ? 1650 : 1800;
+      const glowScale = mode === 'sunset' ? 1950 : 1800;
       this.sunGlow.scale.set(glowScale, glowScale, 1);
       const glowMat = this.sunGlow.material as THREE.SpriteMaterial;
-      glowMat.color.setHex(mode === 'sunset' ? 0xff7b29 : 0xffffff);
-      glowMat.opacity = mode === 'sunset' ? 0.52 : 0.88;
+      glowMat.color.setHex(mode === 'sunset' ? 0xff9244 : 0xffffff);
+      glowMat.opacity = mode === 'sunset' ? 0.42 : 0.76;
     }
 
     const sunsetStr = mode === 'sunset' ? 1.0 : mode === 'morning' ? 0.30 : 0.0;
@@ -790,6 +863,8 @@ export class AtmosphereSystem {
     }
     this.envRT = this.pmrem.fromScene(envScene, 0.04);
     this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = p.envIntensity;
+    setEnvironmentTexture(this.envRT.texture);
     if (this.activeWeather) {
       this.applyWeather(this.activeWeather);
     }

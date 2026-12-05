@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { OutfitId, RideStyle, StanceMode, TechniqueMode } from '../types';
 import { createTechnicalFabricBumpMap, getOutfitPreset } from './WardrobeSystem';
+import { registerReflectiveMaterial } from './EnvReflections';
 import { assetUrl } from '../utils/assetUrl';
 import { loadGltfWithProgress } from '../utils/assetLoader';
 
@@ -370,60 +371,68 @@ export class SkiCharacterRig {
     const std = mat as THREE.MeshStandardMaterial;
     const name = std.name || '';
     if (name.includes('Mat_GoggleLens')) {
-      return new THREE.MeshPhysicalMaterial({
-        name,
-        color: 0xff8c1a,
-        metalness: 0.94,
-        roughness: 0.04,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.03,
-        iridescence: 0.48,
-        iridescenceIOR: 1.45,
-        envMapIntensity: 2.2,
-      });
+      return registerReflectiveMaterial(
+        new THREE.MeshPhysicalMaterial({
+          name,
+          color: 0xff8c1a,
+          metalness: 0.94,
+          roughness: 0.04,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.03,
+          iridescence: 0.48,
+          iridescenceIOR: 1.45,
+          envMapIntensity: 1.65,
+        }),
+        1.65
+      );
     }
     if (name.includes('Mat_HelmetShell')) {
-      return new THREE.MeshPhysicalMaterial({
-        name,
-        color: 0x14171f,
-        metalness: 0.14,
-        roughness: 0.20,
-        clearcoat: 0.82,
-        clearcoatRoughness: 0.10,
-        envMapIntensity: 1.35,
-      });
+      return registerReflectiveMaterial(
+        new THREE.MeshPhysicalMaterial({
+          name,
+          color: 0x14171f,
+          metalness: 0.14,
+          roughness: 0.24,
+          clearcoat: 0.72,
+          clearcoatRoughness: 0.14,
+          envMapIntensity: 0.85,
+        }),
+        0.85
+      );
     }
     if (name.includes('Mat_FaceSkin')) {
       return new THREE.MeshPhysicalMaterial({
         name,
         color: 0xe2af90,
-        roughness: 0.56,
+        roughness: 0.62,
         metalness: 0.0,
-        clearcoat: 0.06,
-        sheen: 0.22,
-        sheenRoughness: 0.75,
+        clearcoat: 0.04,
+        sheen: 0.18,
+        sheenRoughness: 0.78,
         sheenColor: new THREE.Color(0xffdfd0),
+        envMapIntensity: 0.28,
       });
     }
     const isFabric = name.includes('Jacket') || name.includes('SnowPants');
     const hasNormal = Boolean(std.normalMap);
+    // Keep matte alpine Gore-Tex fabric on the natural low-intensity scene environment (NOT full-strength sky mirror envMap!)
     return new THREE.MeshPhysicalMaterial({
       name,
       side: isFabric ? THREE.DoubleSide : THREE.FrontSide,
       color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
       map: std.map || null,
       normalMap: std.normalMap || null,
-      normalScale: new THREE.Vector2(1.32, 1.32),
+      normalScale: new THREE.Vector2(1.25, 1.25),
       bumpMap: !hasNormal && isFabric ? this.fabricBumpMap : null,
       bumpScale: !hasNormal && isFabric ? 0.009 : 0,
-      roughness: 0.52,
-      metalness: 0.04,
-      clearcoat: isFabric ? 0.14 : 0.20,
-      clearcoatRoughness: 0.48,
-      sheen: isFabric ? 0.38 : 0.12,
-      sheenRoughness: 0.68,
+      roughness: isFabric ? 0.68 : 0.54,
+      metalness: 0.02,
+      clearcoat: isFabric ? 0.04 : 0.12,
+      clearcoatRoughness: 0.58,
+      sheen: isFabric ? 0.20 : 0.08,
+      sheenRoughness: 0.78,
       sheenColor: new THREE.Color(0xdbeafe),
-      envMapIntensity: 1.05,
+      envMapIntensity: isFabric ? 0.32 : 0.45,
     });
   }
 

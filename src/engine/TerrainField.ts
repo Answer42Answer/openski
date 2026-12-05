@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { TerrainMeta, TrailData } from '../types';
 import { createHighResSnowNormalMap } from './PBRTextures';
+import { patchMaterialWithTerrainLight } from './TerrainLighting';
+import type { HeightFieldSource } from './TerrainLightBaker';
 import {
   fetchArrayBufferWithProgress,
   fetchImageWithProgress,
@@ -111,6 +113,7 @@ export class TerrainField {
     uSunDir: { value: THREE.Vector3 };
     uSunColor: { value: THREE.Color };
     uSnowSparkleTime: { value: number };
+    uAlbedoScale: { value: number };
   };
 
   constructor(mobilePerf = false) {
@@ -130,6 +133,9 @@ export class TerrainField {
       uSunDir: { value: new THREE.Vector3(-0.9, 0.16, 0.15).normalize() },
       uSunColor: { value: new THREE.Color(0xff9b48) },
       uSnowSparkleTime: { value: 0.0 },
+      // Snow albedo calibration: real fresh snow is ~0.9, but games keep it lower so sunlit pistes keep
+      // their corduroy detail and leave headroom for sparkle, specular glints and shadow contrast.
+      uAlbedoScale: { value: 0.88 },
     };
   }
 
@@ -219,6 +225,21 @@ export class TerrainField {
 
   public setHeightOverride(fn: (x: number, z: number, baseH: number) => number): void {
     this.heightOverride = fn;
+  }
+
+  /**
+   * Raw DEM heights as a heightfield source for the GPU light baker
+   * (soft sun shadows + sky-visibility ambient occlusion over the whole mountain).
+   */
+  public getHeightFieldSource(): HeightFieldSource {
+    const half = this.meta.worldSize * 0.5;
+    return {
+      heights: this.heights,
+      gridSize: this.meta.gridSize,
+      worldSize: this.meta.worldSize,
+      minX: -half,
+      minZ: -half,
+    };
   }
 
   /** Raw 1025x1025 DEM height sample */
@@ -726,6 +747,7 @@ export class TerrainField {
       shader.uniforms.uSunDir = this.shaderUniforms.uSunDir;
       shader.uniforms.uSunColor = this.shaderUniforms.uSunColor;
       shader.uniforms.uSnowSparkleTime = this.shaderUniforms.uSnowSparkleTime;
+      shader.uniforms.uAlbedoScale = this.shaderUniforms.uAlbedoScale;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -756,6 +778,7 @@ export class TerrainField {
           uniform vec3 uSunDir;
           uniform vec3 uSunColor;
           uniform float uSnowSparkleTime;
+          uniform float uAlbedoScale;
           varying vec3 vWorldPos;
           varying vec3 vWorldNorm;
 
@@ -821,26 +844,20 @@ export class TerrainField {
           float puffMix = clamp(nMacro * 0.34 + nMid * 0.24 + pPillow * 0.34 + (pMicroGrain - 0.5) * 0.14, 0.0, 1.0);
           vec3 powderSnow = mix(powderHollow, powderPuff, puffMix);
 
-          // 2. GROOMED PISTE CORDUROY ("机压面条雪"): curve-aligned combed ribs + 4.8m Prinoth snowcat lanes (100% fwidth AA!)
+          // 2. GROOMED PISTE CORDUROY ("机压面条雪"): pure, uniform curve-aligned combed ribs (100% fwidth AA, ZERO coarse zebra lane bands!)
           float cordPhase = signedLat * 27.0; // ~23cm combed snowcat corduroy rib spacing!
-          float cordAA = (1.0 - smoothstep(0.40, 1.55, fwidth(cordPhase))) * (1.0 - smoothstep(11.0, 52.0, camD)) * smoothstep(0.18, 0.62, flowPiste);
+          float cordAA = (1.0 - smoothstep(0.40, 1.55, fwidth(cordPhase))) * (1.0 - smoothstep(11.0, 56.0, camD)) * smoothstep(0.18, 0.62, flowPiste);
           float cordWave = sin(cordPhase);
           float cordSlope = cos(cordPhase);
 
-          // 4.8m-wide alternating snowcat groomer passes + crisp blade seam ridge readable up to 190m down the trail!
-          float lanePhase = signedLat * 1.309; // 2*PI / 4.8m
-          float laneAA = (1.0 - smoothstep(0.42, 1.75, fwidth(lanePhase))) * (1.0 - smoothstep(48.0, 200.0, camD)) * smoothstep(0.22, 0.68, flowPiste);
-          float groomLane = mix(0.5, smoothstep(-0.28, 0.28, sin(lanePhase)), laneAA);
-          float laneSeam = pow(max(abs(cos(lanePhase)), 0.0001), 22.0) * laneAA;
-
-          // Tactile combed corduroy rib highlight vs cool recessed groove shadow (matte dry snow, NOT glossy ice!)
+          // Tactile combed corduroy rib highlight vs cool recessed groove shadow (uniform matte snow, NO dark/light zebra blocks!)
           float cordTone = mix(0.5, cordWave * 0.5 + 0.5, cordAA);
-          vec3 cordGrooveCol = vec3(0.76, 0.81, 0.89);
+          vec3 cordGrooveCol = vec3(0.84, 0.88, 0.93);
           vec3 cordCrestCol = vec3(0.95, 0.96, 0.98);
-          vec3 pisteBase = mix(cordGrooveCol, cordCrestCol, clamp(0.30 + 0.42 * cordTone + 0.26 * groomLane - laneSeam * 0.22, 0.0, 1.0));
+          vec3 pisteBase = mix(cordGrooveCol, cordCrestCol, clamp(0.46 + 0.44 * cordTone, 0.0, 1.0));
           // Only subtle scraped blue-snow tint on extreme >32 deg black-diamond steeps
           float steepScrape = smoothstep(31.0, 42.0, slopeDeg) * pisteMask;
-          vec3 pisteSnow = mix(pisteBase, vec3(0.72, 0.82, 0.93), steepScrape * 0.24);
+          vec3 pisteSnow = mix(pisteBase, vec3(0.76, 0.84, 0.94), steepScrape * 0.22);
 
           // Distinct cool-shaded snowcat shoulder berm where groomed corduroy meets fluffy off-piste powder!
           float pisteEdge = smoothstep(0.05, 0.32, pisteMask) * (1.0 - smoothstep(0.40, 0.78, pisteMask));
@@ -884,7 +901,7 @@ export class TerrainField {
             col = mix(col, heat, uHeatmapOpacity * (0.48 + 0.36 * pisteMask));
           }
 
-          diffuseColor.rgb = col;`
+          diffuseColor.rgb = col * uAlbedoScale;`
         )
         .replace(
           '#include <normal_fragment_maps>',
@@ -901,12 +918,8 @@ export class TerrainField {
           // 1) 3D Combed "面条雪" Corduroy Rib Normal Perturbation along exact curve-aligned trailPerp!
           vec3 worldBump = vec3(0.0);
           if (cordAA > 0.01) {
-            float ribGrad = cordSlope * cordAA * 0.52;
+            float ribGrad = cordSlope * cordAA * 0.42;
             worldBump += vec3(trailPerp.x, 0.0, trailPerp.y) * ribGrad;
-          }
-          if (laneAA > 0.01) {
-            float seamGrad = sin(lanePhase) * pow(max(abs(cos(lanePhase)), 0.0001), 14.0) * laneAA * 0.24;
-            worldBump += vec3(trailPerp.x, 0.0, trailPerp.y) * seamGrad;
           }
 
           // 2) Off-Piste Fluffy Snow-Pillow 3D Normal Perturbation (billowy soft pillows < 68m!)
@@ -963,7 +976,7 @@ export class TerrainField {
           // 1) Soft velvety powder sheen (Oren-Nayar / fuzzy snow edge transmission on fluffy off-piste pillows!)
           float rimFresnel = pow(max(1.0 - max(dot(vWorldNorm, viewDirW), 0.0), 0.0001), 2.4);
           float fluffyPowderRim = (1.0 - smoothstep(0.20, 0.65, pisteMask)) * (1.0 - cliffMix) * rimFresnel * (1.0 - uNightFactor * 0.78);
-          gl_FragColor.rgb += mix(vec3(0.86, 0.91, 0.98), uSunColor, 0.25) * fluffyPowderRim * 0.12;
+          gl_FragColor.rgb += mix(vec3(0.86, 0.91, 0.98), uSunColor, 0.25) * fluffyPowderRim * 0.12 * tlSunVis;
 
           // 2) Golden-Hour Grazing Sheen & Subsurface Scatter on 3D Corduroy & Powder Crests (Altay "橘子海夕阳" snow glow!)
           float lowSun = smoothstep(0.30, 0.03, uSunDir.y) * (1.0 - smoothstep(0.50, 0.92, uNightFactor));
@@ -972,8 +985,8 @@ export class TerrainField {
           // Warm champagne-gold grazing reflection along 3D combed corduroy ribs when skiing toward the setting sun
           vec3 reflSun = reflect(-uSunDir, vWorldNorm);
           float grazeSpec = pow(max(dot(reflSun, viewDirW), 0.0001), 5.5) * lowSun * (0.35 + 0.65 * cordTone);
-          vec3 sunsetGold = mix(uSunColor, vec3(1.0, 0.58, 0.28), lowSun * 0.45);
-          gl_FragColor.rgb += sunsetGold * (snowSSS * (0.12 + lowSun * 0.14) + grazeSpec * 0.18 * (1.0 - cliffMix));
+          vec3 sunsetGold = mix(uSunColor, vec3(1.0, 0.62, 0.32), lowSun * 0.42);
+          gl_FragColor.rgb += sunsetGold * (snowSSS * (0.09 + lowSun * 0.10) + grazeSpec * 0.11 * (1.0 - cliffMix)) * tlSunVis;
 
           // 3) Tiny circular pinpoint dry-snow crystal micro-sparkles (~1.9cm, NEVER blocky squares!)
           if (camDist < 42.0) {
@@ -987,7 +1000,7 @@ export class TerrainField {
             float specAlign = pow(max(dot(vWorldNorm, halfVec), 0.0001), 10.0);
             float sparkleThresh = mix(0.976, 0.986, smoothstep(0.2, 0.7, pisteMask));
             float sparkle = step(sparkleThresh, rnd) * dotShape * (0.35 + 0.65 * specAlign) * (1.0 - camDist / 42.0) * (1.0 - uNightFactor * 0.78);
-            gl_FragColor.rgb += vec3(1.0, 0.97, 0.92) * sparkle * 0.65;
+            gl_FragColor.rgb += vec3(1.0, 0.97, 0.92) * sparkle * 0.65 * tlSunVis;
           }
 
           // Blazing Jiangjunshan Night Skiing Stadium Floodlight Corridors (bright groomed pistes vs dark midnight backcountry!)
@@ -998,8 +1011,8 @@ export class TerrainField {
             float lampPool = 0.78 + 0.30 * poolWave;
             float pisteLit = smoothstep(0.10, 0.58, pisteMask);
             float bermSpill = smoothstep(0.01, 0.36, pisteMask) * (1.0 - pisteLit);
-            // Modulate floodlight brightness by 3D combed corduroy ribs & snowcat lanes so "面条雪" pops crisply at night without bloom washout!
-            float nightCord = (0.72 + 0.52 * cordTone) * (0.88 + 0.22 * groomLane);
+            // Modulate floodlight brightness gently by 3D combed corduroy ribs so "面条雪" pops crisply at night without zebra banding!
+            float nightCord = 0.80 + 0.36 * cordTone;
             vec3 stadiumCol = vec3(0.95, 0.90, 0.80) * lampPool * nightCord;
             // Bright crisp floodlit piste + gentle warm spill on shoulder; off-piste stays deep dark midnight blue!
             gl_FragColor.rgb += stadiumCol * (pisteLit * 0.44 + bermSpill * 0.14) * stadiumOn;
@@ -1009,6 +1022,9 @@ export class TerrainField {
           #include <dithering_fragment>`
         );
     };
+
+    // Compose the shared baked macro terrain lighting (soft sun shadows + sky-visibility AO) on top.
+    patchMaterialWithTerrainLight(mat);
 
     const mesh = new THREE.Mesh(geom, mat);
     mesh.receiveShadow = true;

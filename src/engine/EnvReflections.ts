@@ -1,0 +1,68 @@
+import * as THREE from 'three';
+
+/**
+ * Reflection-environment registry.
+ *
+ * The scene-wide `scene.environment` (PMREM of the sky) is used as a *low-intensity* ambient fill, because a
+ * physically bright sky would otherwise flood the snow with ambient light and wash the whole frame out.
+ * Materials that genuinely need mirror-like sky reflections (goggle lenses, helmet shells, ski topsheets,
+ * gondola and lodge glass) opt in here and get their own `envMap` + intensity instead.
+ */
+
+let currentEnv: THREE.Texture | null = null;
+const registry = new Map<THREE.Material, number>();
+
+/** Opt a glossy material into strong sky reflections. */
+export function registerReflectiveMaterial<T extends THREE.MeshStandardMaterial>(material: T, intensity: number): T {
+  registry.set(material, intensity);
+  material.envMapIntensity = intensity;
+  if (currentEnv && material.envMap !== currentEnv) {
+    material.envMap = currentEnv;
+    material.needsUpdate = true;
+  }
+  return material;
+}
+
+/** Called by the atmosphere whenever the sky environment is regenerated (time-of-day / weather change). */
+export function setEnvironmentTexture(texture: THREE.Texture | null): void {
+  currentEnv = texture;
+  for (const [mat, intensity] of registry) {
+    const std = mat as THREE.MeshStandardMaterial;
+    if (std.envMap !== texture) {
+      std.envMap = texture;
+      std.envMapIntensity = intensity;
+      std.needsUpdate = true;
+    }
+  }
+}
+
+/**
+ * Heuristic opt-in for imported GLB materials: anything named like glass, lens, chrome or polished steel
+ * keeps crisp sky reflections; everything else stays on the low-intensity scene environment.
+ */
+export function registerGlossyMaterials(root: THREE.Object3D): number {
+  let count = 0;
+  const seen = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if (!m || seen.has(m)) continue;
+      seen.add(m);
+      const std = m as THREE.MeshStandardMaterial;
+      const isPhysical = (m as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial === true;
+      if (!std.isMeshStandardMaterial && !isPhysical) continue;
+      const n = (std.name || '').toLowerCase();
+      let intensity = 0;
+      if (n.includes('lens')) intensity = 2.2;
+      else if (n.includes('glass') || n.includes('window') || n.includes('chrome')) intensity = 1.35;
+      else if (n.includes('helmet') || n.includes('steel') || n.includes('galv') || n.includes('carbon')) intensity = 0.9;
+      if (intensity > 0) {
+        registerReflectiveMaterial(std, intensity);
+        count++;
+      }
+    }
+  });
+  return count;
+}

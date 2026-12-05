@@ -32,6 +32,9 @@ import { SkiCharacterRig } from './SkiCharacterRig';
 import { SkiPhysics, type ControlInput } from './SkiPhysics';
 import { SnowVFX } from './SnowVFX';
 import { CrowdSystem } from './CrowdSystem';
+import { TerrainLightBaker } from './TerrainLightBaker';
+import { terrainLightUniforms, applyTerrainLightingToObject } from './TerrainLighting';
+import { registerGlossyMaterials } from './EnvReflections';
 import { AlpineAudio, type BgmTrackId } from './AlpineAudio';
 import {
   ChallengeSystem,
@@ -208,6 +211,16 @@ export class SkiEngine {
   private uiEmitAcc = 0;
   private disposed = false;
 
+  // QA / photo-mode state (deterministic captures: freeze the world, optionally pin an arbitrary camera)
+  private paused = false;
+  private lastTelemetry: SkiTelemetry | null = null;
+  private photoCam: { pos: THREE.Vector3; look: THREE.Vector3; fov: number } | null = null;
+
+  // GPU-baked macro terrain lighting (soft mountain shadows + sky-visibility AO) for the inner DEM and 56 km vista
+  private innerLightBaker: TerrainLightBaker;
+  private outerLightBaker: TerrainLightBaker;
+  private macroLightReady = false;
+
   // Bindings for clean teardown
   private onResizeBound: () => void;
   private onKeyDownBound: (e: KeyboardEvent) => void;
@@ -274,6 +287,14 @@ export class SkiEngine {
     this.terrain = new TerrainField(this.mobilePerf);
     this.atmosphere = new AtmosphereSystem(this.scene, this.renderer, this.mobilePerf);
     this.atmosphere.setGeoContext(this.climateCtx.lat, this.climateCtx.peakElevation);
+
+    // Macro terrain light bakers: natural alpine shadow/valley balance (never overly harsh dark valleys or blown-out ridges)
+    this.innerLightBaker = new TerrainLightBaker(this.renderer, this.mobilePerf
+      ? { resolution: 512, sunSteps: 96, sunGrowth: 1.06, skyAzimuths: 8, skySteps: 26, skyGrowth: 1.16, softness: 10, bias: 1.6, forestShadow: 0.30, treeHeight: 13, aoPower: 1.45, tpiNear: 40, tpiFar: 180, tpiGain: 1.6, tpiAmp: 0.11 }
+      : { resolution: 1025, sunSteps: 176, sunGrowth: 1.038, skyAzimuths: 12, skySteps: 44, skyGrowth: 1.1, softness: 12, bias: 1.2, forestShadow: 0.35, treeHeight: 13, aoPower: 1.55, tpiNear: 40, tpiFar: 180, tpiGain: 1.8, tpiAmp: 0.12 });
+    this.outerLightBaker = new TerrainLightBaker(this.renderer, this.mobilePerf
+      ? { resolution: 128, sunSteps: 72, sunGrowth: 1.09, skyAzimuths: 6, skySteps: 18, skyGrowth: 1.22, softness: 9, bias: 6, aoPower: 1.45, tpiNear: 600, tpiFar: 2600, tpiGain: 1.6, tpiAmp: 0.11 }
+      : { resolution: 256, sunSteps: 112, sunGrowth: 1.06, skyAzimuths: 10, skySteps: 30, skyGrowth: 1.14, softness: 10, bias: 4, aoPower: 1.55, tpiNear: 600, tpiFar: 2600, tpiGain: 1.8, tpiAmp: 0.12 });
     this.collisions = new CollisionWorld();
     this.park = new TerrainParkSystem(this.terrain);
     this.skiJumps = new SkiJumpSystem(this.terrain);
@@ -450,6 +471,13 @@ export class SkiEngine {
     await yieldFrame();
     if (this.disposed) return;
 
+    // Bake mountain-scale soft sun shadows + sky-visibility AO from the real DEMs (inner 8.4 km + 56 km vista)
+    this.initMacroTerrainLight();
+    // Every lit material (terrain, forest, rocks, lodges, lifts, park, rider, NPCs) joins the baked lighting
+    applyTerrainLightingToObject(this.scene);
+    // Glossy materials (lenses, glass, chrome, helmet shells) keep crisp sky reflections
+    registerGlossyMaterials(this.scene);
+
     this.physics.setResortName(shortName);
     this.physics.setTrails(resortData.trails, resortData.lifts);
     this.physics.setCrowdCollider((p, v, ah) => this.crowd.resolvePlayerCollision(p, v, ah));
@@ -486,6 +514,8 @@ export class SkiEngine {
 
     this.renderer.shadowMap.needsUpdate = true;
     this.lastOverviewPinSig = '';
+    // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
+    applyTerrainLightingToObject(this.scene);
     emitProgress(100, '雪场实景加载完成', `${shortName} · 准备进入沙盘`);
     this.callbacks.onLoaded(resortData);
     this.clock.start();
@@ -547,20 +577,23 @@ export class SkiEngine {
   public setTimeOfDay(tod: TimeOfDay): void {
     this.currentTimeOfDay = tod;
     this.atmosphere.applyPreset(tod);
+    this.rebakeMacroSunLight();
     this.terrain.shaderUniforms.uNightFactor.value = this.atmosphere.nightFactor;
     this.terrain.shaderUniforms.uSunDir.value.copy(this.atmosphere.sunDir);
     this.terrain.shaderUniforms.uSunColor.value.copy(this.atmosphere.sunColor);
     this.resortBuilder.setNightFactor(this.atmosphere.nightFactor);
     this.skiJumps.setNightFactor(this.atmosphere.nightFactor);
 
+    // Bloom thresholds must sit ABOVE sunlit-snow radiance (~1.3-2.0 HDR), otherwise the whole piste blooms
+    // and the frame turns into white fog. Only real highlights (sparkles, sun glints, lamps, hot sky) bloom.
     if (tod === 'sunset') {
-      this.postFX.configureMood(0.22, 0.91, this.atmosphere.sunColor, this.atmosphere.nightFactor);
+      this.postFX.configureMood(0.20, 1.75, this.atmosphere.sunColor, this.atmosphere.nightFactor);
       this.vfx.setTint(0xffdfbf, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor);
     } else if (tod === 'night') {
-      this.postFX.configureMood(0.32, 0.78, this.atmosphere.sunColor, this.atmosphere.nightFactor);
+      this.postFX.configureMood(0.32, 0.85, this.atmosphere.sunColor, this.atmosphere.nightFactor);
       this.vfx.setTint(0xc8dcff, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor);
     } else {
-      this.postFX.configureMood(0.14, 0.97, this.atmosphere.sunColor, this.atmosphere.nightFactor);
+      this.postFX.configureMood(0.12, 2.6, this.atmosphere.sunColor, this.atmosphere.nightFactor);
       this.vfx.setTint(0xffffff, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor);
     }
     this.refreshWeatherAndCrowd();
@@ -569,6 +602,95 @@ export class SkiEngine {
 
   public setHeatmap(enabled: boolean): void {
     this.terrain.shaderUniforms.uHeatmapOpacity.value = enabled ? 0.72 : 0.0;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // GPU-baked macro terrain lighting
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * Bake soft mountain-scale sun shadows + sky-visibility AO from the real DEMs, once, right after load.
+   * Every lit material in the scene then samples these two masks by world XZ (see TerrainLighting.ts).
+   */
+  private initMacroTerrainLight(): void {
+    const inner = this.terrain.getHeightFieldSource();
+    this.innerLightBaker.setSplat(this.terrain.splatTexture);
+    this.innerLightBaker.setHeightField(inner);
+    this.innerLightBaker.bakeSky();
+    this.innerLightBaker.bakeSun(this.atmosphere.sunDir);
+
+    terrainLightUniforms.uTlSunVis.value = this.innerLightBaker.sunTexture;
+    terrainLightUniforms.uTlSkyVis.value = this.innerLightBaker.skyTexture;
+    terrainLightUniforms.uTlBounds.value.set(inner.minX, inner.minZ, inner.worldSize, inner.worldSize);
+
+    const outer = this.atmosphere.getOuterHeightFieldSource();
+    if (outer) {
+      this.outerLightBaker.setHeightField(outer);
+      this.outerLightBaker.bakeSky();
+      this.outerLightBaker.bakeSun(this.atmosphere.sunDir);
+      this.atmosphere.setOuterLightTextures(this.outerLightBaker.sunTexture, this.outerLightBaker.skyTexture);
+    }
+    this.macroLightReady = true;
+  }
+
+  /** Re-bake only the sun masks (cheap) when the time of day changes. */
+  private rebakeMacroSunLight(): void {
+    if (!this.macroLightReady) return;
+    this.innerLightBaker.bakeSun(this.atmosphere.sunDir);
+    const outer = this.atmosphere.getOuterHeightFieldSource();
+    if (outer) {
+      this.outerLightBaker.bakeSun(this.atmosphere.sunDir);
+      this.atmosphere.setOuterLightTextures(this.outerLightBaker.sunTexture, this.outerLightBaker.skyTexture);
+    }
+  }
+
+  /** QA toggle: 0 disables the baked sun/AO terms so the effect can be A/B compared in place. */
+  public setMacroLightStrength(sun: number, ao: number): void {
+    terrainLightUniforms.uTlSunStrength.value = sun;
+    terrainLightUniforms.uTlAoStrength.value = ao;
+    this.atmosphere.setOuterLightStrength(Math.min(sun, ao));
+  }
+
+  /** QA: 0 = normal shading, 1 = sun-visibility mask, 2 = ambient factor, 3 = topographic exposure, 4 = raw sky visibility. */
+  public setMacroLightDebug(mode: 0 | 1 | 2 | 3 | 4): void {
+    terrainLightUniforms.uTlDebug.value = mode;
+  }
+
+  /** QA / quality: toggle ground-truth ambient occlusion (and its intensity / resolution scale). */
+  public setAmbientOcclusion(enabled: boolean, intensity = 0.30, resolutionScale = 0.5): void {
+    this.postFX.setAmbientOcclusion(enabled, intensity, resolutionScale);
+  }
+
+  /** QA: switch the HDR tone-mapping operator ('agx' | 'aces' | 'neutral') to compare snow highlight roll-off. */
+  public setToneMappingMode(mode: 'agx' | 'aces' | 'neutral'): void {
+    const map = {
+      agx: THREE.AgXToneMapping,
+      aces: THREE.ACESFilmicToneMapping,
+      neutral: THREE.NeutralToneMapping,
+    } as const;
+    this.renderer.toneMapping = map[mode];
+  }
+
+  /** QA: live display-referred grading controls. */
+  public setGrading(params: { contrast?: number; saturation?: number; vignette?: number; grain?: number }): void {
+    this.postFX.setGrading(params);
+  }
+
+  /** QA: override the tone-mapping exposure (normally driven by the time-of-day preset). */
+  public setExposure(exposure: number): void {
+    this.renderer.toneMappingExposure = exposure;
+  }
+
+  /** QA / calibration: scale the terrain albedo (snow is authored at ~0.95 and normally scaled down). */
+  public setSnowAlbedoScale(scale: number): void {
+    this.terrain.shaderUniforms.uAlbedoScale.value = scale;
+  }
+
+  /** QA / calibration: scale the three light sources independently to balance the light budget. */
+  public setLightBudget(params: { sun?: number; hemi?: number; env?: number }): void {
+    if (params.sun !== undefined) this.atmosphere.sunLight.intensity = params.sun;
+    if (params.hemi !== undefined) this.atmosphere.hemiLight.intensity = params.hemi;
+    if (params.env !== undefined) this.scene.environmentIntensity = params.env;
   }
 
   public setCrowdLevel(level: CrowdLevel): void {
@@ -681,6 +803,74 @@ export class SkiEngine {
       this.character.setFirstPersonMode(cm === 'first');
     }
     this.callbacks.onCameraModeChange?.(cm);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // QA / Photo-mode API (used by automated visual-diff captures and by players who want a freeze-frame)
+  // ---------------------------------------------------------------------------------------------
+
+  /** Freeze the whole world simulation (physics, crowd, lifts, clouds, particles); camera orbit stays live. */
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (!paused) {
+      this.renderer.info.autoReset = true;
+      this.clock.getDelta(); // avoid a large dt spike on resume
+    }
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  /** Pin the camera to an absolute world-space viewpoint (meters, local tangent plane, +Y up). */
+  public setPhotoCamera(px: number, py: number, pz: number, lx: number, ly: number, lz: number, fov = 50): void {
+    this.photoCam = { pos: new THREE.Vector3(px, py, pz), look: new THREE.Vector3(lx, ly, lz), fov };
+  }
+
+  public clearPhotoCamera(): void {
+    this.photoCam = null;
+  }
+
+  /** Pin the camera relative to the rider (meters in rider-local space: +forward, +right, +up). */
+  public setPhotoCameraRelative(forward: number, right: number, up: number, lookUp = 1.0, fov = 50): void {
+    const h = this.physics.headingRad;
+    const fwdX = -Math.sin(h);
+    const fwdZ = -Math.cos(h);
+    const rgtX = Math.cos(h);
+    const rgtZ = -Math.sin(h);
+    const p = this.physics.pos;
+    this.setPhotoCamera(
+      p.x + fwdX * forward + rgtX * right,
+      p.y + up,
+      p.z + fwdZ * forward + rgtZ * right,
+      p.x,
+      p.y + lookUp,
+      p.z,
+      fov
+    );
+  }
+
+  private applyPhotoCamera(): void {
+    if (!this.photoCam) return;
+    this.camera.position.copy(this.photoCam.pos);
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(this.photoCam.look);
+    if (Math.abs(this.camera.fov - this.photoCam.fov) > 0.01) {
+      this.camera.fov = this.photoCam.fov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /** Compact render statistics for QA dashboards (draw calls / triangles / textures / frame ms). */
+  public getRenderStats(): { calls: number; triangles: number; geometries: number; textures: number; programs: number } {
+    const info = this.renderer.info;
+    return {
+      calls: info.render.calls,
+      triangles: info.render.triangles,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      programs: info.programs?.length ?? 0,
+    };
   }
 
   public setMuted(muted: boolean): void {
@@ -1566,6 +1756,21 @@ export class SkiEngine {
     this.rafId = requestAnimationFrame(this.animate);
 
     const dt = Math.min(0.05, this.clock.getDelta());
+
+    // Photo-mode freeze: world simulation halts completely (clouds, lifts, crowd, physics, particles)
+    // while the ski chase camera still responds to mouse-drag orbit so shots can be framed.
+    if (this.paused) {
+      if (this.mode === 'ski' && this.lastTelemetry) {
+        this.updateSkiCamera(dt, this.lastTelemetry);
+      }
+      this.applyPhotoCamera();
+      this.postFX.update(this.camera, this.atmosphere.sunDir, this.atmosphere.nightFactor, 0, false, this.elapsed);
+      this.renderer.info.autoReset = false;
+      this.renderer.info.reset();
+      this.postFX.render();
+      return;
+    }
+
     this.elapsed += dt;
     this.terrain.shaderUniforms.uSnowSparkleTime.value = this.elapsed;
 
@@ -1680,6 +1885,7 @@ export class SkiEngine {
       this.audio.update(track ? track.speed * 3.2 : 12, 0, 0, false, false);
     } else if (this.mode === 'ski') {
       const telemetry = this.physics.step(dt, this.keys);
+      this.lastTelemetry = telemetry;
 
       // Update fluid spring-damper Steep athlete pose (align flush with 35° elevated in-run chute when ski-jumping!)
       this.character.container.position.copy(this.physics.pos);
@@ -1717,7 +1923,9 @@ export class SkiEngine {
       });
 
       // Tight 64m 4K Shadow Cascade -> ultra-crisp 3cm shadows on poles, skis, pines, kickers & B-nets!
-      this.atmosphere.focusShadowOn(this.physics.pos, 64);
+      // (Mountain-scale shading now comes from the baked DEM light masks, so this map only has to cover
+      //  the near field: 110 m half-extent at 4096 px = 5.4 cm/texel, with far more trees/lifts shadowed.)
+      this.atmosphere.focusShadowOn(this.physics.pos, 110);
       this.updateSkiCamera(dt, telemetry);
 
       // Dynamic Night Skiing Stadium Floodlight tracking rider on-piste (dims dramatically when entering dark backcountry!)
@@ -1799,6 +2007,7 @@ export class SkiEngine {
     }
 
     const liveSpeedKmh = this.mode === 'ski' ? Math.hypot(this.physics.vel.x, this.physics.vel.z) * 3.6 : 0;
+    this.applyPhotoCamera();
     this.postFX.update(
       this.camera,
       this.atmosphere.sunDir,

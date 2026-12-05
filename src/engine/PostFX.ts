@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
@@ -23,6 +24,11 @@ const AlpineCinemaShader = {
     uSpeedBlur: { value: 0.0 },
     uTime: { value: 0.0 },
     uNightFactor: { value: 0.35 },
+    // Tunable display-referred grading (ultra-gentle filmic polish on top of ACESFilmic — zero shadow crushing!)
+    uContrast: { value: 0.03 },
+    uSaturation: { value: 1.01 },
+    uVignette: { value: 0.12 },
+    uGrain: { value: 0.008 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -39,6 +45,10 @@ const AlpineCinemaShader = {
     uniform float uSpeedBlur;
     uniform float uTime;
     uniform float uNightFactor;
+    uniform float uContrast;
+    uniform float uSaturation;
+    uniform float uVignette;
+    uniform float uGrain;
     varying vec2 vUv;
 
     float hash12(vec2 p) {
@@ -99,19 +109,24 @@ const AlpineCinemaShader = {
         col += uSunTint * (halo + anamorphic) * uSunVisible;
       }
 
-      // 3. Subtle UE5 Filmic Color Grading (crisp contrast + cool shadows / warm golden highlights)
-      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      // Gentle S-curve micro-contrast without crushing shadows or blowing out snow
-      vec3 graded = mix(col, smoothstep(vec3(0.0), vec3(1.0), col), 0.10);
-      // Cool alpine shadow tint vs warm sunlit peak highlight tint
-      vec3 shadowTint = mix(vec3(0.95, 0.98, 1.04), vec3(0.92, 0.96, 1.05), uNightFactor);
-      vec3 highTint = mix(vec3(1.03, 1.00, 0.96), vec3(0.98, 1.00, 1.04), uNightFactor);
-      graded *= mix(shadowTint, highTint, smoothstep(0.18, 0.78, luma));
+      // 3. Gentle toe-safe filmic grading (even softer at dusk/sunset so shadows stay luminous & breathable!)
+      vec3 sCurve = smoothstep(vec3(0.0), vec3(1.0), col);
+      float effContrast = clamp(uContrast * (1.0 - uNightFactor * 0.45), 0.0, 0.5);
+      vec3 graded = mix(col, sCurve, effContrast);
+      // Soft highlight roll-off so sunlit snow retains corduroy micro-shading
+      graded = mix(graded, graded / (1.0 + max(graded - 0.86, 0.0) * 0.55), step(0.86, graded));
+      graded = clamp(graded, 0.0, 1.0);
+      float gLuma = dot(graded, vec3(0.2126, 0.7152, 0.0722));
+      graded = mix(vec3(gLuma), graded, uSaturation);
+      // Subtle cool alpine shadow tint vs warm sunlit peak highlight tint
+      vec3 shadowTint = mix(vec3(0.97, 0.99, 1.02), vec3(0.95, 0.97, 1.03), uNightFactor);
+      vec3 highTint = mix(vec3(1.02, 1.00, 0.98), vec3(0.99, 1.00, 1.02), uNightFactor);
+      graded *= mix(shadowTint, highTint, smoothstep(0.18, 0.78, gLuma));
 
       // 4. Subtle Cinema Optical Vignette & Micro Film Grain (anti-banding)
-      float vig = 1.0 - smoothstep(0.55, 1.18, distFromCenter) * (0.20 + uSpeedBlur * 0.12);
+      float vig = 1.0 - smoothstep(0.55, 1.18, distFromCenter) * (uVignette + uSpeedBlur * 0.12);
       graded *= vig;
-      float grain = (hash12(vUv * 1200.0 + fract(uTime)) - 0.5) * 0.011;
+      float grain = (hash12(vUv * 1200.0 + fract(uTime)) - 0.5) * uGrain;
       graded += grain;
 
       gl_FragColor = vec4(max(vec3(0.0), graded), 1.0);
@@ -123,9 +138,14 @@ export class AlpinePostFX {
   public composer: EffectComposer | null = null;
   public bloomPass: UnrealBloomPass | null = null;
   public cinemaPass: ShaderPass | null = null;
+  public gtaoPass: GTAOPass | null = null;
   private renderTarget: THREE.WebGLRenderTarget | null = null;
   private tmpVec = new THREE.Vector3();
   private bypass: boolean;
+  private width = 1;
+  private height = 1;
+  /** Resolution scale of the AO buffers (0.5 = half-res AO, upsampled when composited). */
+  private aoScale = 0.5;
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -136,6 +156,8 @@ export class AlpinePostFX {
     bypass = false
   ) {
     this.bypass = bypass;
+    this.width = width;
+    this.height = height;
     if (bypass) {
       // Mobile fast-path: skip HalfFloat 4x MSAA FBO, multi-pass Bloom & 10-tap radial blur!
       return;
@@ -151,6 +173,41 @@ export class AlpinePostFX {
     this.composer = new EffectComposer(renderer, this.renderTarget);
     this.composer.addPass(new RenderPass(scene, camera));
 
+    // Ground-Truth Ambient Occlusion: subtle natural contact shadows under skis, lodges & trees (never heavy black halos)
+    this.gtaoPass = new GTAOPass(scene, camera, width, height);
+    // CRITICAL: Exclude all Sprites (sunGlow, floodlight halos!) & sky/cloud/VFX meshes from GTAO's overrideMaterial
+    // depth/normal pass — otherwise THREE.Sprite billboards render as solid black rectangles over the sun & lamps!
+    const baseOverrideVis = this.gtaoPass.overrideVisibility.bind(this.gtaoPass);
+    this.gtaoPass.overrideVisibility = () => {
+      baseOverrideVis();
+      scene.traverse((obj) => {
+        if ((obj as THREE.Sprite).isSprite || obj.userData?.noAO === true) {
+          obj.visible = false;
+        }
+      });
+    };
+    this.gtaoPass.updateGtaoMaterial({
+      radius: 1.5,
+      distanceExponent: 1.7,
+      thickness: 1.0,
+      scale: 0.9,
+      samples: 12,
+      distanceFallOff: 1.0,
+      screenSpaceRadius: false,
+    });
+    this.gtaoPass.updatePdMaterial({
+      lumaPhi: 10,
+      depthPhi: 2,
+      normalPhi: 3,
+      radius: 6,
+      radiusExponent: 1.5,
+      rings: 2,
+      samples: 12,
+    });
+    this.gtaoPass.blendIntensity = 0.30;
+    this.composer.addPass(this.gtaoPass);
+    this.applyAoSize();
+
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(256, Math.floor(width * 0.5)), Math.max(256, Math.floor(height * 0.5))),
       0.16,
@@ -165,10 +222,33 @@ export class AlpinePostFX {
     this.composer.addPass(this.cinemaPass);
   }
 
+  private applyAoSize(): void {
+    if (!this.gtaoPass) return;
+    const pr = this.renderer.getPixelRatio();
+    this.gtaoPass.setSize(
+      Math.max(64, Math.floor(this.width * pr * this.aoScale)),
+      Math.max(64, Math.floor(this.height * pr * this.aoScale))
+    );
+  }
+
+  /** QA / quality switches for the ambient-occlusion pass. */
+  public setAmbientOcclusion(enabled: boolean, intensity = 0.30, resolutionScale = 0.5): void {
+    if (!this.gtaoPass) return;
+    this.gtaoPass.enabled = enabled;
+    this.gtaoPass.blendIntensity = intensity;
+    if (resolutionScale !== this.aoScale) {
+      this.aoScale = resolutionScale;
+      this.applyAoSize();
+    }
+  }
+
   public setSize(width: number, height: number): void {
+    this.width = width;
+    this.height = height;
     if (this.bypass || !this.composer || !this.bloomPass) return;
     this.composer.setSize(width, height);
     this.bloomPass.setSize(Math.max(256, Math.floor(width * 0.5)), Math.max(256, Math.floor(height * 0.5)));
+    this.applyAoSize();
   }
 
   public configureMood(strength: number, threshold: number, sunColor: THREE.Color, nightFactor: number): void {
@@ -177,6 +257,16 @@ export class AlpinePostFX {
     this.bloomPass.threshold = threshold;
     this.cinemaPass.uniforms.uSunTint.value.copy(sunColor);
     this.cinemaPass.uniforms.uNightFactor.value = nightFactor;
+  }
+
+  /** Live grading controls (used by time-of-day presets and by QA A/B comparisons). */
+  public setGrading(params: { contrast?: number; saturation?: number; vignette?: number; grain?: number }): void {
+    if (!this.cinemaPass) return;
+    const u = this.cinemaPass.uniforms;
+    if (params.contrast !== undefined) u.uContrast.value = params.contrast;
+    if (params.saturation !== undefined) u.uSaturation.value = params.saturation;
+    if (params.vignette !== undefined) u.uVignette.value = params.vignette;
+    if (params.grain !== undefined) u.uGrain.value = params.grain;
   }
 
   public update(
@@ -226,6 +316,7 @@ export class AlpinePostFX {
   }
 
   public dispose(): void {
+    this.gtaoPass?.dispose?.();
     this.renderTarget?.dispose();
   }
 }

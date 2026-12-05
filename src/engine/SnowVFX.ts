@@ -68,13 +68,14 @@ export class SnowVFX {
         varying vec3 vWorldPos;
         void main() {
           float t = clamp(aAge / max(0.01, aLife), 0.0, 1.0);
-          vAlpha = sin(t * 3.14159) * (1.0 - t) * 0.46;
+          // Wispy, translucent powder: individual puffs must never stack into an opaque white blob.
+          vAlpha = sin(t * 3.14159) * (1.0 - t) * 0.20;
           vec4 wp = modelMatrix * vec4(position, 1.0);
           vWorldPos = wp.xyz;
           vec4 mvPos = viewMatrix * wp;
           gl_Position = projectionMatrix * mvPos;
-          float grow = 0.9 + t * 3.1;
-          gl_PointSize = clamp(aSize * grow * (390.0 / max(1.8, -mvPos.z)), 0.0, 96.0);
+          float grow = 0.8 + t * 2.3;
+          gl_PointSize = clamp(aSize * grow * (300.0 / max(2.2, -mvPos.z)), 0.0, 52.0);
         }
       `,
       fragmentShader: `
@@ -108,11 +109,14 @@ export class SnowVFX {
     sprayPts.frustumCulled = false;
     this.group.add(sprayPts);
 
-    // Build Dual Carved Track Meshes (soft matte alpine snow trough shadow, never icy gloss!)
-    const trackMat = new THREE.MeshBasicMaterial({
-      color: 0x7993b5,
+    // Build Dual Carved Track Meshes.
+    // Lit (not unlit!) so the trough shadow follows the sun, the sky and the baked mountain shadow — soft cool snow-trough shadow.
+    const trackMat = new THREE.MeshStandardMaterial({
+      color: 0x9bb0ca,
+      roughness: 0.96,
+      metalness: 0.0,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.26,
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
@@ -131,6 +135,7 @@ export class SnowVFX {
       geo.setIndex(indices);
       const mesh = new THREE.Mesh(geo, trackMat);
       mesh.frustumCulled = false;
+      mesh.userData.noAO = true;
       this.group.add(mesh);
       return { mesh, arr };
     };
@@ -260,7 +265,7 @@ export class SnowVFX {
     if (skiModeActive && (!airborne || grinding)) {
       const speed = Math.hypot(riderVel.x, riderVel.z);
       const intensity = Math.abs(edgeAngle) * 1.35 + braking * 2.8 + landingImpact * 3.4 + (grinding ? 2.0 : 0);
-      const rawEmit = speed > 1.8 ? Math.min(40, Math.floor(speed * (0.42 + intensity * 1.15))) : 0;
+      const rawEmit = speed > 1.8 ? Math.min(34, Math.floor(speed * (0.40 + intensity * 1.05))) : 0;
       const emitCount = this.mobilePerf ? Math.ceil(rawEmit * 0.38) : rawEmit;
 
       const right = new THREE.Vector3(Math.cos(headingRad), 0, -Math.sin(headingRad));
@@ -270,21 +275,21 @@ export class SnowVFX {
 
       for (let k = 0; k < emitCount; k++) {
         pPos.copy(riderPos);
-        pPos.x += (Math.random() - 0.5) * 0.55;
-        pPos.y += 0.08 + Math.random() * 0.22;
-        pPos.z += (Math.random() - 0.5) * 0.55;
+        pPos.x += (Math.random() - 0.5) * 0.5;
+        pPos.y += 0.05 + Math.random() * 0.16;
+        pPos.z += (Math.random() - 0.5) * 0.5;
 
-        const outSpeed = (2.0 + speed * 0.28) * (0.55 + Math.random() * 1.0);
+        const outSpeed = (1.8 + speed * 0.26) * (0.55 + Math.random() * 1.0);
         pVel.set(
-          riderVel.x * 0.22 + right.x * sprayDir * outSpeed + (Math.random() - 0.5) * 2.6,
-          1.6 + Math.random() * (2.2 + braking * 3.2 + landingImpact * 3.8),
-          riderVel.z * 0.22 + right.z * sprayDir * outSpeed + (Math.random() - 0.5) * 2.6
+          riderVel.x * 0.20 + right.x * sprayDir * outSpeed + (Math.random() - 0.5) * 2.2,
+          0.9 + Math.random() * (1.5 + braking * 2.4 + landingImpact * 3.0),
+          riderVel.z * 0.20 + right.z * sprayDir * outSpeed + (Math.random() - 0.5) * 2.2
         );
         this.spawnParticle(
           pPos,
           pVel,
-          grinding ? 0.65 + Math.random() * 0.5 : 1.5 + Math.random() * (2.0 + braking * 1.8),
-          grinding ? 0.22 + Math.random() * 0.18 : 0.48 + Math.random() * 0.68
+          grinding ? 0.55 + Math.random() * 0.4 : 1.1 + Math.random() * (1.4 + braking * 1.2),
+          grinding ? 0.22 + Math.random() * 0.18 : 0.42 + Math.random() * 0.55
         );
       }
 

@@ -332,8 +332,9 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     let cancelled = false;
 
     const buildRealSatelliteMap = async () => {
-      // Load 1024x768 AWS Terrarium Satellite DEM + Mask + 2048x1536 Real NASA January Deep-Winter Satellite & Rivers/Lakes Albedo!
-      const [meta, demBuf, maskImg, albedoImg] = await Promise.all([
+      // Load 1024x768 AWS Terrarium Satellite DEM + 2048x1536 Real NASA Deep-Winter Satellite Albedo
+      // + 2048x1536 4x-Supersampled Vector Cutout Mask + Exact Outer Vector Skirt Segments!
+      const [meta, demBuf, maskImg, albedoImg, mask2kImg, outerBorderData] = await Promise.all([
         fetch(assetUrl('/data/china_relief_meta.json')).then((r) => r.json() as Promise<ChinaReliefMeta>),
         fetch(assetUrl('/data/china_relief_dem.bin')).then((r) => r.arrayBuffer()),
         new Promise<HTMLImageElement>((resolve, reject) => {
@@ -350,6 +351,16 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           im.onerror = reject;
           im.src = assetUrl('/data/china_relief_albedo.png');
         }),
+        new Promise<HTMLImageElement>((resolve, reject) => {
+          const im = new Image();
+          im.crossOrigin = 'anonymous';
+          im.onload = () => resolve(im);
+          im.onerror = reject;
+          im.src = assetUrl('/data/china_relief_mask_2k.png');
+        }),
+        fetch(assetUrl('/data/china_outer_border.json')).then(
+          (r) => r.json() as Promise<{ segments: [number, number, number, number][] }>
+        ),
       ]);
       if (cancelled) return;
 
@@ -370,7 +381,15 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       albedoTex.needsUpdate = true;
       disposables.push(albedoTex);
 
-      // Bilinear sampler for exact real satellite elevation (meters) and China/Xinjiang mask at any (lon, lat)
+      // Ultra-smooth 2048x1536 anti-aliased vector cutout mask (eliminates ALL rectangular grid stair-step jaggies!)
+      const mask2kTex = new THREE.Texture(mask2kImg);
+      mask2kTex.minFilter = THREE.LinearMipmapLinearFilter;
+      mask2kTex.magFilter = THREE.LinearFilter;
+      mask2kTex.anisotropy = Math.min(mobilePerf ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
+      mask2kTex.needsUpdate = true;
+      disposables.push(mask2kTex);
+
+      // Bilinear sampler for exact real satellite elevation (meters) and China mask at any (lon, lat)
       const sampleRelief = (lon: number, lat: number): { elevM: number; inChina: number; inXJ: number; inLake: number } => {
         const u = THREE.MathUtils.clamp(((lon - meta.lonMin) / (meta.lonMax - meta.lonMin)) * (meta.width - 1), 0, meta.width - 1.001);
         const v = THREE.MathUtils.clamp(((meta.latMax - lat) / (meta.latMax - meta.latMin)) * (meta.height - 1), 0, meta.height - 1.001);
@@ -396,22 +415,22 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         };
       };
 
-      const elevToWorldY = (elevM: number, inChina: number, inXJ: number): number => {
-        if (inChina < 0.25) return -0.02;
+      // Smooth continuous real DEM elevation (NO binary stair-step cliff drops at borders or province seams!)
+      const elevToWorldY = (elevM: number, _inChina = 1, _inXJ = 0): number => {
         const norm = Math.pow(THREE.MathUtils.clamp(elevM / 6500, 0, 1.25), 0.78);
-        return 0.72 + (inXJ > 0.5 ? 0.24 : 0.0) + norm * 4.55;
+        return 0.72 + norm * 4.55;
       };
 
-      // 1. High-Speed Real Satellite 3D Topographic Relief Mesh (320x240 desktop / 224x168 mobile)
-      // Mapped with lifted 1024x768 baked hillshade texture & fast Lambert shader (3x faster GPU shading!)
-      const segX = mobilePerf ? 224 : 320;
-      const segY = mobilePerf ? 168 : 240;
+      // 1. Ultra-Smooth Continuous 3D Topographic Relief Mesh (448x336 desktop / 256x192 mobile)
+      // Top surface stays smooth across the coastline & is clipped on GPU by the 2048x1536 anti-aliased vector mask!
+      const segX = mobilePerf ? 256 : 448;
+      const segY = mobilePerf ? 192 : 336;
       const cols = segX + 1;
       const rows = segY + 1;
       const positions = new Float32Array(cols * rows * 3);
       const uvs = new Float32Array(cols * rows * 2);
       const indices: number[] = [];
-      const inChinaGrid = new Uint8Array(cols * rows);
+      const nearChinaGrid = new Uint8Array(cols * rows);
 
       for (let iy = 0; iy < rows; iy++) {
         const vNorm = iy / segY;
@@ -422,14 +441,35 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           const idx = iy * cols + ix;
           const [mx, mz] = lonLatToMapXZ(lon, lat);
           const s = sampleRelief(lon, lat);
-          const wy = elevToWorldY(s.elevM, s.inChina, s.inXJ);
+          const wy = elevToWorldY(s.elevM);
 
           positions[idx * 3] = mx;
           positions[idx * 3 + 1] = wy;
           positions[idx * 3 + 2] = mz;
           uvs[idx * 2] = uNorm;
           uvs[idx * 2 + 1] = 1.0 - vNorm;
-          inChinaGrid[idx] = s.inChina >= 0.25 ? 1 : 0;
+          nearChinaGrid[idx] = s.inChina >= 0.05 ? 1 : 0;
+        }
+      }
+
+      // Dilate active quad mask by 2 cells so the 2K vector alpha cutout slices cleanly inside smooth flat quads!
+      const dilatedGrid = new Uint8Array(cols * rows);
+      for (let iy = 0; iy < rows; iy++) {
+        for (let ix = 0; ix < cols; ix++) {
+          let hit = 0;
+          for (let dy = -2; dy <= 2 && !hit; dy++) {
+            const ny = iy + dy;
+            if (ny < 0 || ny >= rows) continue;
+            for (let dx = -2; dx <= 2; dx++) {
+              const nx = ix + dx;
+              if (nx < 0 || nx >= cols) continue;
+              if (nearChinaGrid[ny * cols + nx]) {
+                hit = 1;
+                break;
+              }
+            }
+          }
+          dilatedGrid[iy * cols + ix] = hit;
         }
       }
 
@@ -439,7 +479,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           const b = a + 1;
           const c = (iy + 1) * cols + ix;
           const d = c + 1;
-          if (inChinaGrid[a] || inChinaGrid[b] || inChinaGrid[c] || inChinaGrid[d]) {
+          if (dilatedGrid[a] || dilatedGrid[b] || dilatedGrid[c] || dilatedGrid[d]) {
             indices.push(a, c, b, b, c, d);
           }
         }
@@ -457,9 +497,74 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         emissiveMap: albedoTex,
         emissive: new THREE.Color(0xffffff),
         emissiveIntensity: 0.24,
+        transparent: true,
+        depthWrite: true,
       });
+      // Sub-pixel fwidth()-antialiased 2048x1536 vector border cutout (ZERO stair-step jaggies!)
+      reliefMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uMask2k = { value: mask2kTex };
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform sampler2D uMask2k;')
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+            float vMask = texture2D(uMask2k, vMapUv).r;
+            float fw = max(fwidth(vMask), 0.02);
+            float cutAlpha = smoothstep(0.5 - fw * 0.85, 0.5 + fw * 0.85, vMask);
+            if (cutAlpha < 0.04) discard;
+            diffuseColor.a *= cutAlpha;`
+          );
+      };
       disposables.push(reliefMat);
-      mapGroup.add(new THREE.Mesh(reliefGeo, reliefMat));
+      const reliefMesh = new THREE.Mesh(reliefGeo, reliefMat);
+      reliefMesh.renderOrder = 2;
+      mapGroup.add(reliefMesh);
+
+      // 1b. Laser-Smooth Vector 3D Architectural Pedestal Skirt extruded along exact outer coastline & national border!
+      // Replaces coarse rectangular grid cliffs with 4,699 smooth vector quads in a SINGLE draw call!
+      const segs = outerBorderData.segments;
+      const skirtPos = new Float32Array(segs.length * 6 * 3);
+      const skirtCol = new Float32Array(segs.length * 6 * 3);
+      const topC = new THREE.Color(0x6d99c2);
+      const botC = new THREE.Color(0x1b3658);
+      let sPtr = 0;
+      let cPtr = 0;
+      const pushVert = (x: number, y: number, z: number, col: THREE.Color) => {
+        skirtPos[sPtr++] = x;
+        skirtPos[sPtr++] = y;
+        skirtPos[sPtr++] = z;
+        skirtCol[cPtr++] = col.r;
+        skirtCol[cPtr++] = col.g;
+        skirtCol[cPtr++] = col.b;
+      };
+      const yBot = -0.06;
+      for (let i = 0; i < segs.length; i++) {
+        const [lo0, la0, lo1, la1] = segs[i];
+        const [x0, z0] = lonLatToMapXZ(lo0, la0);
+        const [x1, z1] = lonLatToMapXZ(lo1, la1);
+        const y0 = elevToWorldY(sampleRelief(lo0, la0).elevM);
+        const y1 = elevToWorldY(sampleRelief(lo1, la1).elevM);
+        // Two triangles forming a smooth vertical architectural wall from DEM crest down to ocean floor
+        pushVert(x0, y0, z0, topC);
+        pushVert(x0, yBot, z0, botC);
+        pushVert(x1, y0, z1, topC);
+
+        pushVert(x1, y0, z1, topC);
+        pushVert(x0, yBot, z0, botC);
+        pushVert(x1, yBot, z1, botC);
+      }
+      const skirtGeo = new THREE.BufferGeometry();
+      skirtGeo.setAttribute('position', new THREE.BufferAttribute(skirtPos, 3));
+      skirtGeo.setAttribute('color', new THREE.BufferAttribute(skirtCol, 3));
+      skirtGeo.computeVertexNormals();
+      const skirtMat = new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      });
+      disposables.push(skirtGeo, skirtMat);
+      const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
+      skirtMesh.renderOrder = 1;
+      mapGroup.add(skirtMesh);
 
       // 2. Batch ALL 34 Province Borders (incl. Taiwan, Hainan, South China Sea Islands) & 14 Xinjiang Prefectures
       // into JUST 3 GPU LineSegments draw calls (down from ~450 separate THREE.Line draw calls -> 20x faster!)

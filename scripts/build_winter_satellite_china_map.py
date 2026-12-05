@@ -363,9 +363,107 @@ def main():
     l_alpha = (lake_mask * 0.94 * china_clip)[:, :, None]
     color = color * (1.0 - l_alpha) + lake_rgb * l_alpha
 
-    # Clean ocean background outside China mask
+    # 6b. Build ultra-smooth 4x supersampled (8192x6144 -> 2048x1536) anti-aliased China vector cutout mask
+    # directly from china_atlas.json (34 provinces incl. Hainan, Taiwan, HK, Macau, Diaoyu) + extract exact
+    # outward-oriented outer boundary segments for a zero-jaggie 3D architectural pedestal skirt!
+    atlas = json.loads((DATA_DIR / "china_atlas.json").read_text(encoding="utf-8"))
+    ss_mask = 4
+    mw_hi, mh_hi = OUT_W * ss_mask, OUT_H * ss_mask
+    vec_mask_hi = Image.new("L", (mw_hi, mh_hi), 0)
+    vm_draw = ImageDraw.Draw(vec_mask_hi)
+
+    lon_min, lon_max = meta["lonMin"], meta["lonMax"]
+    lat_min, lat_max = meta["latMin"], meta["latMax"]
+
+    for prov in atlas.get("provinces", []):
+        for ring in prov.get("rings", []):
+            if len(ring) < 3:
+                continue
+            pts = [
+                (
+                    (pt[0] - lon_min) / (lon_max - lon_min) * (mw_hi - 1),
+                    (lat_max - pt[1]) / (lat_max - lat_min) * (mh_hi - 1),
+                )
+                for pt in ring
+            ]
+            vm_draw.polygon(pts, fill=255)
+
+    # Anti-aliased 2K cutout mask
+    mask_2k_im = vec_mask_hi.resize((OUT_W, OUT_H), Image.LANCZOS)
+    mask_2k_path = DATA_DIR / "china_relief_mask_2k.png"
+    mask_2k_im.save(mask_2k_path, format="PNG", optimize=True)
+    mask_2k = np.array(mask_2k_im, dtype=np.float32) / 255.0
+    print(f"Saved {mask_2k_path} ({OUT_W}x{OUT_H}, {mask_2k_path.stat().st_size / 1024:.1f} KB)")
+
+    # Extract exact outer national border & coastline segments (excluding internal province-to-province borders!)
+    # Check both perpendicular sides of each segment on the 2K mask (slightly faster than 8K and exact to 0.03 deg)
+    mask_2k_bin = mask_2k > 0.45
+    outer_segments = []
+    probe_deg = 0.045
+
+    def is_inside_china(lo: float, la: float) -> bool:
+        if lo < lon_min or lo > lon_max or la < lat_min or la > lat_max:
+            return False
+        ix = int(round((lo - lon_min) / (lon_max - lon_min) * (OUT_W - 1)))
+        iy = int(round((lat_max - la) / (lat_max - lat_min) * (OUT_H - 1)))
+        return bool(mask_2k_bin[iy, ix])
+
+    for prov in atlas.get("provinces", []):
+        for ring in prov.get("rings", []):
+            if len(ring) < 3:
+                continue
+            for i in range(len(ring) - 1):
+                lo0, la0 = ring[i]
+                lo1, la1 = ring[i + 1]
+                # Skip South China Sea micro-islands below relief DEM latMin (handled separately by 3D SCS archipelagos)
+                if la0 < lat_min + 0.02 and la1 < lat_min + 0.02:
+                    continue
+                dlo = lo1 - lo0
+                dla = la1 - la0
+                seg_len = math.hypot(dlo, dla)
+                if seg_len < 1e-5:
+                    continue
+                # Unit normal to segment in (lon, lat)
+                nlo = -dla / seg_len
+                nla = dlo / seg_len
+                mlo = 0.5 * (lo0 + lo1)
+                mla = 0.5 * (la0 + la1)
+                side_a = is_inside_china(mlo + nlo * probe_deg, mla + nla * probe_deg)
+                side_b = is_inside_china(mlo - nlo * probe_deg, mla - nla * probe_deg)
+                if side_a != side_b:
+                    # Orient segment so (lo0->lo1) always has OUTSIDE on the right-hand side for consistent outward 3D skirt normals
+                    if side_a:
+                        outer_segments.append([round(lo0, 4), round(la0, 4), round(lo1, 4), round(la1, 4)])
+                    else:
+                        outer_segments.append([round(lo1, 4), round(la1, 4), round(lo0, 4), round(la0, 4)])
+
+    outer_path = DATA_DIR / "china_outer_border.json"
+    outer_path.write_text(json.dumps({"segments": outer_segments}, separators=(",", ":")), encoding="utf-8")
+    print(f"Saved {outer_path} ({len(outer_segments)} outer border segments, {outer_path.stat().st_size / 1024:.1f} KB)")
+
+    # Bleed land colors 10px outward across the vector border so GPU bilinear filtering along
+    # the anti-aliased 2K alpha cutout NEVER pulls in dark ocean pixels (zero dark coastline halo!)
+    valid = mask_2k > 0.55
+    bled = color.copy()
+    for _ in range(10):
+        # 4-neighbor average dilation into invalid pixels
+        v_f = valid.astype(np.float32)
+        acc = np.zeros_like(bled)
+        cnt = np.zeros((OUT_H, OUT_W), dtype=np.float32)
+        for dy, dx in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            shifted_v = np.roll(np.roll(v_f, dy, axis=0), dx, axis=1)
+            shifted_c = np.roll(np.roll(bled, dy, axis=0), dx, axis=1)
+            acc += shifted_c * shifted_v[:, :, None]
+            cnt += shifted_v
+        fill_mask = (~valid) & (cnt > 0.5)
+        if not np.any(fill_mask):
+            break
+        bled[fill_mask] = acc[fill_mask] / cnt[fill_mask, None]
+        valid = valid | fill_mask
+
+    # Keep bled land colors cleanly across border margin; ocean outside margin is clean blue
     ocean_rgb = np.array([22 / 255.0, 50 / 255.0, 82 / 255.0], dtype=np.float32)
-    final = color * china_clip[:, :, None] + ocean_rgb[None, None, :] * (1.0 - china_clip[:, :, None])
+    final = np.where(valid[:, :, None], bled, ocean_rgb[None, None, :])
 
     out_u8 = np.clip(final * 255.0, 0, 255).astype(np.uint8)
     out_im = Image.fromarray(out_u8, mode="RGB")

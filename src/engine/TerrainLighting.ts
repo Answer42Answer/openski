@@ -80,8 +80,8 @@ const FRAG_PRE = /* glsl */ `
   vec2 tlUv = clamp((vTlWorldPos.xz - uTlBounds.xy) / uTlBounds.zw, 0.0, 1.0);
   float tlSunVis = mix(1.0, texture2D(uTlSunVis, tlUv).r, uTlSunStrength);
   vec4 tlSkySample = texture2D(uTlSkyVis, tlUv);
-  // R = combined ambient factor stored as 0..1 for a 0..1.5 range; keep within natural alpine bounds (0.50..1.08)
-  float tlSkyVis = mix(1.0, clamp(tlSkySample.r * 1.5, 0.50, 1.08), uTlAoStrength);
+  // R = combined ambient factor stored as 0..1 for a 0..1.5 range; keep luminous shadow floor (0.68..1.08) so shaded snow stays airy & soft
+  float tlSkyVis = mix(1.0, clamp(tlSkySample.r * 1.5, 0.68, 1.08), uTlAoStrength);
   float tlExposure = tlSkySample.g;
 `;
 

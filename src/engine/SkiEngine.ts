@@ -657,7 +657,7 @@ export class SkiEngine {
   }
 
   /** QA / quality: toggle ground-truth ambient occlusion (and its intensity / resolution scale). */
-  public setAmbientOcclusion(enabled: boolean, intensity = 0.30, resolutionScale = 0.5): void {
+  public setAmbientOcclusion(enabled: boolean, intensity = 0.24, resolutionScale = 0.5): void {
     this.postFX.setAmbientOcclusion(enabled, intensity, resolutionScale);
   }
 

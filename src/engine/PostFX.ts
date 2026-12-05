@@ -25,10 +25,10 @@ const AlpineCinemaShader = {
     uTime: { value: 0.0 },
     uNightFactor: { value: 0.35 },
     // Tunable display-referred grading (ultra-gentle filmic polish on top of ACESFilmic — zero shadow crushing!)
-    uContrast: { value: 0.03 },
+    uContrast: { value: 0.02 },
     uSaturation: { value: 1.01 },
-    uVignette: { value: 0.12 },
-    uGrain: { value: 0.008 },
+    uVignette: { value: 0.08 },
+    uGrain: { value: 0.007 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -204,7 +204,7 @@ export class AlpinePostFX {
       rings: 2,
       samples: 12,
     });
-    this.gtaoPass.blendIntensity = 0.30;
+    this.gtaoPass.blendIntensity = 0.24;
     this.composer.addPass(this.gtaoPass);
     this.applyAoSize();
 
@@ -232,7 +232,7 @@ export class AlpinePostFX {
   }
 
   /** QA / quality switches for the ambient-occlusion pass. */
-  public setAmbientOcclusion(enabled: boolean, intensity = 0.30, resolutionScale = 0.5): void {
+  public setAmbientOcclusion(enabled: boolean, intensity = 0.24, resolutionScale = 0.5): void {
     if (!this.gtaoPass) return;
     this.gtaoPass.enabled = enabled;
     this.gtaoPass.blendIntensity = intensity;

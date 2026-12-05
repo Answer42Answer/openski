@@ -77,25 +77,26 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     envIntensity: 0.18,
   },
   sunset: {
-    elevation: 4.5,
+    elevation: 7.5,
     azimuth: 286,
-    turbidity: 7.2,
-    rayleigh: 3.1,
-    mieCoefficient: 0.0085,
-    mieDirectionalG: 0.90,
-    sunColor: 0xff9b4e,
-    sunIntensity: 2.95,
-    hemiSky: 0x8ea0d0,
-    hemiGround: 0x766c8e,
-    hemiIntensity: 1.42,
-    fogColor: 0xc99482,
-    fogDensity: 0.000060,
-    exposure: 0.92,
-    nightFactor: 0.36,
-    cloudTint: 0x56608a,
-    cloudRim: 0xff8538,
-    cloudOpacity: 0.72,
-    envIntensity: 0.24,
+    turbidity: 6.4,
+    rayleigh: 2.85,
+    mieCoefficient: 0.0080,
+    mieDirectionalG: 0.88,
+    sunColor: 0xffa65c,
+    sunIntensity: 3.15,
+    // Luminous golden-hour sky + bright snow-bounce fill: soft, airy, low-contrast sunset without gloomy shadows
+    hemiSky: 0xa8b8e2,
+    hemiGround: 0x968ca8,
+    hemiIntensity: 1.78,
+    fogColor: 0xd4a89a,
+    fogDensity: 0.000052,
+    exposure: 0.99,
+    nightFactor: 0.22,
+    cloudTint: 0x747ca3,
+    cloudRim: 0xff9a4d,
+    cloudOpacity: 0.68,
+    envIntensity: 0.28,
   },
   night: {
     elevation: -8,
@@ -626,9 +627,9 @@ export class AtmosphereSystem {
             vec2 oUv = clamp((vWorldPos.xz - uOuterBounds.xy) / uOuterBounds.zw, 0.0, 1.0);
             float oSun = mix(1.0, texture2D(uOuterSunVis, oUv).r, uOuterLightStrength);
             float oSky = mix(1.0, texture2D(uOuterSkyVis, oUv).r * 1.5, uOuterLightStrength);
-            vec3 shadowAmbient = mix(vec3(0.32, 0.44, 0.64), vec3(0.06, 0.09, 0.17), uNightFactor);
-            shadowAmbient = mix(shadowAmbient, vec3(0.28, 0.28, 0.48), uSunsetStrength * 0.62);
-            shadowAmbient *= mix(1.0, oSky, 0.9);
+            vec3 shadowAmbient = mix(vec3(0.38, 0.48, 0.68), vec3(0.07, 0.10, 0.19), uNightFactor);
+            shadowAmbient = mix(shadowAmbient, vec3(0.44, 0.42, 0.60), uSunsetStrength * 0.58);
+            shadowAmbient *= mix(1.0, clamp(oSky, 0.68, 1.08), 0.75);
 
             vec3 sunTint = mix(uSunColor, vec3(1.0, 0.54, 0.30), uSunsetStrength * 0.55);
             float sunCatch = ndl * (1.0 - uNightFactor * 0.86) * oSun;

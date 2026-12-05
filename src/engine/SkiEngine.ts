@@ -1383,8 +1383,9 @@ export class SkiEngine {
       const steepLift = onJump ? 0 : THREE.MathUtils.smoothstep(telemetry.slopeDeg, 19, 36) * 0.40;
       const airPull = telemetry.airborne ? 1.15 : 0.0;
       const landThud = -this.physics.landingImpact * 0.28;
-      const crouchDip = -telemetry.ollieCharge * 0.22 * (1 - (telemetry.airborne ? 1 : 0));
-      const baseDist = onJump ? 2.65 + speedNorm * 0.75 : 2.88 + speedNorm * 0.92 + airPull - telemetry.ollieCharge * 0.18;
+      // Gentle camera crouch dip (-0.08m) so the rider's deep 36 cm vertical squat reads unmistakably against the horizon!
+      const crouchDip = -telemetry.ollieCharge * 0.08 * (1 - (telemetry.airborne ? 1 : 0));
+      const baseDist = onJump ? 2.65 + speedNorm * 0.75 : 2.88 + speedNorm * 0.92 + airPull - telemetry.ollieCharge * 0.12;
       const dist = THREE.MathUtils.lerp(baseDist, 2.75, showcaseBlend);
       const height =
         (onJump

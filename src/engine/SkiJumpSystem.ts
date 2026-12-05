@@ -368,6 +368,55 @@ export class SkiJumpSystem {
       jGlass.position.set(0, 18.3, 0.5);
       jTower.add(jShaft, jLowerDeck, jCab, jRedBand, jGlass);
       this.group.add(jTower);
+
+      // 6. Authentic 720yun (`step_38_shot_3.png`) Stepped Snow Retaining Terraces along K95 right flank,
+      //    Concrete Chute Retaining Walls, & Outrun Base Utility/Green Shelter Buildings!
+      const retainMat = new THREE.MeshStandardMaterial({ color: 0x565e68, roughness: 0.88 });
+      const terraceSnowMat = new THREE.MeshStandardMaterial({ color: 0xedf2f9, roughness: 0.90 });
+      for (let stepIdx = 0; stepIdx < 7; stepIdx++) {
+        const sDist = 18 + stepIdx * 17;
+        const latOff = -17.5 - stepIdx * 1.1;
+        const tx = h.lipX + h.fx * sDist + h.rx * latOff;
+        const tz = h.lipZ + h.fz * sDist + h.rz * latOff;
+        const ty = this.terrain.getBaseHeight(tx, tz);
+        const bench = new THREE.Mesh(new THREE.BoxGeometry(11.0, 2.4, 15.5), terraceSnowMat);
+        bench.position.set(tx, ty + 0.6, tz);
+        bench.rotation.y = yaw;
+        bench.receiveShadow = true;
+        this.group.add(bench);
+      }
+      // Concrete/timber retaining divider wall along landing chute shoulder
+      for (let wIdx = 0; wIdx < 6; wIdx++) {
+        const sDist = 20 + wIdx * 18;
+        const wx = h.lipX + h.fx * sDist + h.rx * 13.8;
+        const wz = h.lipZ + h.fz * sDist + h.rz * 13.8;
+        const wy = this.terrain.getBaseHeight(wx, wz);
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(0.9, 4.2, 17.5), retainMat);
+        wall.position.set(wx, wy + 1.2, wz);
+        wall.rotation.y = yaw;
+        wall.castShadow = true;
+        this.group.add(wall);
+      }
+      // Outrun lower-left white boxy timing building + green elongated shelter (`step_38_shot_3.png` bottom-left!)
+      const outS = h.hillSize + 52;
+      const ux = h.lipX + h.fx * outS + h.rx * 32;
+      const uz = h.lipZ + h.fz * outS + h.rz * 32;
+      const uy = this.terrain.getBaseHeight(ux, uz);
+      const utilBox = new THREE.Mesh(
+        new THREE.BoxGeometry(14.0, 5.4, 10.5),
+        new THREE.MeshStandardMaterial({ color: 0xe9eef4, roughness: 0.72 })
+      );
+      utilBox.position.set(ux, uy + 2.2, uz);
+      utilBox.rotation.y = yaw;
+      utilBox.castShadow = true;
+      const greenShelter = new THREE.Mesh(
+        new THREE.BoxGeometry(4.2, 3.2, 19.5),
+        new THREE.MeshStandardMaterial({ color: 0x2d6a4f, roughness: 0.76 })
+      );
+      greenShelter.position.set(ux - h.rx * 11, uy + 1.3, uz - h.rz * 11);
+      greenShelter.rotation.y = yaw;
+      greenShelter.castShadow = true;
+      this.group.add(utilBox, greenShelter);
     }
   }
 

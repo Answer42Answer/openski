@@ -7,6 +7,7 @@ import type { CollisionWorld } from './CollisionWorld';
 import type { TerrainParkSystem } from './TerrainParkSystem';
 import { createSoftDiscTexture } from './AtmosphereSystem';
 import { createAltayCityFacadeTextures, createTrailSignboardTexture } from './PBRTextures';
+import { JiangjunshanLandmarks } from './JiangjunshanLandmarks';
 import { assetUrl } from '../utils/assetUrl';
 
 export interface AnimatedLiftTrack {
@@ -45,6 +46,7 @@ export class ResortBuilder {
   private cannonMistPos: Float32Array | null = null;
   private cannonMistSeeds: Float32Array | null = null;
   private loader = new GLTFLoader();
+  private jjLandmarks: JiangjunshanLandmarks | null = null;
   private mobileStepAcc = 0;
   private mobileFrameToggle = false;
 
@@ -338,13 +340,17 @@ export class ResortBuilder {
       this.trailHitMeshes.push({ mesh: tubeMesh, trail });
 
       // Build REAL continuous alpine safety guardrails & B-net fencing along groomed downhill, park & competition ski-jump runs!
+      const isJiangjunshan = trails.some((t) => t.name === '金光大道' || t.name === '将军山跳台 K95');
       if (
         trail.grooming !== 'backcountry' &&
         (trail.pisteType === 'downhill' || trail.pisteType === 'snow_park' || trail.pisteType === 'ski_jump') &&
         trail.length > 140
       ) {
         const halfW = Math.min(26, Math.max(15, trail.width * 0.48));
-        const isSteep = trail.difficulty === 'advanced' || trail.difficulty === 'expert';
+        // Real 720yun VR survey: Jiangjunshan mountain runs (>965m) use continuous orange-red B-netting; lower base runs use alpine blue!
+        const isSteep = isJiangjunshan
+          ? trail.startElevation > 965
+          : trail.difficulty === 'advanced' || trail.difficulty === 'expert';
         const netMat = isSteep ? orangeNetMat : blueNetMat;
         const postColor = new THREE.Color(isSteep ? 0xe84518 : 0x1e80e0);
         const poleDark = new THREE.Color(0x1f252e);
@@ -1005,7 +1011,25 @@ export class ResortBuilder {
       return bestSpot;
     };
 
+    const isJiangjunshan = resort.resort.name.includes('将军山');
+    if (isJiangjunshan) {
+      this.jjLandmarks = new JiangjunshanLandmarks(this.terrain, this.collisions);
+      const jjOccupied = this.jjLandmarks.build(
+        resort,
+        (x, z, pad) => !this.isPointNearTrailOrLift(x, z, resort.trails, resort.lifts, pad),
+        findSafeLodgeSpot
+      );
+      this.group.add(this.jjLandmarks.group);
+      for (const spot of jjOccupied) {
+        placedChalets.push(spot);
+      }
+    }
+
     for (const lm of resort.landmarks) {
+      if (isJiangjunshan && (lm.kind === 'summit_lodge' || lm.kind === 'base_lodge')) {
+        // Handled by photo-accurate JiangjunshanLandmarks (光明顶 4-building plaza, A区雪具大厅+起源地博物馆+热气球, B区露台玻璃大厅!)
+        continue;
+      }
       if (lm.kind === 'summit_lodge') {
         // Position summit lounge cleanly on a safe panoramic terrace beside summit runs (never blocking trail starts!)
         const [lodgeX, lodgeZ] = findSafeLodgeSpot(lm.pos[0] - 8.5, lm.pos[2] - 26.0, 16.5);
@@ -1786,6 +1810,10 @@ export class ResortBuilder {
         this.cannonMistPos[i * 3 + 2] = em.z + age * 7.5 + Math.cos(elapsed * 0.8 + i) * 1.2;
       }
       (this.cannonMistGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    if (this.jjLandmarks) {
+      this.jjLandmarks.update(stepDt);
     }
 
     // Batch-update all moving gondolas & chairlifts in 11 InstancedMesh draws total!

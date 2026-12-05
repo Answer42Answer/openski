@@ -131,12 +131,13 @@ export class TerrainParkSystem {
       this.createSculptedHalfpipe(tr);
     }
 
-    // 1. Slopestyle Terrain Park (心流PARK & BK地形公园): Smooth Integrated Tabletop Kickers + Centered Rails/Boxes
+    // 1. Slopestyle Terrain Park (心流PARK & BK地形公园 — matched to 720yun real aerial `step_38_shot_2.png`):
+    //    Clean sculpted snow tabletop/step-down kickers + rhythm roller wave bumps + side jib rails/boxes!
     for (const tr of parkTrails) {
       if (tr.points.length < 4) continue;
       const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
 
-      const stations = [0.18, 0.36, 0.54, 0.72, 0.86];
+      const stations = [0.20, 0.38, 0.54, 0.72, 0.86];
       stations.forEach((t, idx) => {
         const pt = curve.getPointAt(t);
         const tan = curve.getTangentAt(t);
@@ -146,10 +147,11 @@ export class TerrainParkSystem {
         const rx = -fz;
         const rz = fx;
 
-        if (idx % 2 === 0) {
+        if (idx === 0 || idx === 2) {
+          // Real sculpted snow tabletop/step-down kickers (flat decks, crisp blue-striped lips & sloped landings)
           this.createSmoothSnowKicker({
             id: `park_kicker_${tr.id}_${idx}`,
-            name: idx === 0 ? '心流 Big Air 1号大跳台' : `地形公园跳台 #${idx + 1}`,
+            name: idx === 0 ? '心流 Big Air 1号大跳台' : '心流 Big Air 2号大跳台',
             kind: 'park_kicker',
             cx: pt.x,
             cz: pt.z,
@@ -157,14 +159,36 @@ export class TerrainParkSystem {
             fz,
             rx,
             rz,
-            approachLen: 15.0,
-            tableLen: 8.5,
-            landingLen: 15.0,
-            width: 10.5,
+            approachLen: 15.5,
+            tableLen: 9.0,
+            landingLen: 16.0,
+            width: 11.0,
             skirtW: 5.5,
-            peakHeight: 3.4 + (idx % 2) * 0.55,
-            lipAngleRad: 0.44,
+            peakHeight: idx === 0 ? 3.5 : 3.9,
+            lipAngleRad: 0.42,
           });
+        } else if (idx === 4) {
+          // Sculpted rhythmic snow roller wave bumps ("雪包波浪道") at the park exit!
+          for (const rOff of [-14, 0, 14]) {
+            this.createSmoothSnowKicker({
+              id: `park_roller_${tr.id}_${rOff}`,
+              name: `${tr.name} 波浪雪包`,
+              kind: 'roller',
+              cx: pt.x + fx * rOff,
+              cz: pt.z + fz * rOff,
+              fx,
+              fz,
+              rx,
+              rz,
+              approachLen: 6.0,
+              tableLen: 1.4,
+              landingLen: 6.0,
+              width: 10.0,
+              skirtW: 4.5,
+              peakHeight: 1.35,
+              lipAngleRad: 0.24,
+            });
+          }
         } else {
           // Keep rails & boxes safely inside run width (never clipping into B-net fences!)
           const safeOffset = Math.min(4.2, tr.width * 0.14);
@@ -208,38 +232,44 @@ export class TerrainParkSystem {
       }
     }
 
-    // 3. Clean Center-Right Fun Kickers on 金光大道 / 银光大道 / 佛光道 (strictly clear of guardrails!)
+    // 3. Authentic Side-Lane Rhythmic Snow Rollers ("雪包波浪道" — matched to 720yun 银光道 real aerial `step_30_shot_1.png`!):
+    //    Keeps the wide center piste 100% pure uninterrupted carving corduroy (and leaves steep expert 佛光道 completely pure),
+    //    while tucking rhythmic sculpted snow wave rollers cleanly along one side margin of 金光大道 / 银光大道!
     for (const tr of mainRuns) {
-      if (tr.points.length < 6) continue;
+      if (tr.points.length < 6 || tr.name === '佛光道' || tr.difficulty === 'expert') continue;
       const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
-      for (const [idx, t] of [0.25, 0.54, 0.78].entries()) {
-        const pt = curve.getPointAt(t);
-        const tan = curve.getTangentAt(t);
-        const fLen = Math.max(0.01, Math.hypot(tan.x, tan.z));
-        const fx = tan.x / fLen;
-        const fz = tan.z / fLen;
-        const rx = -fz;
-        const rz = fx;
-        // Stay cleanly inside the wide middle corridor (NEVER touching fences!)
-        const sideOffset = tr.name === '佛光道' ? 0 : Math.min(4.5, tr.width * 0.11) * (idx % 2 === 0 ? 1 : -1);
-        this.createSmoothSnowKicker({
-          id: `sidehit_${tr.id}_${idx}`,
-          name: `${tr.name} 飞包跳台`,
-          kind: 'park_kicker',
-          cx: pt.x + rx * sideOffset,
-          cz: pt.z + rz * sideOffset,
-          fx,
-          fz,
-          rx,
-          rz,
-          approachLen: 13.5,
-          tableLen: 7.0,
-          landingLen: 14.0,
-          width: 8.5,
-          skirtW: 4.8,
-          peakHeight: 2.9,
-          lipAngleRad: 0.40,
-        });
+      // Place 2 clean rhythmic 4-roller snow-bump sequences neatly along the outer right margin of wide cruiser runs
+      for (const [seqIdx, baseT] of [0.30, 0.64].entries()) {
+        for (let b = 0; b < 4; b++) {
+          const t = Math.min(0.92, baseT + (b * 19.0) / Math.max(300, tr.length));
+          const pt = curve.getPointAt(t);
+          const tan = curve.getTangentAt(t);
+          const fLen = Math.max(0.01, Math.hypot(tan.x, tan.z));
+          const fx = tan.x / fLen;
+          const fz = tan.z / fLen;
+          const rx = -fz;
+          const rz = fx;
+          // Tuck cleanly along the right outer edge (still safely inside B-net fences!) so center 75% stays pure wide corduroy!
+          const sideOffset = Math.min(11.5, tr.width * 0.27) * (seqIdx === 0 ? 1 : -1);
+          this.createSmoothSnowKicker({
+            id: `roller_${tr.id}_${seqIdx}_${b}`,
+            name: `${tr.name} 侧边波浪雪包`,
+            kind: 'roller',
+            cx: pt.x + rx * sideOffset,
+            cz: pt.z + rz * sideOffset,
+            fx,
+            fz,
+            rx,
+            rz,
+            approachLen: 6.2,
+            tableLen: 1.5,
+            landingLen: 6.2,
+            width: 7.4,
+            skirtW: 3.6,
+            peakHeight: 1.25 + (b % 2) * 0.22,
+            lipAngleRad: 0.24,
+          });
+        }
       }
     }
 

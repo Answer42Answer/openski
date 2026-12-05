@@ -202,7 +202,7 @@ export class SkiCharacterRig {
       loadGltfWithProgress(this.loader, assetUrl('/models/skis_pro.glb?v=25'), 85_000, rep('skis_pro')),
       loadGltfWithProgress(this.loader, assetUrl('/models/snowboard_pro.glb?v=26'), 75_000, rep('snowboard_pro')),
       loadGltfWithProgress(this.loader, assetUrl('/models/ski_pole.glb'), 16_000, rep('ski_pole')),
-      loadGltfWithProgress(this.loader, assetUrl('/models/freeride_pack_pro.glb'), 35_000, rep('freeride_pack')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/freeride_pack_pro.glb?v=42'), 48_000, rep('freeride_pack')),
     ]);
 
     const skierBody = SkeletonUtils.clone(skierGltf.scene);
@@ -288,16 +288,20 @@ export class SkiCharacterRig {
 
     let packNode: THREE.Object3D | undefined;
     if (bones.Spine2) {
-      packScene.scale.setScalar(94);
-      // Spine2 -Z points outward away from the puffy winter parka back; -13.2 sits flush outside the down baffles!
-      packScene.position.set(0, -3, -13.2);
+      packScene.scale.setScalar(98);
+      // Spine2 -Z points outward away from the puffy winter parka back; -13.4 sits flush outside the down baffles!
+      packScene.position.set(0, -2.5, -13.4);
       packScene.rotation.set(0, Math.PI, 0);
       packScene.traverse((c) => {
         if ((c as THREE.Mesh).isMesh) {
           const pm = c as THREE.Mesh;
           pm.castShadow = true;
           pm.receiveShadow = true;
-          pm.material = (pm.material as THREE.Material).clone();
+          if (Array.isArray(pm.material)) {
+            pm.material = pm.material.map((m) => m.clone());
+          } else if (pm.material) {
+            pm.material = (pm.material as THREE.Material).clone();
+          }
         }
       });
       bones.Spine2.add(packScene);
@@ -487,11 +491,21 @@ export class SkiCharacterRig {
         rig.packNode.traverse((c) => {
           const pm = c as THREE.Mesh;
           if (!pm.isMesh || !pm.material) return;
-          const mat = pm.material as THREE.MeshStandardMaterial;
-          const n = mat.name || '';
-          if (n.includes('PackPrimary')) mat.color.setHex(p.packPrimary);
-          else if (n.includes('PackSecondary')) mat.color.setHex(p.packSecondary);
-          else if (n.includes('PackAccent')) mat.color.setHex(p.packAccent);
+          const mats = Array.isArray(pm.material) ? pm.material : [pm.material];
+          for (const rawMat of mats) {
+            const mat = rawMat as THREE.MeshStandardMaterial;
+            const n = mat.name || '';
+            if (n.includes('PackPrimary')) {
+              mat.color.setHex(p.packPrimary);
+            } else if (n.includes('PackSecondary')) {
+              mat.color.setHex(p.packSecondary);
+            } else if (n.includes('PackAccent')) {
+              mat.color.setHex(p.packAccent);
+              mat.emissive.setHex(p.packAccent);
+              mat.emissiveIntensity = 0.16;
+              mat.roughness = 0.28;
+            }
+          }
         });
       }
 

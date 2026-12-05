@@ -30,6 +30,7 @@ import { contextFromRegistry, fetchResortLiveWeather } from '../engine/ResortLiv
 import { assetUrl } from '../utils/assetUrl';
 import { isMobilePerformanceTier } from '../utils/deviceTier';
 import type { ChinaAtlasBundle, ChinaReliefMeta, LoadingProgress } from '../utils/assetLoader';
+import type { SiteTrafficStats } from '../utils/siteAnalytics';
 
 interface China3DMapHubProps {
   atlas: ChinaAtlasData;
@@ -38,6 +39,7 @@ interface China3DMapHubProps {
   compact?: boolean;
   bgmTrackId: BgmTrackId;
   muted: boolean;
+  trafficStats?: SiteTrafficStats | null;
   onSelectAndEnterResort: (resort: ResortRegistryItem) => void;
   onCycleBgm: () => void;
   onToggleMute: () => void;
@@ -115,6 +117,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
   compact = false,
   bgmTrackId,
   muted,
+  trafficStats,
   onSelectAndEnterResort,
   onCycleBgm,
   onToggleMute,
@@ -1689,8 +1692,28 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           })}
         </nav>
 
-        {/* Right Audio Controls */}
+        {/* Right Live Visitor Telemetry + Audio Controls */}
         <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
+          {trafficStats && (
+            <div
+              title={
+                trafficStats.isLocalDev
+                  ? `本地开发预览（线上自动读取真实访客计数）：累计体验 ${trafficStats.pv} 人次 · 独立访客 ${trafficStats.uv} 人`
+                  : `OpenSki 站点累计体验 ${trafficStats.pv.toLocaleString()} 人次 · 独立雪友 ${trafficStats.uv.toLocaleString()} 人`
+              }
+              className={`game-panel ${compact ? 'px-2 py-1.5 text-[9.5px]' : 'px-2.5 py-2 text-[10.5px]'} flex items-center gap-1.5 font-mono text-white/80 whitespace-nowrap`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              {compact ? (
+                <span>{trafficStats.pv.toLocaleString()}次</span>
+              ) : (
+                <span>
+                  累计体验 <strong className="text-white">{trafficStats.pv.toLocaleString()}</strong> 人次 · 访客{' '}
+                  <strong className="text-white">{trafficStats.uv.toLocaleString()}</strong>
+                </span>
+              )}
+            </div>
+          )}
           {!compact && (
             <button
               type="button"

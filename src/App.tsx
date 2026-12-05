@@ -58,6 +58,7 @@ import { Minimap } from './components/Minimap';
 import { China3DMapHub } from './components/China3DMapHub';
 import { LandscapeGuard, useDeviceViewport } from './components/LandscapeGuard';
 import { MobileTouchControls } from './components/MobileTouchControls';
+import { trackSkiEvent, useSiteTraffic } from './utils/siteAnalytics';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import {
   loadChinaAtlasBundle,
@@ -118,6 +119,7 @@ export function App() {
   const engineRef = useRef<SkiEngine | null>(null);
   const sharedAudioRef = useRef<AlpineAudio | null>(null);
   const viewport = useDeviceViewport();
+  const trafficStats = useSiteTraffic();
   const [touchControlsOverride, setTouchControlsOverride] = useState<boolean | null>(null);
   const touchControlsActive =
     touchControlsOverride !== null
@@ -416,6 +418,7 @@ export function App() {
     (item: ResortRegistryItem) => {
       const audio = getSharedAudio();
       audio.unlock();
+      trackSkiEvent('enter_resort', { resortId: item.id, resortName: item.shortName });
       setActiveResortMeta(item);
       setTimeOfDay(defaultResortTimeOfDay(item.id));
       setScreen('resort');
@@ -498,6 +501,7 @@ export function App() {
   };
 
   const handleSkiTrail = (t: TrailData, cruise = false) => {
+    trackSkiEvent('start_skiing', { trailId: t.id, trailName: t.name, style: rideStyle, cruise });
     setSelectedTrail(t);
     setMode('ski');
     setDrawerOpen(false);
@@ -541,6 +545,7 @@ export function App() {
             compact={viewport.isCompactLandscape}
             bgmTrackId={bgmTrackId}
             muted={muted}
+            trafficStats={trafficStats}
             onSelectAndEnterResort={handleEnterResort}
             onCycleBgm={handleGlobalCycleBgm}
             onToggleMute={handleGlobalToggleMute}
@@ -718,6 +723,7 @@ export function App() {
                     type="button"
                     onClick={() => {
                       setOutfitId(o.id);
+                      trackSkiEvent('select_outfit', { outfitId: o.id });
                       engineRef.current?.setOutfit(o.id, true);
                     }}
                     className={`${viewport.isCompactLandscape ? 'p-1.5' : 'p-2'} text-left border transition flex flex-col gap-1 ${
@@ -1324,6 +1330,20 @@ export function App() {
               })}
             </div>
           </div>
+
+          {/* Subtle OpenSki Site Visitor Telemetry Footer */}
+          {trafficStats && (
+            <div className="pt-2.5 border-t border-white/10 flex items-center justify-between text-[10px] font-mono text-white/55">
+              <span className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                <span>OpenSki 站点实况</span>
+              </span>
+              <span>
+                累计 <strong className="text-white/90">{trafficStats.pv.toLocaleString()}</strong> 次 · 雪友{' '}
+                <strong className="text-white/90">{trafficStats.uv.toLocaleString()}</strong> 人
+              </span>
+            </div>
+          )}
         </div>
       )}
 

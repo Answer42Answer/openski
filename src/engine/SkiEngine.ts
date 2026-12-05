@@ -49,6 +49,7 @@ import {
 } from './ResortLiveData';
 import { OUTFIT_PRESETS } from './WardrobeSystem';
 import { assetUrl } from '../utils/assetUrl';
+import { isMobilePerformanceTier } from '../utils/deviceTier';
 
 export interface ScreenPin {
   id: string;
@@ -101,6 +102,7 @@ export interface SkiEngineOptions {
 }
 
 export class SkiEngine {
+  private mobilePerf: boolean;
   private renderer: THREE.WebGLRenderer;
   private postFX: AlpinePostFX;
   private scene: THREE.Scene;
@@ -217,27 +219,28 @@ export class SkiEngine {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
+    this.mobilePerf = isMobilePerformanceTier();
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.25, 36000);
+    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.25, this.mobilePerf ? 22000 : 36000);
     this.camera.position.copy(this.overviewCamPos);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: false, // Offscreen WebGL2 4x MSAA HalfFloat RenderTarget in AlpinePostFX handles AA!
+      antialias: false, // Desktop uses 4x MSAA HalfFloat PostFX; mobile skips AA for smooth 60 FPS!
       powerPreference: 'high-performance',
       logarithmicDepthBuffer: false,
     });
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.mobilePerf ? 1.0 : 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.mobilePerf ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    // WebGL2 4x MSAA HDR Cinematic Post-Processing Pipeline (Bloom + Sun Halo + Speed Motion Blur + Filmic Grade!)
-    this.postFX = new AlpinePostFX(this.renderer, this.scene, this.camera, w, h);
+    // WebGL2 4x MSAA HDR Post-FX on desktop; direct fast-path rendering on mobile GPUs
+    this.postFX = new AlpinePostFX(this.renderer, this.scene, this.camera, w, h, this.mobilePerf);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -248,17 +251,17 @@ export class SkiEngine {
     this.controls.target.copy(this.overviewLookPos);
     this.controls.update();
 
-    this.terrain = new TerrainField();
-    this.atmosphere = new AtmosphereSystem(this.scene, this.renderer);
+    this.terrain = new TerrainField(this.mobilePerf);
+    this.atmosphere = new AtmosphereSystem(this.scene, this.renderer, this.mobilePerf);
     this.atmosphere.setGeoContext(this.climateCtx.lat, this.climateCtx.peakElevation);
     this.collisions = new CollisionWorld();
     this.park = new TerrainParkSystem(this.terrain);
     this.skiJumps = new SkiJumpSystem(this.terrain);
-    this.resortBuilder = new ResortBuilder(this.terrain, this.collisions, this.park);
+    this.resortBuilder = new ResortBuilder(this.terrain, this.collisions, this.park, this.mobilePerf);
     this.character = new SkiCharacterRig();
     this.physics = new SkiPhysics(this.terrain, this.park, this.collisions);
-    this.vfx = new SnowVFX();
-    this.crowd = new CrowdSystem(this.terrain);
+    this.vfx = new SnowVFX(this.mobilePerf);
+    this.crowd = new CrowdSystem(this.terrain, this.mobilePerf);
     if (options?.sharedAudio) {
       this.audio = options.sharedAudio;
       this.ownsAudio = false;
@@ -1430,7 +1433,8 @@ export class SkiEngine {
       this.audio.update(0, 0, 0, false, false);
 
       this.uiEmitAcc += dt;
-      if (this.uiEmitAcc > 0.05) {
+      const uiEmitInterval = this.mobilePerf ? 0.1 : 0.05;
+      if (this.uiEmitAcc > uiEmitInterval) {
         this.uiEmitAcc = 0;
         this.callbacks.onPinsUpdate(this.projectLandmarks());
       }
@@ -1614,7 +1618,8 @@ export class SkiEngine {
       );
 
       this.uiEmitAcc += dt;
-      if (this.uiEmitAcc > 0.05) {
+      const uiEmitInterval = this.mobilePerf ? 0.1 : 0.05;
+      if (this.uiEmitAcc > uiEmitInterval) {
         this.uiEmitAcc = 0;
         this.callbacks.onTelemetry(telemetry);
         if (chStatus) this.callbacks.onChallengeUpdate?.(chStatus);

@@ -120,19 +120,27 @@ const AlpineCinemaShader = {
 };
 
 export class AlpinePostFX {
-  public composer: EffectComposer;
-  public bloomPass: UnrealBloomPass;
-  public cinemaPass: ShaderPass;
-  private renderTarget: THREE.WebGLRenderTarget;
+  public composer: EffectComposer | null = null;
+  public bloomPass: UnrealBloomPass | null = null;
+  public cinemaPass: ShaderPass | null = null;
+  private renderTarget: THREE.WebGLRenderTarget | null = null;
   private tmpVec = new THREE.Vector3();
+  private bypass: boolean;
 
   constructor(
     private renderer: THREE.WebGLRenderer,
-    scene: THREE.Scene,
-    camera: THREE.PerspectiveCamera,
+    private scene: THREE.Scene,
+    private camera: THREE.PerspectiveCamera,
     width: number,
-    height: number
+    height: number,
+    bypass = false
   ) {
+    this.bypass = bypass;
+    if (bypass) {
+      // Mobile fast-path: skip HalfFloat 4x MSAA FBO, multi-pass Bloom & 10-tap radial blur!
+      return;
+    }
+
     // Hardware WebGL2 4x MSAA HDR Offscreen Target!
     const isWebGL2 = renderer.capabilities.isWebGL2;
     this.renderTarget = new THREE.WebGLRenderTarget(width, height, {
@@ -158,11 +166,13 @@ export class AlpinePostFX {
   }
 
   public setSize(width: number, height: number): void {
+    if (this.bypass || !this.composer || !this.bloomPass) return;
     this.composer.setSize(width, height);
     this.bloomPass.setSize(Math.max(256, Math.floor(width * 0.5)), Math.max(256, Math.floor(height * 0.5)));
   }
 
   public configureMood(strength: number, threshold: number, sunColor: THREE.Color, nightFactor: number): void {
+    if (this.bypass || !this.bloomPass || !this.cinemaPass) return;
     this.bloomPass.strength = strength;
     this.bloomPass.threshold = threshold;
     this.cinemaPass.uniforms.uSunTint.value.copy(sunColor);
@@ -177,6 +187,7 @@ export class AlpinePostFX {
     airborne: boolean,
     elapsed: number
   ): void {
+    if (this.bypass || !this.cinemaPass) return;
     this.cinemaPass.uniforms.uTime.value = elapsed;
 
     // Project distant sun into screen UV space for subtle golden anamorphic flare & sun shafts
@@ -207,10 +218,14 @@ export class AlpinePostFX {
   }
 
   public render(): void {
+    if (this.bypass || !this.composer) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
     this.composer.render();
   }
 
   public dispose(): void {
-    this.renderTarget.dispose();
+    this.renderTarget?.dispose();
   }
 }

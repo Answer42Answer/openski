@@ -29,7 +29,8 @@ export class TerrainField {
     uSnowSparkleTime: { value: number };
   };
 
-  constructor() {
+  constructor(mobilePerf = false) {
+    this.meshSegs = mobilePerf ? 256 : 640;
     // 1x1 HalfFloat placeholder until gradeTrails() populates the 768x768 curve-aligned trail flow map
     const dummyFlow = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
     dummyFlow.needsUpdate = true;

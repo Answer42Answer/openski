@@ -25,6 +25,7 @@ import type {
 import { BGM_TRACKS, type BgmTrackId } from '../engine/AlpineAudio';
 import { contextFromRegistry, fetchResortLiveWeather } from '../engine/ResortLiveData';
 import { assetUrl } from '../utils/assetUrl';
+import { isMobilePerformanceTier } from '../utils/deviceTier';
 
 interface China3DMapHubProps {
   atlas: ChinaAtlasData;
@@ -176,8 +177,9 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     const camera = new THREE.PerspectiveCamera(42, host.clientWidth / Math.max(1, host.clientHeight), 0.5, 400);
     camera.position.set(-6.0, 56, 46);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const mobilePerf = isMobilePerformanceTier();
+    const renderer = new THREE.WebGLRenderer({ antialias: !mobilePerf, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobilePerf ? 1.25 : 2));
     renderer.setSize(host.clientWidth, host.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
@@ -303,10 +305,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         return 0.72 + (inXJ > 0.5 ? 0.24 : 0.0) + norm * 4.55;
       };
 
-      // 1. Ultra-High-Density Real Satellite 3D Topographic Relief Mesh (512 x 384 = 393,216 triangles!)
+      // 1. Real Satellite 3D Topographic Relief Mesh (512x384 on desktop; 256x192 on mobile for smooth 60 FPS!)
       // Mapped with 1024x768 baked hillshade topographic texture for razor-sharp ridges, basins & coastlines!
-      const segX = 512;
-      const segY = 384;
+      const segX = mobilePerf ? 256 : 512;
+      const segY = mobilePerf ? 192 : 384;
       const cols = segX + 1;
       const rows = segY + 1;
       const positions = new Float32Array(cols * rows * 3);

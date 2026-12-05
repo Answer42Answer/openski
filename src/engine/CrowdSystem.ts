@@ -92,7 +92,7 @@ export class CrowdSystem {
   private loader = new GLTFLoader();
   private ready = false;
 
-  constructor(private terrain: TerrainField) {}
+  constructor(private terrain: TerrainField, private mobilePerf = false) {}
 
   private buildInstancedGroup(scene: THREE.Group, maxCount: number): InstancedMultiPrim {
     const result: InstancedMultiPrim = { jacketMesh: null, darkMeshes: [] };
@@ -270,8 +270,9 @@ export class CrowdSystem {
 
   /** Set rendered active & prep NPC totals directly from the live Jiangjunshan crowd flow report! */
   public setDynamicCounts(totalActive: number, totalPrep: number): void {
-    this.targetActivePerType = Math.min(this.maxActivePerType, Math.max(0, Math.round(totalActive * 0.5)));
-    this.targetPrepPerType = Math.min(this.maxPrepPerType, Math.max(0, Math.round(totalPrep * 0.5)));
+    const scale = this.mobilePerf ? 0.38 : 1.0;
+    this.targetActivePerType = Math.min(this.maxActivePerType, Math.max(0, Math.round(totalActive * 0.5 * scale)));
+    this.targetPrepPerType = Math.min(this.maxPrepPerType, Math.max(0, Math.round(totalPrep * 0.5 * scale)));
     this.syncInstanceCounts();
   }
 

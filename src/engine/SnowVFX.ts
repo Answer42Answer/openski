@@ -37,8 +37,11 @@ export class SnowVFX {
   private flurryWindX = -1.6;
   private flurryFallY = -2.2;
   private flurryWindZ = 0.8;
+  private mobilePerf: boolean;
 
-  constructor() {
+  constructor(mobilePerf = false) {
+    this.mobilePerf = mobilePerf;
+    if (mobilePerf) this.activeFlurryCount = 260;
     this.sprayGeo = new THREE.BufferGeometry();
     this.sprayGeo.setAttribute('position', new THREE.BufferAttribute(this.sprayPositions, 3));
     this.sprayGeo.setAttribute('aSize', new THREE.BufferAttribute(this.spraySizes, 1));
@@ -257,7 +260,8 @@ export class SnowVFX {
     if (skiModeActive && (!airborne || grinding)) {
       const speed = Math.hypot(riderVel.x, riderVel.z);
       const intensity = Math.abs(edgeAngle) * 1.35 + braking * 2.8 + landingImpact * 3.4 + (grinding ? 2.0 : 0);
-      const emitCount = speed > 1.8 ? Math.min(40, Math.floor(speed * (0.42 + intensity * 1.15))) : 0;
+      const rawEmit = speed > 1.8 ? Math.min(40, Math.floor(speed * (0.42 + intensity * 1.15))) : 0;
+      const emitCount = this.mobilePerf ? Math.ceil(rawEmit * 0.38) : rawEmit;
 
       const right = new THREE.Vector3(Math.cos(headingRad), 0, -Math.sin(headingRad));
       const sprayDir = edgeAngle >= 0 ? -1 : 1;

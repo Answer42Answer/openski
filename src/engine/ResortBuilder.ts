@@ -49,7 +49,8 @@ export class ResortBuilder {
   constructor(
     private terrain: TerrainField,
     private collisions: CollisionWorld,
-    private park: TerrainParkSystem
+    private park: TerrainParkSystem,
+    private mobilePerf = false
   ) {
     this.group.add(this.trailRibbonGroup);
     this.group.add(this.nightLightsGroup);
@@ -1297,7 +1298,8 @@ export class ResortBuilder {
     const padF = 650;
     const fSpanX = Math.max(1200, tMaxX - tMinX + padF * 2);
     const fSpanZ = Math.max(1200, tMaxZ - tMinZ + padF * 2);
-    const targetTrees = Math.round(5600 * Math.min(1.25, this.terrain.meta.forestDensity ?? 1.0));
+    const baseTreeBudget = this.mobilePerf ? 1800 : 5600;
+    const targetTrees = Math.round(baseTreeBudget * Math.min(1.25, this.terrain.meta.forestDensity ?? 1.0));
 
     let attempts = 0;
     while (spruceTransforms.length + firTransforms.length < targetTrees && attempts < 80000) {
@@ -1329,8 +1331,8 @@ export class ResortBuilder {
       if (matrices.length === 0) return;
       for (const prim of prims) {
         const inst = new THREE.InstancedMesh(prim.geo, prim.mat, matrices.length);
-        inst.castShadow = true;
-        inst.receiveShadow = true;
+        inst.castShadow = !this.mobilePerf;
+        inst.receiveShadow = !this.mobilePerf;
         const tint = new THREE.Color();
         const matName = !Array.isArray(prim.mat) ? prim.mat.name : '';
         const isFoliage = matName.includes('Needle');
@@ -1691,10 +1693,11 @@ export class ResortBuilder {
     });
   }
 
-  /** Skip distant 44k-instance pine shadow rasterization in Overview mode (60%+ GPU shadow boost!); enabled in Ski/Preview! */
+  /** Skip distant 44k-instance pine shadow rasterization in Overview mode (60%+ GPU shadow boost!); always off on mobile! */
   public setForestShadowCast(enabled: boolean): void {
+    const allow = this.mobilePerf ? false : enabled;
     for (let i = 0; i < this.forestInstMeshes.length; i++) {
-      this.forestInstMeshes[i].castShadow = enabled;
+      this.forestInstMeshes[i].castShadow = allow;
     }
   }
 

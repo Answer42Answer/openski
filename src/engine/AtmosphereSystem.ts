@@ -173,7 +173,7 @@ export class AtmosphereSystem {
     this.applyPreset(this.currentPresetMode);
   }
 
-  constructor(private scene: THREE.Scene, private renderer: THREE.WebGLRenderer) {
+  constructor(private scene: THREE.Scene, private renderer: THREE.WebGLRenderer, mobilePerf = false) {
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.pmrem.compileEquirectangularShader();
 
@@ -181,10 +181,11 @@ export class AtmosphereSystem {
     this.sky.scale.setScalar(28000);
     scene.add(this.sky);
 
-    // 4K Razor-Sharp Shadow Map (3cm/texel around skier in Ski Mode!)
+    // 4K Razor-Sharp Shadow Map on desktop; 1K fast shadow map on mobile GPUs
     this.sunLight = new THREE.DirectionalLight(0xff9b48, 2.9);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(4096, 4096);
+    const shadowSize = mobilePerf ? 1024 : 4096;
+    this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 3600;
     this.sunLight.shadow.bias = -0.0003;

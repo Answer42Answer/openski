@@ -445,7 +445,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           im.crossOrigin = 'anonymous';
           im.onload = () => resolve(im);
           im.onerror = reject;
-          im.src = assetUrl('/data/china_relief_mask_2k.png');
+          im.src = assetUrl('/data/china_relief_mask_2k.png?v=2');
         }),
         fetch(assetUrl('/data/china_outer_border.json')).then(
           (r) => r.json() as Promise<{ segments: [number, number, number, number][] }>
@@ -460,6 +460,15 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       const ctx = canvas.getContext('2d')!;
       ctx.drawImage(maskImg, 0, 0);
       const maskRgba = ctx.getImageData(0, 0, meta.width, meta.height).data;
+
+      // Sample opaque 2K vector mask (downsampled to meta.width x meta.height) for exact 100% hole-free land coverage
+      // (fixes coastal sea-level lowlands like Jiangsu/Shanghai/Tianjin where alpha-premultiplied maskImg dropped R to 0!)
+      const mask2kCanvas = document.createElement('canvas');
+      mask2kCanvas.width = meta.width;
+      mask2kCanvas.height = meta.height;
+      const mask2kCtx = mask2kCanvas.getContext('2d')!;
+      mask2kCtx.drawImage(mask2kImg, 0, 0, meta.width, meta.height);
+      const mask2kRgba = mask2kCtx.getImageData(0, 0, meta.width, meta.height).data;
 
       // Direct GPU upload of pre-baked 2048x1536 NASA Blue Marble January Deep-Winter Satellite + Natural Earth 10m Rivers & Lakes!
       const albedoTex = new THREE.Texture(albedoImg);
@@ -498,7 +507,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         const mIdx = (Math.round(v) * meta.width + Math.round(u)) * 4;
         return {
           elevM,
-          inChina: maskRgba[mIdx] / 255,
+          inChina: Math.max(mask2kRgba[mIdx], maskRgba[mIdx]) / 255,
           inXJ: maskRgba[mIdx + 1] / 255,
           inLake: maskRgba[mIdx + 2] / 255,
         };

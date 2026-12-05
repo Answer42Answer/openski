@@ -1,9 +1,1 @@
-{
-  "lonMin": 72.5,
-  "lonMax": 136.0,
-  "latMin": 17.5,
-  "latMax": 54.5,
-  "width": 1024,
-  "height": 768,
-  "maxElev": 8848.0
-}
+{"lonMin":72.5,"lonMax":136.0,"latMin":17.5,"latMax":54.5,"width":1024,"height":768,"maxElev":8848.0,"runtimeWidth":512,"runtimeHeight":384}

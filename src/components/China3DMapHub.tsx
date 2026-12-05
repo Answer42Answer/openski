@@ -332,8 +332,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     let cancelled = false;
 
     const buildRealSatelliteMap = async () => {
-      // Load 1024x768 Ultra-Sharp AWS S3 Terrarium Satellite DEM + Mask (biome texture is synthesized live from real DEM!)
-      const [meta, demBuf, maskImg] = await Promise.all([
+      // Load 1024x768 AWS Terrarium Satellite DEM + Mask + 2048x1536 Real NASA January Deep-Winter Satellite & Rivers/Lakes Albedo!
+      const [meta, demBuf, maskImg, albedoImg] = await Promise.all([
         fetch(assetUrl('/data/china_relief_meta.json')).then((r) => r.json() as Promise<ChinaReliefMeta>),
         fetch(assetUrl('/data/china_relief_dem.bin')).then((r) => r.arrayBuffer()),
         new Promise<HTMLImageElement>((resolve, reject) => {
@@ -342,6 +342,13 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           im.onload = () => resolve(im);
           im.onerror = reject;
           im.src = assetUrl('/data/china_relief_mask.png');
+        }),
+        new Promise<HTMLImageElement>((resolve, reject) => {
+          const im = new Image();
+          im.crossOrigin = 'anonymous';
+          im.onload = () => resolve(im);
+          im.onerror = reject;
+          im.src = assetUrl('/data/china_relief_albedo.png');
         }),
       ]);
       if (cancelled) return;
@@ -354,191 +361,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       ctx.drawImage(maskImg, 0, 0);
       const maskRgba = ctx.getImageData(0, 0, meta.width, meta.height).data;
 
-      // Synthesize Realistic Physical Geography Biome Albedo directly from the 1024x768 Satellite DEM + (lon, lat):
-      // - Lush emerald forests & valleys in South/East/Central China, Hainan & Taiwan (ZERO fake lowland snow!)
-      // - Golden Taklamakan / Junggar / Gobi / Qaidam deserts & arid steppe basins
-      // - Warm terracotta-ochre Loess Plateau & golden-brown Qinghai-Tibet high plateau tundra
-      // - Boreal pine forests in Northeast China & Xinjiang river valleys
-      // - Crisp glacier-white SNOW ONLY on real snow-line mountains (Altai, Tianshan, Kunlun, Himalayas, Changbai peaks)!
-      const mw = meta.width;
-      const mh = meta.height;
-      const biomeCanvas = document.createElement('canvas');
-      biomeCanvas.width = mw;
-      biomeCanvas.height = mh;
-      const bCtx = biomeCanvas.getContext('2d')!;
-      const biomeImg = bCtx.createImageData(mw, mh);
-      const bPx = biomeImg.data;
-
-      const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
-      const smoothstep = (e0: number, e1: number, x: number) => {
-        const t = clamp01((x - e0) / (e1 - e0));
-        return t * t * (3 - 2 * t);
-      };
-      const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-      const gauss2D = (lon: number, lat: number, cx: number, cy: number, sx: number, sy: number) => {
-        const dx = (lon - cx) / sx;
-        const dy = (lat - cy) / sy;
-        return Math.exp(-0.5 * (dx * dx + dy * dy));
-      };
-
-      const lonSpan = meta.lonMax - meta.lonMin;
-      const latSpan = meta.latMax - meta.latMin;
-
-      for (let y = 0; y < mh; y++) {
-        const vNorm = y / (mh - 1);
-        const lat = meta.latMax - vNorm * latSpan;
-        const rowOffset = y * mw;
-        const yUp = Math.max(0, y - 1) * mw;
-        const yDn = Math.min(mh - 1, y + 1) * mw;
-
-        for (let x = 0; x < mw; x++) {
-          const idx = rowOffset + x;
-          const p4 = idx * 4;
-          const inChina = maskRgba[p4] / 255;
-          const inLake = maskRgba[p4 + 2] / 255;
-
-          if (inChina < 0.12) {
-            bPx[p4] = 22;
-            bPx[p4 + 1] = 50;
-            bPx[p4 + 2] = 82;
-            bPx[p4 + 3] = 255;
-            continue;
-          }
-
-          const lon = meta.lonMin + (x / (mw - 1)) * lonSpan;
-          const elev = (u16[idx] / 65535.0) * meta.maxElev;
-
-          // Real satellite DEM hillshade from central differences (crisp NW alpine sunlight!)
-          const hL = (u16[rowOffset + Math.max(0, x - 1)] / 65535.0) * meta.maxElev;
-          const hR = (u16[rowOffset + Math.min(mw - 1, x + 1)] / 65535.0) * meta.maxElev;
-          const hU = (u16[yUp + x] / 65535.0) * meta.maxElev;
-          const hD = (u16[yDn + x] / 65535.0) * meta.maxElev;
-          const gx = (hR - hL) * 0.00115;
-          const gy = (hD - hU) * 0.00115;
-          const invLen = 1.0 / Math.sqrt(gx * gx + gy * gy + 1.0);
-          const nx = -gx * invLen;
-          const ny = -gy * invLen;
-          const nz = invLen;
-          const slope = 1.0 - nz;
-          // Sun from NW-W (-0.58, -0.42, 0.70)
-          const shade = clamp01(nx * -0.58 + ny * -0.42 + nz * 0.70);
-          const hill = 0.76 + shade * 0.44;
-
-          // Subtle deterministic organic micro-variation (prevents flat plastic zones)
-          const micro =
-            (Math.sin(lon * 5.7 + lat * 4.3) * 0.5 + Math.cos(lon * 11.3 - lat * 9.1) * 0.5) * 0.04;
-
-          // 1. Base humid vegetation green (subtropical emerald in south -> olive-pine in north)
-          const northT = smoothstep(23.0, 48.0, lat);
-          let r = lerp(52, 74, northT);
-          let g = lerp(132, 118, northT);
-          let b = lerp(74, 72, northT);
-
-          // Forested hills in humid East/South/Southwest/Taiwan/Hainan & Northeast Changbai/Khingan
-          const forestHill = smoothstep(260, 1450, elev) * (1.0 - smoothstep(2600, 3800, elev));
-          r = lerp(r, 44, forestHill * 0.48);
-          g = lerp(g, 96, forestHill * 0.44);
-          b = lerp(b, 58, forestHill * 0.42);
-
-          // North China & Northeast fertile plains (gentle warm sage-olive)
-          const northPlain =
-            smoothstep(32.5, 36.5, lat) *
-            (1.0 - smoothstep(46.0, 50.0, lat)) *
-            smoothstep(112.0, 117.0, lon) *
-            (1.0 - smoothstep(180, 520, elev));
-          r = lerp(r, 118, northPlain * 0.48);
-          g = lerp(g, 138, northPlain * 0.42);
-          b = lerp(b, 84, northPlain * 0.42);
-
-          // 2. Authentic Arid Deserts, Gobi, Loess Plateau & Dry Basins!
-          // Taklamakan Desert (Tarim Basin)
-          const taklamakan =
-            gauss2D(lon, lat, 83.2, 39.2, 5.6, 2.35) * (1.0 - smoothstep(1450, 2100, elev));
-          // Junggar / Gurbantünggüt Basin (Northern Xinjiang)
-          const junggar =
-            gauss2D(lon, lat, 86.8, 45.2, 3.6, 1.55) * (1.0 - smoothstep(950, 1450, elev));
-          // Badain Jaran / Tengger / Gobi / Hexi / Inner Mongolia Steppe
-          const gobi =
-            gauss2D(lon, lat, 101.5, 40.6, 7.8, 3.1) * (1.0 - smoothstep(1950, 2900, elev));
-          // Qaidam Basin
-          const qaidam =
-            gauss2D(lon, lat, 94.8, 37.3, 3.1, 1.35) * (1.0 - smoothstep(3200, 3950, elev));
-
-          const desertMix = clamp01(Math.max(taklamakan * 1.25, junggar * 0.92, gobi * 0.88, qaidam * 0.95));
-          // Golden desert sand & warm Gobi ochre
-          r = lerp(r, 206, desertMix);
-          g = lerp(g, 174, desertMix);
-          b = lerp(b, 122, desertMix);
-
-          // Loess Plateau (Shaanxi / Shanxi / Gansu)
-          const loess =
-            gauss2D(lon, lat, 108.5, 36.8, 3.8, 2.2) *
-            smoothstep(650, 1150, elev) *
-            (1.0 - smoothstep(1950, 2600, elev));
-          r = lerp(r, 176, loess * 0.65);
-          g = lerp(g, 148, loess * 0.60);
-          b = lerp(b, 102, loess * 0.58);
-
-          // Inner Mongolia Steppe grassland
-          const steppe =
-            gauss2D(lon, lat, 114.5, 43.2, 6.2, 2.5) * (1.0 - smoothstep(1400, 2000, elev));
-          r = lerp(r, 146, steppe * 0.55);
-          g = lerp(g, 154, steppe * 0.50);
-          b = lerp(b, 98, steppe * 0.50);
-
-          // 3. High-Altitude Alpine Rock & Qinghai-Tibet Plateau Tundra (brown-olive / slate-tan rock, NOT all white!)
-          const plateauSteppe =
-            smoothstep(2900, 4150, elev) * (1.0 - smoothstep(4950, 5600, elev));
-          r = lerp(r, 152, plateauSteppe * 0.72);
-          g = lerp(g, 140, plateauSteppe * 0.68);
-          b = lerp(b, 116, plateauSteppe * 0.64);
-
-          // Exposed alpine granite ridges on steep slopes above 2200m
-          const rockReveal = smoothstep(0.06, 0.22, slope) * smoothstep(1600, 3200, elev);
-          r = lerp(r, 124, rockReveal * 0.58);
-          g = lerp(g, 122, rockReveal * 0.58);
-          b = lerp(b, 126, rockReveal * 0.58);
-
-          // 4. REAL Latitude-Dependent Snowline — ONLY snow where snow genuinely falls & stays!
-          // - Altai (47°N): winter snow > 1,350m (valleys remain forest/steppe)
-          // - Tianshan (43°N): snow > 2,250m (Ili meadows stay green, desert stays golden!)
-          // - Changbai / Khingan (42-50°N, east): snow caps > 1,300m
-          // - Kunlun / Qilian / Tibet / Hengduan (28-38°N): permanent snow peaks > 4,650m
-          // - South China / Hainan / Taiwan (< 26°N): ZERO snow (snowline > 4,400m)
-          let snowLine = 4850;
-          if (lat > 38.5) {
-            const highLatT = smoothstep(38.5, 48.0, lat);
-            snowLine = lerp(3400, 1300, highLatT);
-          } else if (lat > 28.0) {
-            snowLine = lerp(4950, 4450, smoothstep(28.0, 38.5, lat));
-          } else {
-            snowLine = 4900; // Tropical/subtropical South China, Hainan & Taiwan stay lush green!
-          }
-          // Gentle winter snow dusting on northernmost Greater Khingan & Altai highlands only
-          const snowAmt = smoothstep(snowLine, snowLine + 850, elev);
-          r = lerp(r, 240, snowAmt * 0.92);
-          g = lerp(g, 246, snowAmt * 0.93);
-          b = lerp(b, 254, snowAmt * 0.95);
-
-          // 5. Major Alpine & Freshwater Lakes (Sapphire blue: Qinghai, Sayram, Namtso, Poyang, Dongting, Taihu)
-          if (inLake > 0.25) {
-            const lk = smoothstep(0.25, 0.72, inLake);
-            r = lerp(r, 42, lk);
-            g = lerp(g, 126, lk);
-            b = lerp(b, 198, lk);
-          }
-
-          // Apply real satellite DEM hillshade + subtle organic grain
-          const mult = hill * (1.0 + micro);
-          bPx[p4] = Math.min(255, Math.max(0, Math.round(r * mult)));
-          bPx[p4 + 1] = Math.min(255, Math.max(0, Math.round(g * mult)));
-          bPx[p4 + 2] = Math.min(255, Math.max(0, Math.round(b * mult)));
-          bPx[p4 + 3] = 255;
-        }
-      }
-      bCtx.putImageData(biomeImg, 0, 0);
-
-      const albedoTex = new THREE.CanvasTexture(biomeCanvas);
+      // Direct GPU upload of pre-baked 2048x1536 NASA Blue Marble January Deep-Winter Satellite + Natural Earth 10m Rivers & Lakes!
+      const albedoTex = new THREE.Texture(albedoImg);
       albedoTex.colorSpace = THREE.SRGBColorSpace;
       albedoTex.anisotropy = Math.min(mobilePerf ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
       albedoTex.minFilter = THREE.LinearMipmapLinearFilter;

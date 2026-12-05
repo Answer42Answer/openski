@@ -230,18 +230,24 @@ export class ResortBuilder {
       }
     };
 
-    // Dense 6m spatial corridor index covering ALL 32 trails (including snow_park & backcountry!) -> ZERO X/V crossing fences!
+    // Dense 6m spatial corridor index covering ALL trails (including snow_park & backcountry!)
+    // Tracks normalized curve parameter `t` & `trailLen` so tight switchbacks (e.g. Silk Road Maimaiti) NEVER fence across themselves!
     const corrCell = 48;
-    type CorrPt = { trailId: string; x: number; z: number; r2: number };
+    type CorrPt = { trailId: string; x: number; z: number; r2: number; selfR2: number; t: number; trailLen: number };
     const corrGrid = new Map<string, CorrPt[]>();
+    const trailStartPoints: { x: number; z: number }[] = [];
     for (const tr of trails) {
       if (tr.points.length < 2) continue;
+      trailStartPoints.push({ x: tr.points[0][0], z: tr.points[0][2] });
       const tCurve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const steps = Math.max(10, Math.floor(tr.length / 6.0));
       const r = Math.min(30, Math.max(19, tr.width * 0.56)) + 9.0;
       const r2 = r * r;
+      const selfHalf = Math.min(26, Math.max(15, tr.width * 0.48)) - 1.5;
+      const selfR2 = selfHalf * selfHalf;
       for (let s = 0; s <= steps; s++) {
-        const pt = tCurve.getPointAt(s / steps);
+        const frac = s / steps;
+        const pt = tCurve.getPointAt(frac);
         const cx = Math.floor(pt.x / corrCell);
         const cz = Math.floor(pt.z / corrCell);
         const key = `${cx},${cz}`;
@@ -250,12 +256,20 @@ export class ResortBuilder {
           list = [];
           corrGrid.set(key, list);
         }
-        list.push({ trailId: tr.id, x: pt.x, z: pt.z, r2 });
+        list.push({ trailId: tr.id, x: pt.x, z: pt.z, r2, selfR2, t: frac, trailLen: tr.length });
       }
     }
 
-    // Helper: ensure NO fence or marker pole EVER slices across ANY intersecting trail or snow park!
-    const crossesOtherTrail = (selfId: string, fx: number, fz: number): boolean => {
+    // Helper: ensure NO fence or marker pole EVER slices across ANY intersecting trail, tight switchback of itself, snow park, or trailhead spawn!
+    const crossesOtherTrail = (selfId: string, selfT: number, fx: number, fz: number): boolean => {
+      // Keep every trailhead drop-in apron (24m radius around start) 100% open and fence-free!
+      for (let i = 0; i < trailStartPoints.length; i++) {
+        const sp = trailStartPoints[i];
+        const sdx = sp.x - fx;
+        const sdz = sp.z - fz;
+        if (sdx * sdx + sdz * sdz < 24 * 24) return true;
+      }
+
       const cx = Math.floor(fx / corrCell);
       const cz = Math.floor(fz / corrCell);
       for (let ox = -1; ox <= 1; ox++) {
@@ -264,10 +278,15 @@ export class ResortBuilder {
           if (!list) continue;
           for (let k = 0; k < list.length; k++) {
             const c = list[k];
-            if (c.trailId === selfId) continue;
             const dx = c.x - fx;
             const dz = c.z - fz;
-            if (dx * dx + dz * dz < c.r2) return true;
+            if (c.trailId === selfId) {
+              // Skip immediate local neighborhood along the curve, but block fences from crossing non-adjacent switchback folds!
+              if (Math.abs(c.t - selfT) * c.trailLen < 38.0) continue;
+              if (dx * dx + dz * dz < c.selfR2) return true;
+            } else {
+              if (dx * dx + dz * dz < c.r2) return true;
+            }
           }
         }
       }
@@ -388,14 +407,17 @@ export class ResortBuilder {
             const fz = pt.z + side.z * halfW * sideDir;
             const fy = this.terrain.getBaseHeight(fx, fz);
 
-            // Keep ALL trail intersections, Snow Parks & Kickers/Rails 100% clear of guardrails (ZERO X-crossing fences!)
+            // Keep ALL trail intersections, tight switchbacks, Snow Parks & Kickers/Rails 100% clear of guardrails!
             const prevPt = currentSegment.length > 0 ? currentSegment[currentSegment.length - 1] : null;
             const midCross = prevPt
-              ? crossesOtherTrail(trail.id, (prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5) ||
+              ? crossesOtherTrail(trail.id, t, (prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5) ||
                 this.park.isNearFeature((prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5, 12.0)
               : false;
             const openJunction =
-              crossesOtherTrail(trail.id, fx, fz) || this.park.isNearFeature(fx, fz, 12.0) || midCross;
+              s <= 3 ||
+              crossesOtherTrail(trail.id, t, fx, fz) ||
+              this.park.isNearFeature(fx, fz, 12.0) ||
+              midCross;
 
             if (openJunction) {
               flushFenceRun();

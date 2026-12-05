@@ -78,6 +78,8 @@ export class AlpineAudio {
       this.unlock();
     };
     window.addEventListener('pointerdown', handler, { passive: true });
+    window.addEventListener('touchstart', handler, { passive: true });
+    window.addEventListener('click', handler, { passive: true });
     window.addEventListener('keydown', handler, { passive: true });
   }
 

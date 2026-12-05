@@ -95,11 +95,9 @@ const INITIAL_PREVIEW: PreviewPointInfo = {
   progress: 0.04,
 };
 
-function defaultResortTimeOfDay(resortId: string): TimeOfDay {
-  if (resortId === 'jiangjunshan' || resortId === 'sayram' || resortId === 'qinggeli') {
-    return 'sunset';
-  }
-  return 'noon';
+function defaultResortTimeOfDay(_resortId: string): TimeOfDay {
+  // All ski resorts launch in golden-hour sunset atmosphere by default
+  return 'sunset';
 }
 
 export function App() {
@@ -157,13 +155,16 @@ export function App() {
     return sharedAudioRef.current;
   }, []);
 
-  // Dispose shared audio only on full app unmount
+  // Initialize shared ambient BGM right on startup (including on the 3D China Atlas screen!)
+  // Attempts immediate playback and automatically unlocks on the very first click/tap/scroll/key gesture
   useEffect(() => {
+    const audio = getSharedAudio();
+    audio.unlock();
     return () => {
       sharedAudioRef.current?.dispose();
       sharedAudioRef.current = null;
     };
-  }, []);
+  }, [getSharedAudio]);
 
   // Load 3D China Ski Atlas Data on startup
   useEffect(() => {

@@ -1480,31 +1480,24 @@ export class SkiEngine {
 
   private handlePointerMove(e: PointerEvent): void {
     if (this.activeDragPointerId !== null && e.pointerId !== this.activeDragPointerId) return;
-    const cssRotated = document.documentElement.classList.contains('force-landscape');
     if (this.mode === 'preview' && this.isDraggingPreview) {
-      const rawDx = e.clientX - this.lastPointerX;
-      const rawDy = e.clientY - this.lastPointerY;
-      const dx = cssRotated ? rawDy : rawDx;
-      const dy = cssRotated ? -rawDx : rawDy;
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       this.previewYawOffset -= dx * 0.0042;
       this.previewPitchOffset = THREE.MathUtils.clamp(this.previewPitchOffset - dy * 0.0035, -0.75, 0.75);
       this.refreshPreviewLook();
     } else if (this.mode === 'gondola' && this.isDraggingPreview) {
-      const rawDx = e.clientX - this.lastPointerX;
-      const rawDy = e.clientY - this.lastPointerY;
-      const dx = cssRotated ? rawDy : rawDx;
-      const dy = cssRotated ? -rawDx : rawDy;
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       this.rideYawOffset -= dx * 0.0045;
       this.ridePitchOffset = THREE.MathUtils.clamp(this.ridePitchOffset - dy * 0.0035, -0.65, 0.55);
     } else if (this.mode === 'ski' && this.isDraggingPreview && (this.cameraMode === 'third' || this.cameraMode === 'filmer')) {
-      const rawDx = e.clientX - this.lastPointerX;
-      const rawDy = e.clientY - this.lastPointerY;
-      const dx = cssRotated ? rawDy : rawDx;
-      const dy = cssRotated ? -rawDx : rawDy;
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       this.skiOrbitYaw -= dx * 0.0055;
@@ -1523,16 +1516,10 @@ export class SkiEngine {
     if (dist > 6) return; // was an orbit drag, not a click
 
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const cssRotated = document.documentElement.classList.contains('force-landscape');
-    const ndc = cssRotated
-      ? new THREE.Vector2(
-          ((e.clientY - rect.top) / rect.height) * 2 - 1,
-          ((e.clientX - rect.left) / rect.width) * 2 - 1
-        )
-      : new THREE.Vector2(
-          ((e.clientX - rect.left) / rect.width) * 2 - 1,
-          -((e.clientY - rect.top) / rect.height) * 2 + 1
-        );
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
     this.raycaster.setFromCamera(ndc, this.camera);
 
     // Double-click ANYWHERE on the 3D mountain in Overview -> Instant Steep Helicopter Drop-In!

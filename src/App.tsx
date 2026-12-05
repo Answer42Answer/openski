@@ -118,6 +118,7 @@ export function App() {
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<SkiEngine | null>(null);
   const sharedAudioRef = useRef<AlpineAudio | null>(null);
+  const portraitPausedRef = useRef(false);
   const viewport = useDeviceViewport();
   const trafficStats = useSiteTraffic();
   const [touchControlsOverride, setTouchControlsOverride] = useState<boolean | null>(null);
@@ -531,6 +532,21 @@ export function App() {
     }
   };
 
+  // Auto-pause 3D simulation whenever mobile device rotates to portrait; seamlessly resume on landscape!
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    if (viewport.isPortraitBlocked) {
+      if (!eng.isPaused()) {
+        portraitPausedRef.current = true;
+        eng.setPaused(true);
+      }
+    } else if (portraitPausedRef.current) {
+      portraitPausedRef.current = false;
+      eng.setPaused(false);
+    }
+  }, [viewport.isPortraitBlocked, loading]);
+
   // ============================================================================
   // SCREEN 1: 3D CHINA SKI ATLAS MAIN HUB (全国 3D 滑雪场总览 · 新疆全境点亮)
   // ============================================================================
@@ -538,22 +554,24 @@ export function App() {
     return (
       <>
         {atlas && (
-          <China3DMapHub
-            atlas={atlas}
-            atlasBundle={atlasBundle}
-            initialResortId={activeResortMeta?.id ?? 'jiangjunshan'}
-            compact={viewport.isCompactLandscape}
-            bgmTrackId={bgmTrackId}
-            muted={muted}
-            trafficStats={trafficStats}
-            onSelectAndEnterResort={handleEnterResort}
-            onCycleBgm={handleGlobalCycleBgm}
-            onToggleMute={handleGlobalToggleMute}
-            onProgress={setAtlasProgress}
-            onReady={() => setAtlasReady(true)}
-          />
+          <div className={viewport.isPortraitBlocked ? 'w-full h-full invisible pointer-events-none' : 'w-full h-full'}>
+            <China3DMapHub
+              atlas={atlas}
+              atlasBundle={atlasBundle}
+              initialResortId={activeResortMeta?.id ?? 'jiangjunshan'}
+              compact={viewport.isCompactLandscape}
+              bgmTrackId={bgmTrackId}
+              muted={muted}
+              trafficStats={trafficStats}
+              onSelectAndEnterResort={handleEnterResort}
+              onCycleBgm={handleGlobalCycleBgm}
+              onToggleMute={handleGlobalToggleMute}
+              onProgress={setAtlasProgress}
+              onReady={() => setAtlasReady(true)}
+            />
+          </div>
         )}
-        {!atlasReady && (
+        {!atlasReady && !viewport.isPortraitBlocked && (
           <LoadingOverlay
             title="中国 3D 滑雪场数字版图"
             subtitle="34 PROVINCES · XINJIANG 10 RESORTS · SATELLITE DEM ATLAS"
@@ -581,11 +599,17 @@ export function App() {
     : 'ALTAY · 1325M';
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#080a0e]">
-      {/* 3D WebGL Viewport */}
-      <div ref={canvasHostRef} className="absolute inset-0 w-full h-full" />
+    <div className="relative w-full h-full overflow-hidden bg-[#06090f]">
+      {/* 3D WebGL Viewport (stays mounted for instant resume when rotating phone to landscape) */}
+      <div
+        ref={canvasHostRef}
+        className={`absolute inset-0 w-full h-full ${viewport.isPortraitBlocked ? 'invisible pointer-events-none' : ''}`}
+      />
 
-      {/* Minimalist Topographic 3D Landmark Callouts (Overview Mode Only) */}
+      {/* Suppress ALL game UI & loading overlays when in mobile portrait — show ONLY pure LandscapeGuard */}
+      {!viewport.isPortraitBlocked && (
+        <>
+          {/* Minimalist Topographic 3D Landmark Callouts (Overview Mode Only) */}
       {!loading && mode === 'overview' && (
         <div className="fixed inset-0 pointer-events-none z-10 overflow-hidden">
           {pins.map(
@@ -1581,22 +1605,24 @@ export function App() {
         />
       )}
 
-      {/* Mandatory Landscape Orientation Guard for Phones & Tablets */}
-      <LandscapeGuard viewport={viewport} />
-
-      {/* Real Streaming Progress Loading Screen */}
-      {loading && (
-        <LoadingOverlay
-          title={activeResortMeta ? `${activeResortMeta.prefecture} · ${activeResortMeta.shortName}` : '阿勒泰 · 将军山'}
-          subtitle={
-            activeResortMeta
-              ? `SATELLITE DEM · ${activeResortMeta.totalTrails} RUNS · ${activeResortMeta.totalLifts} LIFTS · PEAK ${activeResortMeta.peakElevation}M`
-              : 'REAL DEM · 32 RUNS · 15 LIFTS · RIGGED ATHLETE'
-          }
-          progress={resortProgress}
-          hint="模型切场自动复用"
-        />
+          {/* Real Streaming Progress Loading Screen */}
+          {loading && (
+            <LoadingOverlay
+              title={activeResortMeta ? `${activeResortMeta.prefecture} · ${activeResortMeta.shortName}` : '阿勒泰 · 将军山'}
+              subtitle={
+                activeResortMeta
+                  ? `SATELLITE DEM · ${activeResortMeta.totalTrails} RUNS · ${activeResortMeta.totalLifts} LIFTS · PEAK ${activeResortMeta.peakElevation}M`
+                  : 'REAL DEM · 32 RUNS · 15 LIFTS · RIGGED ATHLETE'
+              }
+              progress={resortProgress}
+              hint="模型切场自动复用"
+            />
+          )}
+        </>
       )}
+
+      {/* Mandatory Pure Landscape Mask for Portrait Phones & Tablets */}
+      <LandscapeGuard viewport={viewport} />
     </div>
   );
 }

@@ -126,25 +126,25 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className={`game-panel flex items-center ${compact ? 'text-[10.5px]' : 'text-[11px]'} font-semibold tracking-wider`}>
           <button
             type="button"
-            aria-pressed={rideStyle === 'ski'}
-            onClick={() => onRideStyleChange('ski')}
-            className={`relative ${compact ? 'min-h-[34px] px-2.5 py-1.5' : 'px-3 py-2'} whitespace-nowrap transition-colors ${
-              rideStyle === 'ski' ? 'bg-white text-[#0a0c10] font-bold' : 'text-white/70 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            {compact ? '双板' : '双板 SKI'}
-            {rideStyle === 'ski' && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#e63b2e]" />}
-          </button>
-          <button
-            type="button"
             aria-pressed={rideStyle === 'snowboard'}
             onClick={() => onRideStyleChange('snowboard')}
-            className={`relative ${compact ? 'min-h-[34px] px-2.5 py-1.5' : 'px-3 py-2'} border-l border-white/10 whitespace-nowrap transition-colors ${
+            className={`relative ${compact ? 'min-h-[34px] px-2.5 py-1.5' : 'px-3 py-2'} whitespace-nowrap transition-colors ${
               rideStyle === 'snowboard' ? 'bg-white text-[#0a0c10] font-bold' : 'text-white/70 hover:text-white hover:bg-white/5'
             }`}
           >
             {compact ? '单板' : '单板 BOARD'}
             {rideStyle === 'snowboard' && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#e63b2e]" />}
+          </button>
+          <button
+            type="button"
+            aria-pressed={rideStyle === 'ski'}
+            onClick={() => onRideStyleChange('ski')}
+            className={`relative ${compact ? 'min-h-[34px] px-2.5 py-1.5' : 'px-3 py-2'} border-l border-white/10 whitespace-nowrap transition-colors ${
+              rideStyle === 'ski' ? 'bg-white text-[#0a0c10] font-bold' : 'text-white/70 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            {compact ? '双板' : '双板 SKI'}
+            {rideStyle === 'ski' && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#e63b2e]" />}
           </button>
           {!compact && (
             <button

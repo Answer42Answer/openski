@@ -153,7 +153,7 @@ export class SkiEngine {
   public resortData: ResortData | null = null;
   private mode: SimMode = 'overview';
   private cameraMode: CameraMode = 'third';
-  private currentRideStyle: RideStyle = 'ski';
+  private currentRideStyle: RideStyle = 'snowboard';
   private currentStance: StanceMode = 'regular';
   private currentOutfit: OutfitId = 'crimson_pro';
   private selectedTrail: TrailData | null = null;

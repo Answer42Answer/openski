@@ -148,7 +148,7 @@ export function App() {
   const [challengeDefs, setChallengeDefs] = useState<ChallengeDef[]>(CHALLENGES);
   const [mode, setMode] = useState<SimMode>('overview');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('sunset');
-  const [rideStyle, setRideStyle] = useState<RideStyle>('ski');
+  const [rideStyle, setRideStyle] = useState<RideStyle>('snowboard');
   const [stance, setStance] = useState<StanceMode>('regular');
   const [outfitId, setOutfitId] = useState<OutfitId>('crimson_pro');
   const [wardrobeOpen, setWardrobeOpen] = useState(false);

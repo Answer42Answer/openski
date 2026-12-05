@@ -28,7 +28,7 @@ export class SkiPhysics {
   public airborne = false;
   public airTime = 0;
   public landingImpact = 0;
-  public style: RideStyle = 'ski';
+  public style: RideStyle = 'snowboard';
   public preferredStance: StanceMode = 'regular';
   public ridingSwitch = false;
   public technique: TechniqueMode = 'carve';

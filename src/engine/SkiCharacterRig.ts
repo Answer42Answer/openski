@@ -103,7 +103,7 @@ export class SkiCharacterRig {
   private contactShadow: THREE.Mesh;
   private skierRig: MixamoRig | null = null;
   private boarderRig: MixamoRig | null = null;
-  public style: RideStyle = 'ski';
+  public style: RideStyle = 'snowboard';
   public outfitId: OutfitId = 'crimson_pro';
   private firstPersonMode = false;
   private fabricBumpMap: THREE.DataTexture;

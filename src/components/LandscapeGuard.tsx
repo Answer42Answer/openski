@@ -13,9 +13,20 @@ export interface DeviceViewport {
   isTabletLandscape: boolean;
 }
 
+function isCssForcedLandscape(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('force-landscape');
+}
+
 function measureViewport(): DeviceViewport {
-  const width = window.innerWidth;
-  const height = window.innerHeight;
+  const rawW = window.innerWidth;
+  const rawH = window.innerHeight;
+  // Auto-release software rotation as soon as physical hardware landscape is active
+  if (rawW > rawH && isCssForcedLandscape()) {
+    document.documentElement.classList.remove('force-landscape');
+  }
+  const forced = rawH > rawW && isCssForcedLandscape();
+  const width = forced ? rawH : rawW;
+  const height = forced ? rawW : rawH;
   const isPortrait = height > width;
   const primaryCoarse =
     typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
@@ -24,7 +35,7 @@ function measureViewport(): DeviceViewport {
   const mobileUA = /Android|iPhone|iPad|iPod|HarmonyOS|Mobile/i.test(navigator.userAgent || '');
   const phoneSized = !isPortrait && width <= 920 && height <= 500;
   // Touch-first mobile/tablet (no desktop mouse) OR explicit phone-sized landscape viewport
-  const isTouchDevice = mobileUA || (primaryCoarse && !hasFineMouse) || phoneSized;
+  const isTouchDevice = mobileUA || (primaryCoarse && !hasFineMouse) || phoneSized || forced;
   const isCompactLandscape = !isPortrait && (height <= 500 || (isTouchDevice && width <= 940));
   const isTabletLandscape = !isPortrait && !isCompactLandscape && isTouchDevice && width <= 1366;
   return {
@@ -53,8 +64,14 @@ export function useDeviceViewport(): DeviceViewport {
   return vp;
 }
 
-/** Attempts native fullscreen + landscape orientation lock (works on Android Chrome / Edge / PWA; graceful on iOS Safari) */
+/**
+ * Attempts native fullscreen + landscape orientation lock (Android Chrome / Edge / PWA).
+ * Returns true ONLY if the viewport actually switched to native landscape; otherwise
+ * activates the 90° CSS forced-landscape fallback so iOS Safari / WeChat / locked-rotation
+ * devices genuinely rotate into landscape on tap!
+ */
 export async function requestLandscapeFullscreen(): Promise<boolean> {
+  let nativeLocked = false;
   try {
     const docEl = document.documentElement as HTMLElement & {
       webkitRequestFullscreen?: () => Promise<void>;
@@ -71,11 +88,28 @@ export async function requestLandscapeFullscreen(): Promise<boolean> {
     };
     if (orientation?.lock) {
       await orientation.lock('landscape');
+      nativeLocked = true;
     }
-    return true;
   } catch {
-    return false;
+    nativeLocked = false;
   }
+
+  // Give the browser a brief beat to apply native rotation if it succeeded
+  if (nativeLocked) {
+    await new Promise((r) => setTimeout(r, 120));
+  }
+
+  if (window.innerWidth > window.innerHeight) {
+    document.documentElement.classList.remove('force-landscape');
+    window.dispatchEvent(new Event('resize'));
+    return true;
+  }
+
+  // Native lock unsupported (iOS Safari / WeChat) or blocked by system rotation lock ->
+  // Activate true 90° software landscape rotation immediately!
+  document.documentElement.classList.add('force-landscape');
+  window.dispatchEvent(new Event('resize'));
+  return true;
 }
 
 interface LandscapeGuardProps {
@@ -117,7 +151,7 @@ export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({ viewport }) => {
         请横屏体验 · LANDSCAPE ONLY
       </h2>
       <p className="mt-2.5 text-xs text-white/65 leading-relaxed max-w-xs">
-        中国 3D 实景滑雪场模拟器与双拇指虚拟摇杆专为横屏视角打造，请将手机或平板横置后继续畅滑。
+        OpenSki 3D 实景滑雪场模拟器与双拇指虚拟摇杆专为横屏视角打造。你可以直接横置手机，或点击下方按钮立即强制横屏进入。
       </p>
 
       <button
@@ -126,7 +160,7 @@ export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({ viewport }) => {
         className="mt-6 game-cta px-5 py-2.5 text-xs font-bold tracking-[0.14em] flex items-center gap-2 shadow-xl active:scale-95"
       >
         <Maximize2 className="w-3.5 h-3.5" />
-        <span>一键全屏并锁定横屏</span>
+        <span>一键强制横屏进入</span>
       </button>
 
       {lockNotice && (

@@ -59,8 +59,12 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
-    let dx = clientX - cx;
-    let dy = clientY - cy;
+    const rawDx = clientX - cx;
+    const rawDy = clientY - cy;
+    // Remap pointer deltas when software 90° CSS landscape rotation is active
+    const cssRotated = document.documentElement.classList.contains('force-landscape');
+    let dx = cssRotated ? rawDy : rawDx;
+    let dy = cssRotated ? -rawDx : rawDy;
     const dist = Math.hypot(dx, dy);
     if (dist > maxRadius) {
       dx = (dx / dist) * maxRadius;

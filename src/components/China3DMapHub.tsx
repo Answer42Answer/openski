@@ -517,10 +517,16 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     const onPointerUp = (e: PointerEvent) => {
       if (Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y) > 6) return;
       const rect = renderer.domElement.getBoundingClientRect();
-      const ndc = new THREE.Vector2(
-        ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        -((e.clientY - rect.top) / rect.height) * 2 + 1
-      );
+      const cssRotated = document.documentElement.classList.contains('force-landscape');
+      const ndc = cssRotated
+        ? new THREE.Vector2(
+            ((e.clientY - rect.top) / rect.height) * 2 - 1,
+            ((e.clientX - rect.left) / rect.width) * 2 - 1
+          )
+        : new THREE.Vector2(
+            ((e.clientX - rect.left) / rect.width) * 2 - 1,
+            -((e.clientY - rect.top) / rect.height) * 2 + 1
+          );
       raycaster.setFromCamera(ndc, camera);
       const hits = raycaster.intersectObjects(beaconHitTargets.map((t) => t.mesh), false);
       if (hits.length > 0) {

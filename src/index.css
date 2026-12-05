@@ -41,6 +41,24 @@ html, body, #root {
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
+/* Mobile / touch GPUs: backdrop-filter over a live WebGL canvas triggers expensive
+   per-frame framebuffer readbacks & Gaussian blurs on iOS Safari / Android Chrome.
+   Replace with crisp high-contrast dark alpine glass for massive compositor speedup! */
+@media (pointer: coarse), (hover: none) {
+  .game-panel,
+  .game-surface,
+  [class*="backdrop-blur"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .game-panel {
+    background: rgba(10, 13, 20, 0.90);
+  }
+  .game-surface {
+    background: rgba(10, 13, 20, 0.84);
+  }
+}
+
 .game-text-shadow {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 2px 12px rgba(0, 0, 0, 0.72), 0 0 24px rgba(0, 0, 0, 0.35);
 }

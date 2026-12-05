@@ -45,6 +45,8 @@ export class ResortBuilder {
   private cannonMistPos: Float32Array | null = null;
   private cannonMistSeeds: Float32Array | null = null;
   private loader = new GLTFLoader();
+  private mobileStepAcc = 0;
+  private mobileFrameToggle = false;
 
   constructor(
     private terrain: TerrainField,
@@ -1298,7 +1300,7 @@ export class ResortBuilder {
     const padF = 650;
     const fSpanX = Math.max(1200, tMaxX - tMinX + padF * 2);
     const fSpanZ = Math.max(1200, tMaxZ - tMinZ + padF * 2);
-    const baseTreeBudget = this.mobilePerf ? 1800 : 5600;
+    const baseTreeBudget = this.mobilePerf ? 2400 : 5600;
     const targetTrees = Math.round(baseTreeBudget * Math.min(1.25, this.terrain.meta.forestDensity ?? 1.0));
 
     let attempts = 0;
@@ -1704,6 +1706,16 @@ export class ResortBuilder {
   public update(dt: number, elapsed: number): void {
     this.flagUniforms.uTime.value = elapsed;
 
+    // On mobile, batch-update lift cabins & cannon mist at 30 Hz (accumulating dt for identical smooth speed)
+    let stepDt = dt;
+    if (this.mobilePerf) {
+      this.mobileStepAcc += dt;
+      this.mobileFrameToggle = !this.mobileFrameToggle;
+      if (this.mobileFrameToggle) return;
+      stepDt = this.mobileStepAcc;
+      this.mobileStepAcc = 0;
+    }
+
     // Animate gentle snow-making mist drifting from yellow snow cannons
     if (this.cannonMistGeo && this.cannonMistPos && this.cannonMistSeeds && this.snowCannonEmitters.length > 0) {
       const total = this.cannonMistSeeds.length;
@@ -1720,7 +1732,7 @@ export class ResortBuilder {
 
     // Batch-update all moving gondolas & chairlifts in 11 InstancedMesh draws total!
     for (const track of this.animatedLifts) {
-      const dtNorm = (track.speed * dt) / track.length;
+      const dtNorm = (track.speed * stepDt) / track.length;
       const instList = track.isGondola ? this.gondolaInstMeshes : this.chairInstMeshes;
       // chairlift_pro.glb seat & rider skis face local -Z, so add PI to align seat forward with travel tangent!
       const yawOffset = track.isGondola ? 0 : Math.PI;
@@ -1731,8 +1743,13 @@ export class ResortBuilder {
           cab.goingUp = !cab.goingUp;
         }
         const curve = cab.goingUp ? track.curveUp : track.curveDown;
-        curve.getPointAt(cab.t, this.liftPosTmp);
-        curve.getTangentAt(cab.t, this.liftTanTmp);
+        if (this.mobilePerf) {
+          curve.getPoint(cab.t, this.liftPosTmp);
+          curve.getTangent(cab.t, this.liftTanTmp);
+        } else {
+          curve.getPointAt(cab.t, this.liftPosTmp);
+          curve.getTangentAt(cab.t, this.liftTanTmp);
+        }
         cab.pos.copy(this.liftPosTmp);
 
         this.liftDummy.position.copy(this.liftPosTmp);

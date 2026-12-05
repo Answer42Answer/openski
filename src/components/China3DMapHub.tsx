@@ -554,6 +554,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     const clock = new THREE.Clock();
     const projTmp = new THREE.Vector3();
     let emitAcc = 0;
+    let lastCamSig = '';
+    let forcePinSync = true;
 
     const animate = () => {
       raf = requestAnimationFrame(animate);
@@ -584,10 +586,18 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       renderer.render(scene, camera);
 
       emitAcc += dt;
-      if (emitAcc >= 0.04) {
+      const pinInterval = mobilePerf ? 0.065 : 0.04;
+      if (emitAcc >= pinInterval) {
         emitAcc = 0;
         const w = host.clientWidth;
         const h = host.clientHeight;
+        const e = camera.matrixWorldInverse.elements;
+        const camSig = `${w}x${h}|${e[0].toFixed(3)},${e[5].toFixed(3)},${e[10].toFixed(3)},${e[12].toFixed(2)},${e[13].toFixed(2)},${e[14].toFixed(2)}|${pinWorldAnchors.length}`;
+        if (!forcePinSync && camSig === lastCamSig) {
+          return;
+        }
+        forcePinSync = false;
+        lastCamSig = camSig;
         const leftPad = w < 960 ? 220 : 305;
         const rightPad = w < 960 ? 248 : 345;
         const nextPins: ProjectedPin[] = pinWorldAnchors.map((a) => {

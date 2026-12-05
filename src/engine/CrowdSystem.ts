@@ -520,9 +520,20 @@ export class CrowdSystem {
     grp.darkMeshes.forEach((m) => (m.instanceMatrix.needsUpdate = true));
   }
 
+  private mobileStepAcc = 0;
+  private mobileFrameToggle = false;
+
   public update(dt: number, elapsed: number): void {
     if (!this.ready || this.targetActivePerType + this.targetPrepPerType === 0) return;
-    this.updatePool(this.activeSki, this.prepSki, this.skiInst, dt, elapsed);
-    this.updatePool(this.activeBoard, this.prepBoard, this.boardInst, dt, elapsed);
+    let stepDt = dt;
+    if (this.mobilePerf) {
+      this.mobileStepAcc += dt;
+      this.mobileFrameToggle = !this.mobileFrameToggle;
+      if (this.mobileFrameToggle) return;
+      stepDt = this.mobileStepAcc;
+      this.mobileStepAcc = 0;
+    }
+    this.updatePool(this.activeSki, this.prepSki, this.skiInst, stepDt, elapsed);
+    this.updatePool(this.activeBoard, this.prepBoard, this.boardInst, stepDt, elapsed);
   }
 }

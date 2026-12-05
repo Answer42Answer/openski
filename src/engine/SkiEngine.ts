@@ -132,6 +132,8 @@ export class SkiEngine {
   private nightAheadLight: THREE.PointLight;
   private prevAirborneAudio = false;
   private lastClickTime = 0;
+  private shadowFrameToggle = false;
+  private lastOverviewPinSig = '';
 
   public resortData: ResortData | null = null;
   private mode: SimMode = 'overview';
@@ -231,12 +233,17 @@ export class SkiEngine {
       logarithmicDepthBuffer: false,
     });
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.mobilePerf ? 1.0 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.mobilePerf ? 1.15 : 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = this.mobilePerf ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    if (this.mobilePerf) {
+      // Mobile smart shadow cadence: bake static overview shadows once, update dynamic ski shadows at 30 Hz
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     container.appendChild(this.renderer.domElement);
 
     // WebGL2 4x MSAA HDR Post-FX on desktop; direct fast-path rendering on mobile GPUs
@@ -376,6 +383,8 @@ export class SkiEngine {
       this.refreshWeatherAndCrowd();
     });
 
+    this.renderer.shadowMap.needsUpdate = true;
+    this.lastOverviewPinSig = '';
     this.callbacks.onLoaded(resortData);
     this.clock.start();
     this.animate();
@@ -453,6 +462,7 @@ export class SkiEngine {
       this.vfx.setTint(0xffffff, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor);
     }
     this.refreshWeatherAndCrowd();
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   public setHeatmap(enabled: boolean): void {
@@ -462,11 +472,13 @@ export class SkiEngine {
   public setCrowdLevel(level: CrowdLevel): void {
     this.currentCrowdLevel = level;
     this.refreshWeatherAndCrowd();
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   public setWeatherMode(mode: WeatherMode): void {
     this.currentWeatherMode = mode;
     this.refreshWeatherAndCrowd();
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   private refreshWeatherAndCrowd(): void {
@@ -1436,7 +1448,12 @@ export class SkiEngine {
       const uiEmitInterval = this.mobilePerf ? 0.1 : 0.05;
       if (this.uiEmitAcc > uiEmitInterval) {
         this.uiEmitAcc = 0;
-        this.callbacks.onPinsUpdate(this.projectLandmarks());
+        const me = this.camera.matrixWorldInverse.elements;
+        const pinSig = `${me[0].toFixed(3)},${me[5].toFixed(3)},${me[10].toFixed(3)},${me[12].toFixed(1)},${me[13].toFixed(1)},${me[14].toFixed(1)}`;
+        if (pinSig !== this.lastOverviewPinSig) {
+          this.lastOverviewPinSig = pinSig;
+          this.callbacks.onPinsUpdate(this.projectLandmarks());
+        }
       }
     } else if (this.mode === 'preview') {
       this.vfx.update(dt, this.camera.position, this.physics.pos, this.physics.vel, 0, 0, 0, false, 0, this.physics.style, false);
@@ -1644,6 +1661,12 @@ export class SkiEngine {
       this.mode === 'ski' && this.physics.airborne,
       this.elapsed
     );
+    if (this.mobilePerf && this.mode !== 'overview') {
+      this.shadowFrameToggle = !this.shadowFrameToggle;
+      if (this.shadowFrameToggle) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
     this.renderer.info.autoReset = false;
     this.renderer.info.reset();
     this.postFX.render();

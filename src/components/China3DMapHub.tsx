@@ -15,6 +15,7 @@ import {
   Compass,
   MapPin,
   Search,
+  Building2,
 } from 'lucide-react';
 import type {
   ChinaAtlasData,
@@ -38,7 +39,8 @@ interface China3DMapHubProps {
   onToggleMute: () => void;
 }
 
-type MapFocusRegion = 'china' | 'xinjiang' | 'northeast' | 'chongli' | 'west';
+type MapFocusRegion = 'china' | 'xinjiang' | 'northeast' | 'chongli' | 'east_south' | 'west';
+type VenueFilter = 'all' | 'lit' | 'outdoor' | 'indoor';
 
 interface ProjectedPin {
   id: string;
@@ -46,6 +48,7 @@ interface ProjectedPin {
   grade: string;
   peakElev: number;
   status: 'lit' | 'planned';
+  venueType: 'outdoor' | 'indoor';
   ax: number; // exact 3D mountain ground/tip screen X
   ay: number; // exact 3D mountain ground/tip screen Y
   x: number;  // de-overlapped label screen X
@@ -121,6 +124,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const [focusRegion, setFocusRegion] = useState<MapFocusRegion>('china');
+  const [venueFilter, setVenueFilter] = useState<VenueFilter>('all');
   const [selectedLitId, setSelectedLitId] = useState<string>(initialResortId);
   const [selectedPlanned, setSelectedPlanned] = useState<PlannedResortItem | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -130,6 +134,23 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
   const camGoalPosRef = useRef(new THREE.Vector3(-2, 62, 58));
   const camGoalLookRef = useRef(new THREE.Vector3(-2, 0, 2));
   const flyActiveRef = useRef(true);
+  const venueFilterRef = useRef<VenueFilter>('all');
+  const selectedPlannedIdRef = useRef<string | null>(null);
+  const outdoorLayerObjsRef = useRef<THREE.Object3D[]>([]);
+  const indoorLayerObjsRef = useRef<THREE.Object3D[]>([]);
+  const selectedPlannedRingRef = useRef<THREE.Mesh | null>(null);
+  const plannedAnchorPosRef = useRef<Map<string, THREE.Vector3>>(new Map());
+  const forcePinSyncRef = useRef<() => void>(() => {});
+
+  const plannedCounts = useMemo(() => {
+    let outdoor = 0;
+    let indoor = 0;
+    for (const p of atlas.plannedResorts) {
+      if (p.venueType === 'indoor') indoor++;
+      else outdoor++;
+    }
+    return { outdoor, indoor, total: atlas.plannedResorts.length };
+  }, [atlas.plannedResorts]);
 
   const selectedLit = useMemo(
     () => atlas.activeResorts.find((r) => r.id === selectedLitId) ?? atlas.activeResorts[0],
@@ -147,6 +168,60 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         r.mountainRange.toLowerCase().includes(q)
     );
   }, [atlas.activeResorts, searchQuery]);
+
+  const filteredPlannedResorts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return atlas.plannedResorts.filter((p) => {
+      const vt = p.venueType ?? 'outdoor';
+      if (venueFilter === 'outdoor' && vt !== 'outdoor') return false;
+      if (venueFilter === 'indoor' && vt !== 'indoor') return false;
+      if (venueFilter === 'lit') return false;
+      if (!q) return true;
+      const typeLabel = vt === 'indoor' ? '室内雪馆' : '室外滑雪场';
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.shortName.toLowerCase().includes(q) ||
+        p.province.toLowerCase().includes(q) ||
+        p.region.toLowerCase().includes(q) ||
+        typeLabel.includes(q)
+      );
+    });
+  }, [atlas.plannedResorts, searchQuery, venueFilter]);
+
+  // Sync instant 3D InstancedMesh layer visibility & selection highlight ring without rebuilding WebGL scene!
+  useEffect(() => {
+    venueFilterRef.current = venueFilter;
+    const showOut = venueFilter === 'all' || venueFilter === 'outdoor';
+    const showIn = venueFilter === 'all' || venueFilter === 'indoor';
+    outdoorLayerObjsRef.current.forEach((o) => {
+      o.visible = showOut;
+    });
+    indoorLayerObjsRef.current.forEach((o) => {
+      o.visible = showIn;
+    });
+    forcePinSyncRef.current();
+  }, [venueFilter]);
+
+  useEffect(() => {
+    selectedPlannedIdRef.current = selectedPlanned?.id ?? null;
+    const ring = selectedPlannedRingRef.current;
+    if (ring) {
+      if (selectedPlanned) {
+        const pos = plannedAnchorPosRef.current.get(selectedPlanned.id);
+        if (pos) {
+          ring.position.set(pos.x, pos.y - 0.11, pos.z);
+          ring.visible = true;
+          const isIn = selectedPlanned.venueType === 'indoor';
+          (ring.material as THREE.MeshBasicMaterial).color.setHex(isIn ? 0x38bdf8 : 0xffffff);
+        } else {
+          ring.visible = false;
+        }
+      } else {
+        ring.visible = false;
+      }
+    }
+    forcePinSyncRef.current();
+  }, [selectedPlanned]);
 
   // Fetch real-time Open-Meteo temperature, %RH humidity & snow quality for the highlighted Xinjiang resort!
   useEffect(() => {
@@ -179,6 +254,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       const [cx, cz] = lonLatToMapXZ(115.6, 40.9);
       camGoalLookRef.current.set(cx, 1.0, cz);
       camGoalPosRef.current.set(cx, 18.5, cz + 15.0);
+    } else if (region === 'east_south') {
+      const [ex, ez] = lonLatToMapXZ(117.2, 28.2);
+      camGoalLookRef.current.set(ex, 0.8, ez);
+      camGoalPosRef.current.set(ex, 30.0, ez + 25.0);
     } else if (region === 'west') {
       const [wx, wz] = lonLatToMapXZ(106.5, 32.5);
       camGoalLookRef.current.set(wx, 1.2, wz);
@@ -319,6 +398,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     scene.add(mapGroup);
 
     const beaconHitTargets: { mesh: THREE.Object3D; id: string; status: 'lit' | 'planned' }[] = [];
+    let outdoorHitInst: THREE.InstancedMesh | null = null;
+    let indoorHitInst: THREE.InstancedMesh | null = null;
+    const outdoorItems: PlannedResortItem[] = [];
+    const indoorItems: PlannedResortItem[] = [];
     const pulseRings: THREE.Mesh[] = [];
     const pinWorldAnchors: {
       id: string;
@@ -326,8 +409,14 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       grade: string;
       peakElev: number;
       status: 'lit' | 'planned';
+      venueType: 'outdoor' | 'indoor';
+      featured: boolean;
       pos: THREE.Vector3;
     }[] = [];
+    const plannedAnchorMap = new Map<string, THREE.Vector3>();
+    plannedAnchorPosRef.current = plannedAnchorMap;
+    outdoorLayerObjsRef.current = [];
+    indoorLayerObjsRef.current = [];
 
     let cancelled = false;
 
@@ -664,10 +753,28 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         mapGroup.add(halo);
       }
 
-      // 3. Refined Architectural 3D Micro-Beacons (Shared Geometries for minimal GPU memory & fast draw!)
+      // 3. Refined Architectural 3D Micro-Beacons:
+      //    - Active Lit Xinjiang Resorts (10): Glowing Signal-Red Pillars + Pulsing Halo Rings
+      //    - Unlit Nationwide Outdoor Ski Resorts (~285): Batched GPU InstancedMesh (Frosted Silver Dots + Stems)
+      //    - Unlit Nationwide Indoor Ski Resorts (~79): Batched GPU InstancedMesh (Ice-Cyan Crystal Octahedrons + Rings)
       const litPillarMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.90 });
       const litTipMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-      const plannedTipMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.85 });
+      const outdoorDotMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.84 });
+      const outdoorStemMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.55 });
+      const indoorCrystalMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.92 });
+      const indoorRingMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.48,
+        side: THREE.DoubleSide,
+      });
+      const selRingMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+      });
+
       const sharedPillarGeo = new THREE.CylinderGeometry(0.016, 0.032, 1.0, 8);
       const sharedTipGeo = new THREE.SphereGeometry(0.115, 10, 10);
       const sharedRingGeo = new THREE.RingGeometry(0.20, 0.27, 24);
@@ -675,22 +782,41 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       const sharedCoreRingGeo = new THREE.RingGeometry(0.07, 0.13, 18);
       sharedCoreRingGeo.rotateX(-Math.PI / 2);
       const sharedHitGeo = new THREE.CylinderGeometry(0.65, 0.65, 2.4, 8);
-      const sharedPlannedDotGeo = new THREE.SphereGeometry(0.09, 8, 8);
-      const sharedPlannedHitGeo = new THREE.CylinderGeometry(0.60, 0.60, 1.4, 6);
+      const sharedOutdoorDotGeo = new THREE.SphereGeometry(0.082, 7, 7);
+      const sharedOutdoorStemGeo = new THREE.CylinderGeometry(0.012, 0.018, 0.16, 5);
+      const sharedIndoorCrystalGeo = new THREE.OctahedronGeometry(0.125, 0);
+      const sharedIndoorRingGeo = new THREE.RingGeometry(0.13, 0.20, 14);
+      sharedIndoorRingGeo.rotateX(-Math.PI / 2);
+      const sharedSelRingGeo = new THREE.RingGeometry(0.24, 0.36, 24);
+      sharedSelRingGeo.rotateX(-Math.PI / 2);
+      const sharedPlannedHitGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.1, 6);
       const sharedHitMat = new THREE.MeshBasicMaterial({ visible: false });
       disposables.push(
         litPillarMat,
         litTipMat,
-        plannedTipMat,
+        outdoorDotMat,
+        outdoorStemMat,
+        indoorCrystalMat,
+        indoorRingMat,
+        selRingMat,
         sharedPillarGeo,
         sharedTipGeo,
         sharedRingGeo,
         sharedCoreRingGeo,
         sharedHitGeo,
-        sharedPlannedDotGeo,
+        sharedOutdoorDotGeo,
+        sharedOutdoorStemGeo,
+        sharedIndoorCrystalGeo,
+        sharedIndoorRingGeo,
+        sharedSelRingGeo,
         sharedPlannedHitGeo,
         sharedHitMat
       );
+
+      const selRingMesh = new THREE.Mesh(sharedSelRingGeo, selRingMat);
+      selRingMesh.visible = false;
+      mapGroup.add(selRingMesh);
+      selectedPlannedRingRef.current = selRingMesh;
 
       for (const r of atlas.activeResorts) {
         const [rx, rz] = lonLatToMapXZ(r.lon, r.lat);
@@ -734,23 +860,31 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           grade: r.grade,
           peakElev: r.peakElevation,
           status: 'lit',
+          venueType: 'outdoor',
+          featured: true,
           pos: new THREE.Vector3(rx, baseY + pillarH + 0.08, rz),
         });
       }
 
+      // Separate Nationwide Unlit Outdoor vs Indoor Ski Resorts into ultra-fast GPU InstancedMeshes!
+      const outPositions: THREE.Vector3[] = [];
+      const inPositions: THREE.Vector3[] = [];
+
       for (const pr of atlas.plannedResorts) {
         const [px, pz] = lonLatToMapXZ(pr.lon, pr.lat);
         const s = sampleRelief(pr.lon, pr.lat);
-        const baseY = elevToWorldY(Math.max(s.elevM, pr.peakElev * 0.65), 1, 0) + 0.05;
+        const isIndoor = pr.venueType === 'indoor';
+        const baseY = elevToWorldY(isIndoor ? s.elevM : Math.max(s.elevM, pr.peakElev * 0.55), 1, s.inXJ) + 0.05;
+        const anchorPos = new THREE.Vector3(px, baseY + (isIndoor ? 0.22 : 0.17), pz);
+        plannedAnchorMap.set(pr.id, anchorPos);
 
-        const dot = new THREE.Mesh(sharedPlannedDotGeo, plannedTipMat);
-        dot.position.set(px, baseY + 0.12, pz);
-        mapGroup.add(dot);
-
-        const hitMesh = new THREE.Mesh(sharedPlannedHitGeo, sharedHitMat);
-        hitMesh.position.set(px, baseY + 0.5, pz);
-        mapGroup.add(hitMesh);
-        beaconHitTargets.push({ mesh: hitMesh, id: pr.id, status: 'planned' });
+        if (isIndoor) {
+          indoorItems.push(pr);
+          inPositions.push(new THREE.Vector3(px, baseY, pz));
+        } else {
+          outdoorItems.push(pr);
+          outPositions.push(new THREE.Vector3(px, baseY, pz));
+        }
 
         pinWorldAnchors.push({
           id: pr.id,
@@ -758,9 +892,83 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           grade: pr.grade,
           peakElev: pr.peakElev,
           status: 'planned',
-          pos: new THREE.Vector3(px, baseY + 0.16, pz),
+          venueType: isIndoor ? 'indoor' : 'outdoor',
+          featured: Boolean(pr.featured),
+          pos: anchorPos,
         });
       }
+
+      const dummy = new THREE.Object3D();
+      const showOut = venueFilterRef.current === 'all' || venueFilterRef.current === 'outdoor';
+      const showIn = venueFilterRef.current === 'all' || venueFilterRef.current === 'indoor';
+
+      if (outdoorItems.length > 0) {
+        const outDots = new THREE.InstancedMesh(sharedOutdoorDotGeo, outdoorDotMat, outdoorItems.length);
+        const outStems = new THREE.InstancedMesh(sharedOutdoorStemGeo, outdoorStemMat, outdoorItems.length);
+        const outHits = new THREE.InstancedMesh(sharedPlannedHitGeo, sharedHitMat, outdoorItems.length);
+        for (let i = 0; i < outdoorItems.length; i++) {
+          const p = outPositions[i];
+          const isFeat = outdoorItems[i].featured;
+          dummy.position.set(p.x, p.y + (isFeat ? 0.18 : 0.14), p.z);
+          dummy.scale.setScalar(isFeat ? 1.32 : 1.0);
+          dummy.updateMatrix();
+          outDots.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(p.x, p.y + 0.07, p.z);
+          dummy.scale.set(1, isFeat ? 1.3 : 1.0, 1);
+          dummy.updateMatrix();
+          outStems.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(p.x, p.y + 0.4, p.z);
+          dummy.scale.setScalar(1);
+          dummy.updateMatrix();
+          outHits.setMatrixAt(i, dummy.matrix);
+        }
+        outDots.instanceMatrix.needsUpdate = true;
+        outStems.instanceMatrix.needsUpdate = true;
+        outHits.instanceMatrix.needsUpdate = true;
+        outDots.visible = showOut;
+        outStems.visible = showOut;
+        outHits.visible = showOut;
+        mapGroup.add(outDots, outStems, outHits);
+        outdoorHitInst = outHits;
+        outdoorLayerObjsRef.current = [outDots, outStems, outHits];
+      }
+
+      if (indoorItems.length > 0) {
+        const inCrystals = new THREE.InstancedMesh(sharedIndoorCrystalGeo, indoorCrystalMat, indoorItems.length);
+        const inRings = new THREE.InstancedMesh(sharedIndoorRingGeo, indoorRingMat, indoorItems.length);
+        const inHits = new THREE.InstancedMesh(sharedPlannedHitGeo, sharedHitMat, indoorItems.length);
+        for (let i = 0; i < indoorItems.length; i++) {
+          const p = inPositions[i];
+          const isFeat = indoorItems[i].featured;
+          dummy.position.set(p.x, p.y + (isFeat ? 0.23 : 0.18), p.z);
+          dummy.scale.setScalar(isFeat ? 1.35 : 1.0);
+          dummy.updateMatrix();
+          inCrystals.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(p.x, p.y + 0.04, p.z);
+          dummy.scale.setScalar(isFeat ? 1.35 : 1.0);
+          dummy.updateMatrix();
+          inRings.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(p.x, p.y + 0.45, p.z);
+          dummy.scale.setScalar(1.1);
+          dummy.updateMatrix();
+          inHits.setMatrixAt(i, dummy.matrix);
+        }
+        inCrystals.instanceMatrix.needsUpdate = true;
+        inRings.instanceMatrix.needsUpdate = true;
+        inHits.instanceMatrix.needsUpdate = true;
+        inCrystals.visible = showIn;
+        inRings.visible = showIn;
+        inHits.visible = showIn;
+        mapGroup.add(inCrystals, inRings, inHits);
+        indoorHitInst = inHits;
+        indoorLayerObjsRef.current = [inCrystals, inRings, inHits];
+      }
+
+      forcePinSyncRef.current();
     };
 
     buildRealSatelliteMap().catch((err) => console.error('Failed to build real China 3D DEM relief:', err));
@@ -800,19 +1008,31 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             -((e.clientY - rect.top) / rect.height) * 2 + 1
           );
       raycaster.setFromCamera(ndc, camera);
-      const hits = raycaster.intersectObjects(beaconHitTargets.map((t) => t.mesh), false);
-      if (hits.length > 0) {
-        const match = beaconHitTargets.find((t) => t.mesh === hits[0].object);
-        if (match) {
-          if (match.status === 'lit') {
-            setSelectedPlanned(null);
-            setSelectedLitId(match.id);
-            const found = atlas.activeResorts.find((r) => r.id === match.id);
-            if (found) flyToCoordinates(found.lon, found.lat, 18.5);
-          } else {
-            const pFound = atlas.plannedResorts.find((p) => p.id === match.id) ?? null;
+      // 1. Prioritize active lit Xinjiang resorts
+      const litHits = raycaster.intersectObjects(beaconHitTargets.map((t) => t.mesh), false);
+      if (litHits.length > 0) {
+        const match = beaconHitTargets.find((t) => t.mesh === litHits[0].object);
+        if (match && match.status === 'lit') {
+          setSelectedPlanned(null);
+          setSelectedLitId(match.id);
+          const found = atlas.activeResorts.find((r) => r.id === match.id);
+          if (found) flyToCoordinates(found.lon, found.lat, 18.5);
+          return;
+        }
+      }
+      // 2. Raycast all 364 unlit nationwide Indoor & Outdoor InstancedMesh pins!
+      const instTargets: THREE.InstancedMesh[] = [];
+      if (indoorHitInst && indoorHitInst.visible) instTargets.push(indoorHitInst);
+      if (outdoorHitInst && outdoorHitInst.visible) instTargets.push(outdoorHitInst);
+      if (instTargets.length > 0) {
+        const instHits = raycaster.intersectObjects(instTargets, false);
+        if (instHits.length > 0 && instHits[0].instanceId !== undefined) {
+          const hitObj = instHits[0].object;
+          const idx = instHits[0].instanceId;
+          const pFound = hitObj === indoorHitInst ? indoorItems[idx] : outdoorItems[idx];
+          if (pFound) {
             setSelectedPlanned(pFound);
-            if (pFound) flyToCoordinates(pFound.lon, pFound.lat, 20.0);
+            flyToCoordinates(pFound.lon, pFound.lat, 20.0);
           }
         }
       }
@@ -834,6 +1054,9 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     let emitAcc = 0;
     let lastCamSig = '';
     let forcePinSync = true;
+    forcePinSyncRef.current = () => {
+      forcePinSync = true;
+    };
 
     const animate = () => {
       raf = requestAnimationFrame(animate);
@@ -937,7 +1160,9 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         const w = host.clientWidth;
         const h = host.clientHeight;
         const e = camera.matrixWorldInverse.elements;
-        const camSig = `${w}x${h}|${e[0].toFixed(3)},${e[5].toFixed(3)},${e[10].toFixed(3)},${e[12].toFixed(2)},${e[13].toFixed(2)},${e[14].toFixed(2)}|${pinWorldAnchors.length}`;
+        const vf = venueFilterRef.current;
+        const selPlannedId = selectedPlannedIdRef.current;
+        const camSig = `${w}x${h}|${vf}|${selPlannedId ?? ''}|${e[0].toFixed(3)},${e[5].toFixed(3)},${e[10].toFixed(3)},${e[12].toFixed(2)},${e[13].toFixed(2)},${e[14].toFixed(2)}|${pinWorldAnchors.length}`;
         if (!forcePinSync && camSig === lastCamSig) {
           return;
         }
@@ -945,7 +1170,17 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         lastCamSig = camSig;
         const leftPad = w < 960 ? 220 : 305;
         const rightPad = w < 960 ? 248 : 345;
-        const nextPins: ProjectedPin[] = pinWorldAnchors.map((a) => {
+        // Project ONLY active Xinjiang lit resorts + flagship featured landmarks + currently selected unlit pin (keeps 374-pin map crisp & uncluttered!)
+        const nextPins: ProjectedPin[] = [];
+        for (const a of pinWorldAnchors) {
+          const isLit = a.status === 'lit';
+          const isSelPlanned = !isLit && a.id === selPlannedId;
+          if (!isLit) {
+            if (vf === 'lit') continue;
+            if (vf === 'outdoor' && a.venueType !== 'outdoor') continue;
+            if (vf === 'indoor' && a.venueType !== 'indoor') continue;
+            if (!a.featured && !isSelPlanned) continue;
+          }
           projTmp.copy(a.pos).project(camera);
           const sx = (projTmp.x * 0.5 + 0.5) * w;
           const sy = (-projTmp.y * 0.5 + 0.5) * h;
@@ -954,20 +1189,22 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             sx > leftPad &&
             sx < w - rightPad &&
             sy > (h < 500 ? 48 : 68) &&
-            sy < h - 32;
-          return {
+            sy < h - 38;
+          if (!vis) continue;
+          nextPins.push({
             id: a.id,
             shortName: a.shortName,
             grade: a.grade,
             peakElev: a.peakElev,
             status: a.status,
+            venueType: a.venueType,
             ax: sx,
             ay: sy,
             x: sx,
-            y: sy - (a.status === 'lit' ? 22 : 14),
-            visible: vis,
-          };
-        });
+            y: sy - (isLit ? 22 : isSelPlanned ? 18 : 13),
+            visible: true,
+          });
+        }
         // Multi-pass vertical & gentle horizontal repulsion so adjacent resorts fan out cleanly with architectural SVG leader lines!
         for (let pass = 0; pass < 4; pass++) {
           for (let i = 0; i < nextPins.length; i++) {
@@ -1032,12 +1269,15 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         {pins.map((p) => {
           if (!p.visible) return null;
           const isLit = p.status === 'lit';
+          const isIndoor = p.venueType === 'indoor';
           const isSelected = isLit ? !selectedPlanned && selectedLitId === p.id : selectedPlanned?.id === p.id;
           const midY = p.ay + (p.y - p.ay) * 0.55;
           const strokeCol = isSelected
             ? 'rgba(255, 255, 255, 0.92)'
             : isLit
             ? 'rgba(244, 63, 94, 0.62)'
+            : isIndoor
+            ? 'rgba(56, 189, 248, 0.42)'
             : 'rgba(148, 163, 184, 0.28)';
           return (
             <g key={`line_${p.status}_${p.id}`}>
@@ -1051,8 +1291,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
               <circle
                 cx={p.ax}
                 cy={p.ay}
-                r={isSelected ? 2.6 : isLit ? 2.0 : 1.4}
-                fill={isSelected ? '#ffffff' : isLit ? '#f43f5e' : '#94a3b8'}
+                r={isSelected ? 2.6 : isLit ? 2.0 : 1.5}
+                fill={isSelected ? '#ffffff' : isLit ? '#f43f5e' : isIndoor ? '#38bdf8' : '#94a3b8'}
               />
             </g>
           );
@@ -1113,14 +1353,23 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 }`}
               >
                 <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    isLit ? 'bg-[#f43f5e]' : 'bg-white/30'
+                  className={`w-1.5 h-1.5 shrink-0 ${
+                    isLit
+                      ? 'rounded-full bg-[#f43f5e]'
+                      : p.venueType === 'indoor'
+                      ? 'rotate-45 bg-sky-400'
+                      : 'rounded-full bg-white/40'
                   }`}
                 />
                 <span>{p.shortName}</span>
                 {isLit && (
                   <span className={`font-mono text-[9px] ${isSelected ? 'text-[#0a0c10]/65' : 'text-sky-200/75'}`}>
                     {p.peakElev}m
+                  </span>
+                )}
+                {!isLit && p.venueType === 'indoor' && (
+                  <span className={`font-mono text-[8.5px] ${isSelected ? 'text-[#0a0c10]/65' : 'text-sky-300/80'}`}>
+                    室内
                   </span>
                 )}
               </div>
@@ -1146,8 +1395,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
               </span>
             </div>
             {!compact && (
-              <div className="text-[10px] font-mono tracking-[0.15em] text-white/70 mt-1">
-                REAL Z14 SATELLITE DEM · OPENSTREETMAP PISTES & LIFTS · LIVE OPEN-METEO TELEMETRY
+              <div className="text-[10px] font-mono tracking-[0.12em] text-white/70 mt-1">
+                全国运营 {atlas.nationalStats?.whiteBookTotal ?? 748} 家（室外 {atlas.nationalStats?.whiteBookOutdoor ?? 682} · 室内 {atlas.nationalStats?.whiteBookIndoor ?? 66}）· 已标 {atlas.activeResorts.length + plannedCounts.total} 座
               </div>
             )}
           </div>
@@ -1158,10 +1407,11 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           {(
             [
               { id: 'china', label: compact ? '全国' : '全国 3D 总览' },
-              { id: 'xinjiang', label: compact ? '新疆(10)' : '新疆 · 已点亮 (10)' },
-              { id: 'northeast', label: compact ? '东北' : '东北冰雪带 · 待点亮' },
-              { id: 'chongli', label: compact ? '崇礼' : '崇礼冬奥带 · 待点亮' },
-              { id: 'west', label: compact ? '西南' : '秦岭/西南 · 待点亮' },
+              { id: 'xinjiang', label: compact ? '新疆(10)' : '新疆 · 已激活 (10)' },
+              { id: 'northeast', label: compact ? '东北' : '东北冰雪带' },
+              { id: 'chongli', label: compact ? '华北' : '华北/崇礼带' },
+              { id: 'east_south', label: compact ? '南方室内' : '华东/华南室内带' },
+              { id: 'west', label: compact ? '西南' : '西南/秦岭带' },
             ] as const
           ).map((tab, idx) => {
             const active = focusRegion === tab.id;
@@ -1212,13 +1462,38 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       >
         <div className="p-3 border-b border-white/10 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold tracking-[0.14em] text-white uppercase flex items-center gap-1.5">
+            <span className="text-[11px] font-bold tracking-[0.12em] text-white uppercase flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
-              新疆已点亮雪场 ({atlas.activeResorts.length})
+              新疆已激活 ({atlas.activeResorts.length})
             </span>
-            <span className="text-[10px] font-mono text-white/55">
-              全国规划 {atlas.activeResorts.length + atlas.plannedResorts.length} 座
+            <span className="text-[10px] font-mono text-white/60">
+              全国标注 {atlas.activeResorts.length + plannedCounts.total} 座
             </span>
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {(
+              [
+                { id: 'all', label: `全部 ${atlas.activeResorts.length + plannedCounts.total}` },
+                { id: 'lit', label: `仅新疆 ${atlas.activeResorts.length}` },
+                { id: 'outdoor', label: `室外 ${plannedCounts.outdoor}` },
+                { id: 'indoor', label: `室内 ${plannedCounts.indoor}` },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setVenueFilter(f.id)}
+                className={`py-1 text-[9.5px] font-mono font-semibold transition border ${
+                  venueFilter === f.id
+                    ? f.id === 'indoor'
+                      ? 'bg-sky-400 text-[#0a0c10] border-sky-300'
+                      : 'bg-white text-[#0a0c10] border-white'
+                    : 'bg-white/[0.04] text-white/65 border-white/10 hover:text-white'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
           </div>
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-white/40 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -1226,7 +1501,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索将军山 / 可可托海 / 吉克普林 / 赛里木湖..."
+              placeholder="搜全国雪场/省份/室内(耀雪·热雪·崇礼)..."
               className="w-full bg-white/[0.05] border border-white/12 pl-8 pr-2.5 py-1.5 text-[11px] text-white placeholder:text-white/35 focus:outline-none focus:border-white/35"
             />
           </div>
@@ -1281,35 +1556,63 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             );
           })}
 
-          {/* National Planned Section Preview */}
-          <div className="px-3 py-2 bg-white/[0.02]">
-            <div className="text-[9px] font-mono tracking-widest text-white/40 uppercase mb-1.5">
-              全国后续点亮梯队 ({atlas.plannedResorts.length} 座规划中)
+          {/* Nationwide Unlit Ski Resorts Directory (Outdoor + Indoor) */}
+          {venueFilter !== 'lit' && (
+            <div className="px-3 py-2.5 bg-white/[0.02] space-y-2">
+              <div className="flex items-center justify-between text-[9.5px] font-mono tracking-wider text-white/50 uppercase">
+                <span>
+                  全国未激活雪场 ({filteredPlannedResorts.length} 座)
+                </span>
+                <span className="text-sky-300/80">
+                  室外 {plannedCounts.outdoor} · 室内 {plannedCounts.indoor}
+                </span>
+              </div>
+              <div className="space-y-1 max-h-[340px] overflow-y-auto pr-0.5">
+                {filteredPlannedResorts.slice(0, searchQuery.trim() ? 120 : 80).map((pr) => {
+                  const isSel = selectedPlanned?.id === pr.id;
+                  const isIndoor = pr.venueType === 'indoor';
+                  return (
+                    <button
+                      key={pr.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPlanned(pr);
+                        flyToCoordinates(pr.lon, pr.lat, 20.0);
+                      }}
+                      className={`w-full px-2 py-1.5 text-[10px] text-left flex items-center justify-between gap-1.5 border transition ${
+                        isSel
+                          ? isIndoor
+                            ? 'bg-sky-500/20 text-white border-sky-400/60'
+                            : 'bg-white/15 text-white border-white/40'
+                          : 'bg-white/[0.02] text-white/60 border-white/8 hover:text-white/90 hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {isIndoor ? (
+                          <Building2 className="w-3 h-3 shrink-0 text-sky-400" />
+                        ) : (
+                          <Lock className="w-2.5 h-2.5 shrink-0 opacity-55" />
+                        )}
+                        <span className="truncate font-medium">{pr.name}</span>
+                      </span>
+                      <span
+                        className={`text-[9px] font-mono shrink-0 ${
+                          isIndoor ? 'text-sky-300/85' : 'text-white/40'
+                        }`}
+                      >
+                        {isIndoor ? '室内' : pr.province.replace(/省|市|自治区|维吾尔|回族|壮族/g, '')}
+                      </span>
+                    </button>
+                  );
+                })}
+                {!searchQuery.trim() && filteredPlannedResorts.length > 80 && (
+                  <div className="text-center text-[9.5px] font-mono text-white/40 py-1.5">
+                    地图已标全部 {filteredPlannedResorts.length} 座 · 可直接点击 3D 点位或输入关键词检索
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-1">
-              {atlas.plannedResorts.map((pr) => {
-                const isSel = selectedPlanned?.id === pr.id;
-                return (
-                  <button
-                    key={pr.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedPlanned(pr);
-                      flyToCoordinates(pr.lon, pr.lat, 20.0);
-                    }}
-                    className={`px-2 py-1 text-[10px] text-left truncate flex items-center gap-1 border transition ${
-                      isSel
-                        ? 'bg-white/15 text-white border-white/40'
-                        : 'bg-white/[0.02] text-white/45 border-white/8 hover:text-white/75'
-                    }`}
-                  >
-                    <Lock className="w-2.5 h-2.5 shrink-0 opacity-60" />
-                    <span className="truncate">{pr.shortName}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
         </div>
       </aside>
 
@@ -1322,35 +1625,47 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           <>
             <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-3">
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="px-1.5 py-0.5 bg-white/15 text-white/80 text-[9px] font-mono font-bold">
-                    即将点亮 · {selectedPlanned.grade}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className={`px-1.5 py-0.5 text-[9px] font-mono font-bold ${
+                      selectedPlanned.venueType === 'indoor'
+                        ? 'bg-sky-500/25 text-sky-300 border border-sky-400/40'
+                        : 'bg-white/15 text-white/80'
+                    }`}
+                  >
+                    {selectedPlanned.venueType === 'indoor' ? '室内滑雪馆 · 未激活' : '室外滑雪场 · 未激活'} · {selectedPlanned.grade}
                   </span>
                   <span className="text-[10px] font-mono text-white/55">{selectedPlanned.region}</span>
                 </div>
                 <h2 className="text-base font-bold text-white mt-1.5">{selectedPlanned.name}</h2>
                 <div className="text-[10px] font-mono text-white/55 mt-0.5">
-                  {selectedPlanned.province} · {selectedPlanned.lat.toFixed(2)}°N, {selectedPlanned.lon.toFixed(2)}°E
+                  {selectedPlanned.province} · {selectedPlanned.lat.toFixed(3)}°N, {selectedPlanned.lon.toFixed(3)}°E
                 </div>
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2 text-center bg-white/[0.04] p-2.5 border border-white/8">
               <div>
-                <div className="text-[9px] font-mono text-white/50">最高海拔</div>
-                <div className="text-sm font-mono font-bold text-white">{selectedPlanned.peakElev}M</div>
+                <div className="text-[9px] font-mono text-white/50">
+                  {selectedPlanned.venueType === 'indoor' ? '场馆标高/规模' : '最高海拔'}
+                </div>
+                <div className="text-sm font-mono font-bold text-white">
+                  {selectedPlanned.venueType === 'indoor' ? `${selectedPlanned.peakElev}M` : `${selectedPlanned.peakElev}M`}
+                </div>
               </div>
               <div>
-                <div className="text-[9px] font-mono text-white/50">最大垂直落差</div>
+                <div className="text-[9px] font-mono text-white/50">
+                  {selectedPlanned.venueType === 'indoor' ? '室内雪道落差' : '最大垂直落差'}
+                </div>
                 <div className="text-sm font-mono font-bold text-white">{selectedPlanned.drop}M</div>
               </div>
             </div>
 
-            <p className="text-[11px] text-white/70 leading-relaxed">{selectedPlanned.note}</p>
+            <p className="text-[11px] text-white/75 leading-relaxed">{selectedPlanned.note}</p>
 
             <div className="bg-white/[0.04] border border-white/10 p-2.5 text-[10px] text-white/65 leading-relaxed">
-              该雪场处于全国实景版图下一阶段高精度 DEM 与 OSM 雪道复刻队列。今晚已率先全量点亮
-              <strong className="text-white"> 新疆维吾尔自治区 10 大代表滑雪场</strong>，点击左侧任意新疆雪场即可立刻进入滑行！
+              该雪场已完成全国地理坐标标注，目前处于待建模状态（暂未开放 3D 实景滑行）。当前已全面点亮并激活
+              <strong className="text-white"> 新疆维吾尔自治区 10 大代表滑雪场</strong>，点击左侧任意新疆雪场即可立刻进入 3D 滑行！
             </div>
 
             <button
@@ -1509,12 +1824,23 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         </svg>
       </button>
 
-      {/* Bottom Hint Strip (Desktop / Tablet only so compact phone landscape stays clean) */}
+      {/* Bottom Legend + Gesture Hint Strip (Desktop / Tablet only so compact phone landscape stays clean) */}
       {!compact && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 game-surface px-3.5 py-1.5 text-[10px] font-mono tracking-wider text-white/80 pointer-events-none flex items-center gap-3.5 whitespace-nowrap">
-          <span>触控板双指滑动横移 · 双指捏合缩放</span>
-          <span>左键拖拽旋转（Shift/右键横移）</span>
-          <span>单击预览 · 双击空降雪场</span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-[#f43f5e]" />
+            <span>新疆已激活 ({atlas.activeResorts.length})</span>
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-slate-300/85" />
+            <span>室外·待激活 ({plannedCounts.outdoor})</span>
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rotate-45 bg-sky-400" />
+            <span>室内·待激活 ({plannedCounts.indoor})</span>
+          </span>
+          <span className="text-white/40">|</span>
+          <span>触控板双指横移 · 捏合缩放 · 点击任意点位查看</span>
         </div>
       )}
     </div>

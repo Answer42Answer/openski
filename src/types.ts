@@ -101,6 +101,7 @@ export interface PlannedResortItem {
   shortName: string;
   province: string;
   region: string;
+  venueType?: 'outdoor' | 'indoor';
   lat: number;
   lon: number;
   peakElevation?: number;
@@ -108,6 +109,19 @@ export interface PlannedResortItem {
   drop: number;
   grade: string;
   note: string;
+  featured?: boolean;
+}
+
+export interface NationalSkiStats {
+  source: string;
+  whiteBookTotal: number;
+  whiteBookOutdoor: number;
+  whiteBookIndoor: number;
+  activeLitCount: number;
+  mappedTotal: number;
+  mappedOutdoor: number;
+  mappedIndoor: number;
+  provincesCovered: number;
 }
 
 export interface AtlasProvincePoly {
@@ -129,6 +143,7 @@ export interface ChinaAtlasData {
   xinjiangPrefectures: AtlasPrefecturePoly[];
   activeResorts: ResortRegistryItem[];
   plannedResorts: PlannedResortItem[];
+  nationalStats?: NationalSkiStats;
 }
 
 export interface TrailData {

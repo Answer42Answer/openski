@@ -26,9 +26,11 @@ import { BGM_TRACKS, type BgmTrackId } from '../engine/AlpineAudio';
 import { contextFromRegistry, fetchResortLiveWeather } from '../engine/ResortLiveData';
 import { assetUrl } from '../utils/assetUrl';
 import { isMobilePerformanceTier } from '../utils/deviceTier';
+import type { ChinaAtlasBundle, ChinaReliefMeta, LoadingProgress } from '../utils/assetLoader';
 
 interface China3DMapHubProps {
   atlas: ChinaAtlasData;
+  atlasBundle?: ChinaAtlasBundle | null;
   initialResortId?: string;
   compact?: boolean;
   bgmTrackId: BgmTrackId;
@@ -36,6 +38,8 @@ interface China3DMapHubProps {
   onSelectAndEnterResort: (resort: ResortRegistryItem) => void;
   onCycleBgm: () => void;
   onToggleMute: () => void;
+  onProgress?: (progress: LoadingProgress) => void;
+  onReady?: () => void;
 }
 
 type MapFocusRegion = 'china' | 'xinjiang' | 'northeast' | 'chongli' | 'east_central' | 'west';
@@ -63,16 +67,6 @@ const LAT_SCALE = 2.08;
 function lonLatToMapXZ(lon: number, lat: number): [number, number] {
   const cosLat = Math.cos((lat * Math.PI) / 180);
   return [(lon - LON_CENTER) * cosLat * 2.08, -(lat - LAT_CENTER) * LAT_SCALE];
-}
-
-interface ChinaReliefMeta {
-  lonMin: number;
-  lonMax: number;
-  latMin: number;
-  latMax: number;
-  width: number;
-  height: number;
-  maxElev: number;
 }
 
 function getProvinceReliefHeight(name: string, lon: number, lat: number): number {
@@ -113,6 +107,7 @@ const SCS_ISLAND_MARKERS: { name: string; lon: number; lat: number; radius: numb
 
 export const China3DMapHub: React.FC<China3DMapHubProps> = ({
   atlas,
+  atlasBundle = null,
   initialResortId = 'jiangjunshan',
   compact = false,
   bgmTrackId,
@@ -120,8 +115,14 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
   onSelectAndEnterResort,
   onCycleBgm,
   onToggleMute,
+  onProgress,
+  onReady,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
+  const onProgressRef = useRef(onProgress);
+  const onReadyRef = useRef(onReady);
+  onProgressRef.current = onProgress;
+  onReadyRef.current = onReady;
   const [focusRegion, setFocusRegion] = useState<MapFocusRegion>('china');
   const [venueFilter, setVenueFilter] = useState<VenueFilter>('all');
   const [selectedLitId, setSelectedLitId] = useState<string>(initialResortId);
@@ -421,56 +422,62 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     let cancelled = false;
 
     const buildRealSatelliteMap = async () => {
-      // Load 1024x768 AWS Terrarium Satellite DEM + 2048x1536 Real NASA Deep-Winter Satellite Albedo
-      // + 2048x1536 4x-Supersampled Vector Cutout Mask + Exact Outer Vector Skirt Segments!
-      const [meta, demBuf, maskImg, albedoImg, mask2kImg, outerBorderData] = await Promise.all([
-        fetch(assetUrl('/data/china_relief_meta.json')).then((r) => r.json() as Promise<ChinaReliefMeta>),
-        fetch(assetUrl('/data/china_relief_dem.bin')).then((r) => r.arrayBuffer()),
-        new Promise<HTMLImageElement>((resolve, reject) => {
-          const im = new Image();
-          im.crossOrigin = 'anonymous';
-          im.onload = () => resolve(im);
-          im.onerror = reject;
-          im.src = assetUrl('/data/china_relief_mask.png');
-        }),
-        new Promise<HTMLImageElement>((resolve, reject) => {
-          const im = new Image();
-          im.crossOrigin = 'anonymous';
-          im.onload = () => resolve(im);
-          im.onerror = reject;
-          im.src = assetUrl('/data/china_relief_albedo.png?v=esri2');
-        }),
-        new Promise<HTMLImageElement>((resolve, reject) => {
-          const im = new Image();
-          im.crossOrigin = 'anonymous';
-          im.onload = () => resolve(im);
-          im.onerror = reject;
-          im.src = assetUrl('/data/china_relief_mask_2k.png?v=2');
-        }),
-        fetch(assetUrl('/data/china_outer_border.json')).then(
-          (r) => r.json() as Promise<{ segments: [number, number, number, number][] }>
-        ),
-      ]);
+      // Use preloaded parallel bundle (512x384 DEM 384KB + 2K WebP satellite albedo 684KB + 2K vector mask 44KB)
+      // — eliminates the old 2-stage waterfall, 5.3MB PNG, 1.5MB DEM & redundant 468KB mask fetch!
+      let meta: ChinaReliefMeta;
+      let demBuf: ArrayBuffer;
+      let albedoImg: HTMLImageElement;
+      let mask2kImg: HTMLImageElement;
+      let outerBorderData: { segments: [number, number, number, number][] };
+
+      if (atlasBundle) {
+        meta = atlasBundle.reliefMeta;
+        demBuf = atlasBundle.demBuf;
+        albedoImg = atlasBundle.albedoImg;
+        mask2kImg = atlasBundle.mask2kImg;
+        outerBorderData = atlasBundle.outerBorderData;
+      } else {
+        const loadImg = (src: string) =>
+          new Promise<HTMLImageElement>((resolve, reject) => {
+            const im = new Image();
+            im.crossOrigin = 'anonymous';
+            im.onload = () => resolve(im);
+            im.onerror = reject;
+            im.src = src;
+          });
+        [meta, demBuf, albedoImg, mask2kImg, outerBorderData] = await Promise.all([
+          fetch(assetUrl('/data/china_relief_meta.json')).then((r) => r.json() as Promise<ChinaReliefMeta>),
+          fetch(assetUrl('/data/china_relief_dem_512.bin')).then((r) => r.arrayBuffer()),
+          loadImg(assetUrl('/data/china_relief_albedo.webp?v=opt1')).catch(() =>
+            loadImg(assetUrl('/data/china_relief_albedo.png?v=esri2'))
+          ),
+          loadImg(assetUrl('/data/china_relief_mask_2k.png?v=2')),
+          fetch(assetUrl('/data/china_outer_border.json')).then(
+            (r) => r.json() as Promise<{ segments: [number, number, number, number][] }>
+          ),
+        ]);
+      }
       if (cancelled) return;
 
+      onProgressRef.current?.({
+        percent: 91,
+        stage: '正在构建 3D 全国卫星地形网格',
+        detail: '采样高程浮雕与国界轮廓',
+      });
+
+      const demW = meta.runtimeWidth ?? meta.width;
+      const demH = meta.runtimeHeight ?? meta.height;
       const u16 = new Uint16Array(demBuf);
-      const canvas = document.createElement('canvas');
-      canvas.width = meta.width;
-      canvas.height = meta.height;
-      const ctx = canvas.getContext('2d')!;
-      ctx.drawImage(maskImg, 0, 0);
-      const maskRgba = ctx.getImageData(0, 0, meta.width, meta.height).data;
 
-      // Sample opaque 2K vector mask (downsampled to meta.width x meta.height) for exact 100% hole-free land coverage
-      // (fixes coastal sea-level lowlands like Jiangsu/Shanghai/Tianjin where alpha-premultiplied maskImg dropped R to 0!)
+      // Sample opaque 2K vector mask (downsampled to demW x demH) for exact 100% hole-free land coverage
       const mask2kCanvas = document.createElement('canvas');
-      mask2kCanvas.width = meta.width;
-      mask2kCanvas.height = meta.height;
+      mask2kCanvas.width = demW;
+      mask2kCanvas.height = demH;
       const mask2kCtx = mask2kCanvas.getContext('2d')!;
-      mask2kCtx.drawImage(mask2kImg, 0, 0, meta.width, meta.height);
-      const mask2kRgba = mask2kCtx.getImageData(0, 0, meta.width, meta.height).data;
+      mask2kCtx.drawImage(mask2kImg, 0, 0, demW, demH);
+      const mask2kRgba = mask2kCtx.getImageData(0, 0, demW, demH).data;
 
-      // Direct GPU upload of pre-baked 2048x1536 NASA Blue Marble January Deep-Winter Satellite + Natural Earth 10m Rivers & Lakes!
+      // Direct GPU upload of pre-baked 2048x1536 NASA/Esri Deep-Winter Satellite WebP Albedo
       const albedoTex = new THREE.Texture(albedoImg);
       albedoTex.colorSpace = THREE.SRGBColorSpace;
       albedoTex.anisotropy = Math.min(mobilePerf ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
@@ -489,14 +496,14 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
 
       // Bilinear sampler for exact real satellite elevation (meters) and China mask at any (lon, lat)
       const sampleRelief = (lon: number, lat: number): { elevM: number; inChina: number; inXJ: number; inLake: number } => {
-        const u = THREE.MathUtils.clamp(((lon - meta.lonMin) / (meta.lonMax - meta.lonMin)) * (meta.width - 1), 0, meta.width - 1.001);
-        const v = THREE.MathUtils.clamp(((meta.latMax - lat) / (meta.latMax - meta.latMin)) * (meta.height - 1), 0, meta.height - 1.001);
+        const u = THREE.MathUtils.clamp(((lon - meta.lonMin) / (meta.lonMax - meta.lonMin)) * (demW - 1), 0, demW - 1.001);
+        const v = THREE.MathUtils.clamp(((meta.latMax - lat) / (meta.latMax - meta.latMin)) * (demH - 1), 0, demH - 1.001);
         const ix = Math.floor(u);
         const iy = Math.floor(v);
         const fx = u - ix;
         const fy = v - iy;
-        const row0 = iy * meta.width;
-        const row1 = (iy + 1) * meta.width;
+        const row0 = iy * demW;
+        const row1 = (iy + 1) * demW;
         const h00 = u16[row0 + ix];
         const h10 = u16[row0 + ix + 1];
         const h01 = u16[row1 + ix];
@@ -504,12 +511,12 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         const hU16 = h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy;
         const elevM = (hU16 / 65535.0) * meta.maxElev;
 
-        const mIdx = (Math.round(v) * meta.width + Math.round(u)) * 4;
+        const mIdx = (Math.round(v) * demW + Math.round(u)) * 4;
         return {
           elevM,
-          inChina: Math.max(mask2kRgba[mIdx], maskRgba[mIdx]) / 255,
-          inXJ: maskRgba[mIdx + 1] / 255,
-          inLake: maskRgba[mIdx + 2] / 255,
+          inChina: mask2kRgba[mIdx] / 255,
+          inXJ: 0,
+          inLake: 0,
         };
       };
 
@@ -971,9 +978,21 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       }
 
       forcePinSyncRef.current();
+      renderer.render(scene, camera);
+      onProgressRef.current?.({
+        percent: 100,
+        stage: '全国 3D 滑雪场版图就绪',
+        detail: `${atlas.activeResorts.length + outdoorResorts.length} 座室外雪场已定位`,
+      });
+      requestAnimationFrame(() => {
+        if (!cancelled) onReadyRef.current?.();
+      });
     };
 
-    buildRealSatelliteMap().catch((err) => console.error('Failed to build real China 3D DEM relief:', err));
+    buildRealSatelliteMap().catch((err) => {
+      console.error('Failed to build real China 3D DEM relief:', err);
+      if (!cancelled) onReadyRef.current?.();
+    });
 
     // Subtle drifting high-altitude snow dust particles
     const dustCount = 260;

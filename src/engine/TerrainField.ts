@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { TerrainMeta, TrailData } from '../types';
 import { createHighResSnowNormalMap } from './PBRTextures';
+import {
+  fetchArrayBufferWithProgress,
+  fetchImageWithProgress,
+  fetchJsonWithProgress,
+} from '../utils/assetLoader';
 
 let cachedNoiseLUT: THREE.DataTexture | null = null;
 
@@ -128,12 +133,19 @@ export class TerrainField {
     };
   }
 
-  public async load(dataDir = '/data'): Promise<void> {
+  public async load(
+    dataDir = '/data',
+    reporters?: {
+      onMeta?: (loaded: number, total: number) => void;
+      onHeightmap?: (loaded: number, total: number) => void;
+      onSplat?: (loaded: number, total: number) => void;
+    }
+  ): Promise<void> {
     const cleanDir = dataDir.replace(/\/$/, '');
     const [metaRes, binRes, splatImg] = await Promise.all([
-      fetch(`${cleanDir}/terrain_meta.json`).then((r) => r.json() as Promise<TerrainMeta>),
-      fetch(`${cleanDir}/heightmap.bin`).then((r) => r.arrayBuffer()),
-      this.loadImage(`${cleanDir}/terrain_splat.png`),
+      fetchJsonWithProgress<TerrainMeta>(`${cleanDir}/terrain_meta.json`, 400, reporters?.onMeta),
+      fetchArrayBufferWithProgress(`${cleanDir}/heightmap.bin`, 2_100_000, reporters?.onHeightmap),
+      fetchImageWithProgress(`${cleanDir}/terrain_splat.png`, 860_000, reporters?.onSplat),
     ]);
 
     this.meta = metaRes;

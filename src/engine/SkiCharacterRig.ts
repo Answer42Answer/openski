@@ -4,6 +4,7 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { OutfitId, RideStyle, StanceMode, TechniqueMode } from '../types';
 import { createTechnicalFabricBumpMap, getOutfitPreset } from './WardrobeSystem';
 import { assetUrl } from '../utils/assetUrl';
+import { loadGltfWithProgress } from '../utils/assetLoader';
 
 /** Second-order critically/under-damped spring for organic human follow-through & momentum! */
 class Spring1D {
@@ -186,14 +187,18 @@ export class SkiCharacterRig {
     return m;
   }
 
-  public async load(): Promise<void> {
+  public async load(
+    onAssetProgress?: (key: string, loaded: number, total: number) => void
+  ): Promise<void> {
+    const rep = (key: string) =>
+      onAssetProgress ? (loaded: number, total: number) => onAssetProgress(key, loaded, total) : undefined;
     const [skierGltf, boarderGltf, skisGltf, boardGltf, poleGltf, packGltf] = await Promise.all([
-      this.loader.loadAsync(assetUrl('/models/skier_pro.glb?v=24')),
-      this.loader.loadAsync(assetUrl('/models/snowboarder_pro.glb?v=24')),
-      this.loader.loadAsync(assetUrl('/models/skis_pro.glb?v=25')),
-      this.loader.loadAsync(assetUrl('/models/snowboard_pro.glb?v=26')),
-      this.loader.loadAsync(assetUrl('/models/ski_pole.glb')),
-      this.loader.loadAsync(assetUrl('/models/freeride_pack_pro.glb')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/skier_pro.glb?v=24'), 1_550_000, rep('skier_pro')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/snowboarder_pro.glb?v=24'), 1_450_000, rep('snowboarder_pro')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/skis_pro.glb?v=25'), 85_000, rep('skis_pro')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/snowboard_pro.glb?v=26'), 75_000, rep('snowboard_pro')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/ski_pole.glb'), 16_000, rep('ski_pole')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/freeride_pack_pro.glb'), 35_000, rep('freeride_pack')),
     ]);
 
     const skierBody = SkeletonUtils.clone(skierGltf.scene);

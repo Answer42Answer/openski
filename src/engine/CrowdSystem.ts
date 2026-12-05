@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CrowdLevel, LandmarkData, LiftData, TrailData } from '../types';
 import type { TerrainField } from './TerrainField';
 import { assetUrl } from '../utils/assetUrl';
+import { loadGltfWithProgress } from '../utils/assetLoader';
 
 interface ActiveSkierAgent {
   curve: THREE.CatmullRomCurve3;
@@ -118,8 +119,8 @@ export class CrowdSystem {
 
   public async init(trails: TrailData[], lifts: LiftData[] = [], landmarks: LandmarkData[] = []): Promise<void> {
     const [skiGltf, boardGltf] = await Promise.all([
-      this.loader.loadAsync(assetUrl('/models/npc_ski.glb')),
-      this.loader.loadAsync(assetUrl('/models/npc_snowboard.glb')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/npc_ski.glb'), 152_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/npc_snowboard.glb'), 146_000),
     ]);
 
     this.skiInst = this.buildInstancedGroup(skiGltf.scene, this.maxInstPerType);

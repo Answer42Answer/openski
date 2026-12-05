@@ -81,7 +81,7 @@ export class AlpineAudio {
     this.gestureBound = true;
     this.gestureHandler = () => {
       if (this.disposed) return;
-      this.unlock();
+      this.unlock(true);
     };
     window.addEventListener('pointerdown', this.gestureHandler, { passive: true });
     window.addEventListener('touchstart', this.gestureHandler, { passive: true });
@@ -106,7 +106,8 @@ export class AlpineAudio {
     if (!this.bgmEl) {
       this.stopOtherBgmElements(null);
       const el = new Audio();
-      el.preload = 'auto';
+      // Never eagerly download 5.8 MB MP3 before user interaction — preserves full startup bandwidth for 3D atlas!
+      el.preload = 'none';
       el.loop = false;
       el.muted = this.muted;
       el.volume = this.muted ? 0 : this.bgmBaseVolume;
@@ -127,8 +128,12 @@ export class AlpineAudio {
     return this.bgmEl;
   }
 
-  public unlock(): void {
+  public unlock(fromUserGesture = true): void {
     if (this.disposed) return;
+    // Defer 5.8 MB BGM network download until an actual user gesture (browsers block autoplay before gesture anyway!)
+    if (!fromUserGesture && !this.bgmEl) {
+      return;
+    }
     const el = this.ensureBgmElement();
     if (el) {
       this.stopOtherBgmElements(el);

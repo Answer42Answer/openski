@@ -51,6 +51,13 @@ import {
 import { OUTFIT_PRESETS } from './WardrobeSystem';
 import { assetUrl } from '../utils/assetUrl';
 import { isMobilePerformanceTier } from '../utils/deviceTier';
+import {
+  ParallelProgressTracker,
+  fetchCachedArrayBuffer,
+  fetchJsonWithProgress,
+  formatBytesMB,
+  type LoadingProgress,
+} from '../utils/assetLoader';
 
 export interface ScreenPin {
   id: string;
@@ -72,6 +79,7 @@ export interface PreviewPointInfo {
 
 export interface EngineCallbacks {
   onLoaded: (resort: ResortData) => void;
+  onProgress?: (progress: LoadingProgress) => void;
   onTelemetry: (t: SkiTelemetry) => void;
   onPinsUpdate: (pins: ScreenPin[]) => void;
   onTrailClicked: (trail: TrailData) => void;
@@ -319,13 +327,87 @@ export class SkiEngine {
 
   public async init(): Promise<void> {
     const dataDir = assetUrl(this.resortMeta?.dataDir ?? '/data/resorts/jiangjunshan').replace(/\/$/, '');
+    const emitProgress = (percent: number, stage: string, detail: string) => {
+      if (this.disposed) return;
+      this.callbacks.onProgress?.({ percent, stage, detail });
+    };
+    const yieldFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    // Pre-download ALL resort data + 22 shared 3D GLB models in a SINGLE parallel wave (zero waterfall + cached across switches!)
+    const sharedModelSpecs: [string, string, number][] = [
+      ['gondola_pro', assetUrl('/models/gondola_pro.glb'), 60_000],
+      ['chairlift_pro', assetUrl('/models/chairlift_pro.glb'), 56_000],
+      ['lift_pylon', assetUrl('/models/lift_pylon.glb'), 52_000],
+      ['lift_terminal', assetUrl('/models/lift_terminal.glb'), 42_000],
+      ['summit_lodge', assetUrl('/models/summit_lodge.glb'), 125_000],
+      ['base_lodge', assetUrl('/models/base_lodge.glb'), 192_000],
+      ['resort_chalet', assetUrl('/models/resort_chalet.glb'), 56_000],
+      ['pine_tree', assetUrl('/models/pine_tree.glb'), 105_000],
+      ['pine_larch', assetUrl('/models/pine_larch.glb'), 160_000],
+      ['snow_cannon', assetUrl('/models/snow_cannon.glb'), 10_000],
+      ['snowcat', assetUrl('/models/snowcat.glb'), 38_000],
+      ['ski_jump_tower', assetUrl('/models/ski_jump_tower.glb'), 18_000],
+      ['park_rail', assetUrl('/models/park_rail.glb'), 9_000],
+      ['park_box', assetUrl('/models/park_box.glb'), 6_000],
+      ['npc_ski', assetUrl('/models/npc_ski.glb'), 152_000],
+      ['npc_snowboard', assetUrl('/models/npc_snowboard.glb'), 146_000],
+    ];
+
+    const byteEntries: Record<string, number> = {
+      terrain_meta: 400,
+      heightmap: 2_100_000,
+      terrain_splat: 860_000,
+      resort_data: 95_000,
+      city_data: 135_000,
+      skier_pro: 1_550_000,
+      snowboarder_pro: 1_450_000,
+      skis_pro: 85_000,
+      snowboard_pro: 75_000,
+      ski_pole: 16_000,
+      freeride_pack: 35_000,
+    };
+    for (const [key, , est] of sharedModelSpecs) {
+      byteEntries[key] = est;
+    }
+
+    const tracker = new ParallelProgressTracker(byteEntries, (loaded, total, doneCount, totalCount) => {
+      const ratio = Math.min(1, loaded / total);
+      const pct = Math.min(68, Math.max(4, Math.round(4 + ratio * 64)));
+      let stage = '正在并行下载卫星高程 DEM 与雪道贴图';
+      if (ratio > 0.4 && ratio <= 0.8) {
+        stage = '正在加载 3D 滑手、缆车与雪场建筑模型';
+      } else if (ratio > 0.8) {
+        stage = '正在解析 3D 模型与远景群山高程';
+      }
+      emitProgress(pct, stage, `${formatBytesMB(loaded)} / ${formatBytesMB(total)} · 资源 ${doneCount}/${totalCount}`);
+    });
+
+    emitProgress(4, '正在连接雪场数据与 3D 资源', '初始化卫星 DEM 与模型并发加载');
+
+    // Kick off ResortBuilder / Park / Crowd GLB downloads immediately in parallel!
+    const prefetchSharedModels = Promise.all(
+      sharedModelSpecs.map(([key, url, est]) =>
+        fetchCachedArrayBuffer(url, est, tracker.makeReporter(key)).catch(() => null)
+      )
+    );
+
     const [, resortData, cityData] = await Promise.all([
-      this.terrain.load(dataDir),
-      fetch(`${dataDir}/resort_data.json`).then((r) => r.json() as Promise<ResortData>),
-      fetch(`${dataDir}/city_data.json`).then((r) => r.json() as Promise<CityData>),
-      this.character.load(),
+      this.terrain.load(dataDir, {
+        onMeta: tracker.makeReporter('terrain_meta'),
+        onHeightmap: tracker.makeReporter('heightmap'),
+        onSplat: tracker.makeReporter('terrain_splat'),
+      }),
+      fetchJsonWithProgress<ResortData>(`${dataDir}/resort_data.json`, 95_000, tracker.makeReporter('resort_data')),
+      fetchJsonWithProgress<CityData>(`${dataDir}/city_data.json`, 135_000, tracker.makeReporter('city_data')),
+      this.character.load((key, loaded, total) => tracker.makeReporter(key)(loaded, total)),
       this.atmosphere.loadRealOuterVista(dataDir),
+      prefetchSharedModels,
     ]);
+    if (this.disposed) return;
+
+    tracker.emit(true);
+    emitProgress(72, '正在计算实景压雪雪道与高程网格', `${resortData.trails.length} 条雪道 · ${resortData.lifts.length} 条索道`);
+    await yieldFrame();
     if (this.disposed) return;
 
     this.resortData = resortData;
@@ -341,6 +423,10 @@ export class SkiEngine {
     this.terrain.gradeTrails(resortData.trails);
     this.scene.add(this.terrain.mesh);
 
+    emitProgress(80, '正在构建地形公园、U型池与跳台群', '对齐雪面高程与起跳台曲线');
+    await yieldFrame();
+    if (this.disposed) return;
+
     // Build physical Terrain Park & Backcountry tabletops FIRST, and hook exact world-height override (ZERO clipping!)
     await this.park.build(resortData.trails);
     if (this.disposed) return;
@@ -350,10 +436,18 @@ export class SkiEngine {
     this.skiJumps.build(resortData.trails);
     this.physics.setSkiJumpSystem(this.skiJumps);
 
+    emitProgress(88, '正在装配缆车索道、雪具大厅与 AI 滑手', '构建雪道护栏、森林与山顶地标');
+    await yieldFrame();
+    if (this.disposed) return;
+
     await Promise.all([
       this.resortBuilder.buildAll(resortData, cityData),
       this.crowd.init(resortData.trails, resortData.lifts, resortData.landmarks),
     ]);
+    if (this.disposed) return;
+
+    emitProgress(96, '正在初始化太阳大气光照与实时气象', '编译着雪面色器并烘焙首帧阴影');
+    await yieldFrame();
     if (this.disposed) return;
 
     this.physics.setResortName(shortName);
@@ -392,6 +486,7 @@ export class SkiEngine {
 
     this.renderer.shadowMap.needsUpdate = true;
     this.lastOverviewPinSig = '';
+    emitProgress(100, '雪场实景加载完成', `${shortName} · 准备进入沙盘`);
     this.callbacks.onLoaded(resortData);
     this.clock.start();
     this.animate();

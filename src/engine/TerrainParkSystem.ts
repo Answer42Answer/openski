@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { TrailData } from '../types';
 import type { TerrainField } from './TerrainField';
 import { assetUrl } from '../utils/assetUrl';
+import { loadGltfWithProgress } from '../utils/assetLoader';
 
 export interface KickerFeature {
   id: string;
@@ -93,8 +94,8 @@ export class TerrainParkSystem {
 
   public async build(trails: TrailData[]): Promise<void> {
     const [railGltf, boxGltf] = await Promise.all([
-      this.loader.loadAsync(assetUrl('/models/park_rail.glb')),
-      this.loader.loadAsync(assetUrl('/models/park_box.glb')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/park_rail.glb'), 9_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/park_box.glb'), 6_000),
     ]);
 
     const halfpipeTrails = trails.filter(

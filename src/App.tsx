@@ -15,7 +15,7 @@ import {
   Droplets,
   Globe,
 } from 'lucide-react';
-import { SkiEngine, type PreviewPointInfo, type ScreenPin } from './engine/SkiEngine';
+import type { SkiEngine, PreviewPointInfo, ScreenPin } from './engine/SkiEngine';
 import {
   CHALLENGES,
   type ChallengeDef,
@@ -53,7 +53,12 @@ import { Minimap } from './components/Minimap';
 import { China3DMapHub } from './components/China3DMapHub';
 import { LandscapeGuard, useDeviceViewport } from './components/LandscapeGuard';
 import { MobileTouchControls } from './components/MobileTouchControls';
-import { assetUrl } from './utils/assetUrl';
+import { LoadingOverlay } from './components/LoadingOverlay';
+import {
+  loadChinaAtlasBundle,
+  type ChinaAtlasBundle,
+  type LoadingProgress,
+} from './utils/assetLoader';
 
 const INITIAL_TELEMETRY: SkiTelemetry = {
   speedKmh: 0,
@@ -115,11 +120,22 @@ export function App() {
       : viewport.isTouchDevice;
 
   const [atlas, setAtlas] = useState<ChinaAtlasData | null>(null);
-  const [atlasLoading, setAtlasLoading] = useState(true);
+  const [atlasBundle, setAtlasBundle] = useState<ChinaAtlasBundle | null>(null);
+  const [atlasReady, setAtlasReady] = useState(false);
+  const [atlasProgress, setAtlasProgress] = useState<LoadingProgress>({
+    percent: 4,
+    stage: '正在连接资源服务器并拉取全国版图',
+    detail: '准备下载卫星高程与 773 座雪场数据',
+  });
   const [screen, setScreen] = useState<'atlas' | 'resort'>('atlas');
   const [activeResortMeta, setActiveResortMeta] = useState<ResortRegistryItem | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [resortProgress, setResortProgress] = useState<LoadingProgress>({
+    percent: 4,
+    stage: '正在初始化 3D 雪场引擎',
+    detail: '准备下载卫星高程 DEM 与 3D 模型',
+  });
   const [resort, setResort] = useState<ResortData | null>(null);
   const [challengeDefs, setChallengeDefs] = useState<ChallengeDef[]>(CHALLENGES);
   const [mode, setMode] = useState<SimMode>('overview');
@@ -159,31 +175,30 @@ export function App() {
     return sharedAudioRef.current;
   }, []);
 
-  // Initialize shared ambient BGM right on startup (including on the 3D China Atlas screen!)
-  // Attempts immediate playback and automatically unlocks on the very first click/tap/scroll/key gesture
+  // Bind first-gesture BGM unlock listener WITHOUT eagerly downloading 5.8 MB MP3 during initial Atlas load!
   useEffect(() => {
-    const audio = getSharedAudio();
-    audio.unlock();
+    getSharedAudio();
     return () => {
       sharedAudioRef.current?.dispose();
       sharedAudioRef.current = null;
     };
   }, [getSharedAudio]);
 
-  // Load 3D China Ski Atlas Data on startup
+  // Single-wave parallel load for the entire 3D China Ski Atlas (metadata + 512 DEM + WebP albedo + 2K mask + borders)
   useEffect(() => {
     let cancelled = false;
-    fetch(assetUrl('/data/china_atlas.json'))
-      .then((r) => r.json() as Promise<ChinaAtlasData>)
-      .then((data) => {
+    loadChinaAtlasBundle((p) => {
+      if (!cancelled) setAtlasProgress(p);
+    })
+      .then((bundle) => {
         if (cancelled) return;
-        setAtlas(data);
-        setAtlasLoading(false);
+        setAtlasBundle(bundle);
+        setAtlas(bundle.atlas);
         // Optional URL query deep-link support (?resort=jikepulin) for direct testing/bookmarks
         const params = new URLSearchParams(window.location.search);
         const qResort = params.get('resort');
         if (qResort) {
-          const matched = data.activeResorts.find((r) => r.id === qResort);
+          const matched = bundle.atlas.activeResorts.find((r) => r.id === qResort);
           if (matched) {
             setActiveResortMeta(matched);
             setTimeOfDay(defaultResortTimeOfDay(matched.id));
@@ -193,12 +208,28 @@ export function App() {
       })
       .catch((err) => {
         console.error('Failed to load China 3D Ski Atlas:', err);
-        setAtlasLoading(false);
+        if (!cancelled) {
+          setAtlasProgress({
+            percent: 100,
+            stage: '全国版图加载失败，请刷新重试',
+            detail: String(err?.message ?? err),
+          });
+          setAtlasReady(true);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Quietly prefetch the 3D SkiEngine chunk in the background once the China Atlas is rendered & idle!
+  useEffect(() => {
+    if (!atlasReady) return;
+    const timer = window.setTimeout(() => {
+      import('./engine/SkiEngine').catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [atlasReady]);
 
   // Global [N] shortcut on the 3D China Atlas screen for seamless BGM switching
   useEffect(() => {
@@ -215,11 +246,19 @@ export function App() {
     return () => window.removeEventListener('keydown', onAtlasKey);
   }, [screen, getSharedAudio]);
 
-  // Mount & initialize 3D SkiEngine whenever user enters a specific ski resort
+  // Mount & initialize 3D SkiEngine (code-split lazy chunk + streaming progress) whenever user enters a ski resort
   useEffect(() => {
     if (screen !== 'resort' || !activeResortMeta || !canvasHostRef.current) return;
 
+    let disposed = false;
+    let engine: SkiEngine | null = null;
+
     setLoading(true);
+    setResortProgress({
+      percent: 3,
+      stage: '正在加载 3D 滑雪模拟引擎模块',
+      detail: `${activeResortMeta.shortName} · ${activeResortMeta.totalTrails} 条雪道`,
+    });
     setResort(null);
     setMode('overview');
     setDrawerOpen(false);
@@ -231,71 +270,7 @@ export function App() {
 
     const sharedAudio = getSharedAudio();
     sharedAudio.onTrackChange = (tid) => setBgmTrackId(tid);
-
-    const engine = new SkiEngine(
-      canvasHostRef.current,
-      {
-        onLoaded: (data) => {
-          setResort(data);
-          setChallengeDefs(engine.challenges.getDefinitions());
-          const def =
-            data.trails.find((t) => t.name === '金光大道') ||
-            data.trails.find((t) => t.featured) ||
-            data.trails[0];
-          setSelectedTrail(def);
-          if (def) {
-            setTelemetry((prev) => ({
-              ...prev,
-              currentTrailName: def.name,
-              currentTrailDiff: def.difficulty,
-            }));
-          }
-          setLoading(false);
-        },
-        onTelemetry: (t) => setTelemetry(t),
-        onPinsUpdate: (p) => setPins(p),
-        onTrailClicked: (t) => setSelectedTrail(t),
-        onPreviewUpdate: (info) => setPreviewInfo(info),
-        onAutoCruiseChange: (active) => setAutoCruise(active),
-        onTechniqueChange: (tech) => setTechnique(tech),
-        onRideStyleChange: (style) => setRideStyle(style),
-        onStanceChange: (st) => setStance(st),
-        onCameraModeChange: (cm) => setCameraMode(cm),
-        onOutfitChange: (oid) => setOutfitId(oid),
-        onChallengeUpdate: (st) => setChallengeStatus(st),
-        onNearbyLiftChange: (lf) => setNearbyLift(lf),
-        onLiftRideUpdate: (st) => setLiftRide(st.active ? st : null),
-        onWeatherUpdate: (wx) => setWeatherInfo(wx),
-        onCrowdReportUpdate: (rep) => setCrowdReport(rep),
-        onBgmTrackChange: (tid) => setBgmTrackId(tid),
-        onModeAutoChange: (nextM) => {
-          setMode(nextM);
-          setDrawerOpen(false);
-        },
-        onDropInTriggered: () => {
-          setMode('ski');
-          setDrawerOpen(false);
-        },
-      },
-      {
-        resortMeta: activeResortMeta,
-        sharedAudio,
-        initialRideStyle: rideStyle,
-        initialStance: stance,
-        initialOutfit: outfitId,
-        initialTimeOfDay: defaultResortTimeOfDay(activeResortMeta.id),
-        initialWeatherMode: weatherMode,
-        initialCrowdLevel: crowdLevel,
-        initialHeatmap: heatmap,
-      }
-    );
-    engineRef.current = engine;
-    document.title = `${activeResortMeta.name} · OpenSki`;
-
-    engine.init().catch((err) => {
-      console.error(`Failed to initialize ${activeResortMeta.name}:`, err);
-      setLoading(false);
-    });
+    const hostEl = canvasHostRef.current;
 
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Tab') {
@@ -303,14 +278,93 @@ export function App() {
         setDrawerOpen((v) => !v);
       } else if (e.code === 'KeyM') {
         setMode('overview');
-        engine.enterOverviewMode();
+        engine?.enterOverviewMode();
       }
     };
     window.addEventListener('keydown', onKey);
 
+    import('./engine/SkiEngine')
+      .then(({ SkiEngine: SkiEngineCtor }) => {
+        if (disposed || !hostEl) return;
+        const created = new SkiEngineCtor(
+          hostEl,
+          {
+            onProgress: (p) => {
+              if (!disposed) setResortProgress(p);
+            },
+            onLoaded: (data) => {
+              if (disposed) return;
+              setResort(data);
+              setChallengeDefs(created.challenges.getDefinitions());
+              const def =
+                data.trails.find((t) => t.name === '金光大道') ||
+                data.trails.find((t) => t.featured) ||
+                data.trails[0];
+              setSelectedTrail(def);
+              if (def) {
+                setTelemetry((prev) => ({
+                  ...prev,
+                  currentTrailName: def.name,
+                  currentTrailDiff: def.difficulty,
+                }));
+              }
+              setLoading(false);
+            },
+            onTelemetry: (t) => setTelemetry(t),
+            onPinsUpdate: (p) => setPins(p),
+            onTrailClicked: (t) => setSelectedTrail(t),
+            onPreviewUpdate: (info) => setPreviewInfo(info),
+            onAutoCruiseChange: (active) => setAutoCruise(active),
+            onTechniqueChange: (tech) => setTechnique(tech),
+            onRideStyleChange: (style) => setRideStyle(style),
+            onStanceChange: (st) => setStance(st),
+            onCameraModeChange: (cm) => setCameraMode(cm),
+            onOutfitChange: (oid) => setOutfitId(oid),
+            onChallengeUpdate: (st) => setChallengeStatus(st),
+            onNearbyLiftChange: (lf) => setNearbyLift(lf),
+            onLiftRideUpdate: (st) => setLiftRide(st.active ? st : null),
+            onWeatherUpdate: (wx) => setWeatherInfo(wx),
+            onCrowdReportUpdate: (rep) => setCrowdReport(rep),
+            onBgmTrackChange: (tid) => setBgmTrackId(tid),
+            onModeAutoChange: (nextM) => {
+              setMode(nextM);
+              setDrawerOpen(false);
+            },
+            onDropInTriggered: () => {
+              setMode('ski');
+              setDrawerOpen(false);
+            },
+          },
+          {
+            resortMeta: activeResortMeta,
+            sharedAudio,
+            initialRideStyle: rideStyle,
+            initialStance: stance,
+            initialOutfit: outfitId,
+            initialTimeOfDay: defaultResortTimeOfDay(activeResortMeta.id),
+            initialWeatherMode: weatherMode,
+            initialCrowdLevel: crowdLevel,
+            initialHeatmap: heatmap,
+          }
+        );
+        engine = created;
+        engineRef.current = created;
+        document.title = `${activeResortMeta.name} · OpenSki`;
+
+        created.init().catch((err) => {
+          console.error(`Failed to initialize ${activeResortMeta.name}:`, err);
+          if (!disposed) setLoading(false);
+        });
+      })
+      .catch((err) => {
+        console.error('Failed to load SkiEngine chunk:', err);
+        if (!disposed) setLoading(false);
+      });
+
     return () => {
+      disposed = true;
       window.removeEventListener('keydown', onKey);
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -338,6 +392,12 @@ export function App() {
 
   const handleReturnToAtlas = useCallback(() => {
     document.title = 'OpenSki — Open-Source 3D Alpine Ski Simulator | 开源 3D 实景滑雪场模拟器';
+    setAtlasReady(false);
+    setAtlasProgress({
+      percent: 90,
+      stage: '正在恢复全国 3D 地形视图',
+      detail: '从本地缓存重建 3D 卫星版图',
+    });
     setScreen('atlas');
   }, []);
 
@@ -432,37 +492,31 @@ export function App() {
   // SCREEN 1: 3D CHINA SKI ATLAS MAIN HUB (全国 3D 滑雪场总览 · 新疆全境点亮)
   // ============================================================================
   if (screen === 'atlas') {
-    if (atlasLoading || !atlas) {
-      return (
-        <div className="fixed inset-0 z-50 bg-[#060a10] flex flex-col items-center justify-center gap-4">
-          <div className="w-10 h-[3px] bg-[#e63b2e]" />
-          <div className="text-center space-y-1.5">
-            <h1 className="text-xl font-bold tracking-[0.22em] text-white uppercase">
-              中国 3D 滑雪场数字版图
-            </h1>
-            <p className="text-[10px] font-mono text-white/50 tracking-[0.28em] uppercase">
-              INITIALIZING 34 PROVINCES · XINJIANG 10 RESORTS · SATELLITE DEM ATLAS
-            </p>
-          </div>
-          <div className="w-48 h-[2px] bg-white/10 overflow-hidden mt-2">
-            <div className="w-2/3 h-full bg-white animate-pulse" />
-          </div>
-        </div>
-      );
-    }
-
     return (
       <>
-        <China3DMapHub
-          atlas={atlas}
-          initialResortId={activeResortMeta?.id ?? 'jiangjunshan'}
-          compact={viewport.isCompactLandscape}
-          bgmTrackId={bgmTrackId}
-          muted={muted}
-          onSelectAndEnterResort={handleEnterResort}
-          onCycleBgm={handleGlobalCycleBgm}
-          onToggleMute={handleGlobalToggleMute}
-        />
+        {atlas && (
+          <China3DMapHub
+            atlas={atlas}
+            atlasBundle={atlasBundle}
+            initialResortId={activeResortMeta?.id ?? 'jiangjunshan'}
+            compact={viewport.isCompactLandscape}
+            bgmTrackId={bgmTrackId}
+            muted={muted}
+            onSelectAndEnterResort={handleEnterResort}
+            onCycleBgm={handleGlobalCycleBgm}
+            onToggleMute={handleGlobalToggleMute}
+            onProgress={setAtlasProgress}
+            onReady={() => setAtlasReady(true)}
+          />
+        )}
+        {!atlasReady && (
+          <LoadingOverlay
+            title="中国 3D 滑雪场数字版图"
+            subtitle="34 PROVINCES · XINJIANG 10 RESORTS · SATELLITE DEM ATLAS"
+            progress={atlasProgress}
+            hint="首次加载自动缓存"
+          />
+        )}
         <LandscapeGuard viewport={viewport} />
       </>
     );
@@ -1279,24 +1333,18 @@ export function App() {
       {/* Mandatory Landscape Orientation Guard for Phones & Tablets */}
       <LandscapeGuard viewport={viewport} />
 
-      {/* Minimal AAA Game Loading Screen */}
+      {/* Real Streaming Progress Loading Screen */}
       {loading && (
-        <div className="fixed inset-0 z-50 bg-[#080a0e] flex flex-col items-center justify-center gap-4">
-          <div className="w-10 h-[3px] bg-[#e63b2e]" />
-          <div className="text-center space-y-1.5">
-            <h1 className="text-xl font-bold tracking-[0.22em] text-white uppercase">
-              {activeResortMeta ? `${activeResortMeta.prefecture} · ${activeResortMeta.shortName}` : '阿勒泰 · 将军山'}
-            </h1>
-            <p className="text-[10px] font-mono text-white/50 tracking-[0.28em] uppercase">
-              {activeResortMeta
-                ? `LOADING SATELLITE DEM · ${activeResortMeta.totalTrails} RUNS · ${activeResortMeta.totalLifts} LIFTS · PEAK ${activeResortMeta.peakElevation}M`
-                : 'LOADING REAL DEM · 32 RUNS · 15 LIFTS · RIGGED ATHLETE'}
-            </p>
-          </div>
-          <div className="w-48 h-[2px] bg-white/10 overflow-hidden mt-2">
-            <div className="w-2/3 h-full bg-white animate-pulse" />
-          </div>
-        </div>
+        <LoadingOverlay
+          title={activeResortMeta ? `${activeResortMeta.prefecture} · ${activeResortMeta.shortName}` : '阿勒泰 · 将军山'}
+          subtitle={
+            activeResortMeta
+              ? `SATELLITE DEM · ${activeResortMeta.totalTrails} RUNS · ${activeResortMeta.totalLifts} LIFTS · PEAK ${activeResortMeta.peakElevation}M`
+              : 'REAL DEM · 32 RUNS · 15 LIFTS · RIGGED ATHLETE'
+          }
+          progress={resortProgress}
+          hint="模型切场自动复用"
+        />
       )}
     </div>
   );

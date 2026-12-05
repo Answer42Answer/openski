@@ -9,6 +9,7 @@ import { createSoftDiscTexture } from './AtmosphereSystem';
 import { createAltayCityFacadeTextures, createTrailSignboardTexture } from './PBRTextures';
 import { JiangjunshanLandmarks } from './JiangjunshanLandmarks';
 import { assetUrl } from '../utils/assetUrl';
+import { loadGltfWithProgress } from '../utils/assetLoader';
 
 export interface AnimatedLiftTrack {
   lift: LiftData;
@@ -75,18 +76,18 @@ export class ResortBuilder {
       snowcatGltf,
       jumpTowerGltf,
     ] = await Promise.all([
-      this.loader.loadAsync(assetUrl('/models/gondola_pro.glb')),
-      this.loader.loadAsync(assetUrl('/models/chairlift_pro.glb')),
-      this.loader.loadAsync(assetUrl('/models/lift_pylon.glb')),
-      this.loader.loadAsync(assetUrl('/models/lift_terminal.glb')),
-      this.loader.loadAsync(assetUrl('/models/summit_lodge.glb')),
-      this.loader.loadAsync(assetUrl('/models/base_lodge.glb')),
-      this.loader.loadAsync(assetUrl('/models/resort_chalet.glb')),
-      this.loader.loadAsync(assetUrl('/models/pine_tree.glb')),
-      this.loader.loadAsync(assetUrl('/models/pine_larch.glb')),
-      this.loader.loadAsync(assetUrl('/models/snow_cannon.glb')),
-      this.loader.loadAsync(assetUrl('/models/snowcat.glb')),
-      this.loader.loadAsync(assetUrl('/models/ski_jump_tower.glb')),
+      loadGltfWithProgress(this.loader, assetUrl('/models/gondola_pro.glb'), 60_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/chairlift_pro.glb'), 56_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/lift_pylon.glb'), 52_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/lift_terminal.glb'), 42_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/summit_lodge.glb'), 125_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/base_lodge.glb'), 192_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/resort_chalet.glb'), 56_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/pine_tree.glb'), 105_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/pine_larch.glb'), 160_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/snow_cannon.glb'), 10_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/snowcat.glb'), 38_000),
+      loadGltfWithProgress(this.loader, assetUrl('/models/ski_jump_tower.glb'), 18_000),
     ]);
 
     this.buildTrailsGuardrailsAndProps(resort.trails, cannonGltf.scene);

@@ -11,5 +11,13 @@ export default defineConfig({
   build: {
     target: 'esnext',
     chunkSizeWarningLimit: 1500,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'three-vendor': ['three'],
+          'react-vendor': ['react', 'react-dom', 'lucide-react'],
+        },
+      },
+    },
   },
 });

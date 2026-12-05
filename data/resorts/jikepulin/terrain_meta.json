@@ -1,0 +1,13 @@
+{
+  "worldSize": 10400.0,
+  "gridSize": 1025,
+  "minElev": 1169.406,
+  "maxElev": 3002.599,
+  "baseElev": 1150.0,
+  "originLat": 48.604,
+  "originLon": 87.554,
+  "treelineMinElev": 1380.0,
+  "treelineMaxElev": 2260.0,
+  "forestDensity": 1.15,
+  "valleyBuildingMaxElev": 1719.4
+}

@@ -1,0 +1,9 @@
+{
+  "gridSize": 256,
+  "outerWorldSize": 56000.0,
+  "innerWorldSize": 8400.0,
+  "baseElev": 1600.0,
+  "minElev": 1042.4,
+  "maxElev": 3975.1,
+  "waterLevelElev": null
+}

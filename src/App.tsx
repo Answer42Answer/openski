@@ -38,6 +38,7 @@ import type {
   RideStyle,
   SimMode,
   SkiTelemetry,
+  StanceMode,
   TechniqueMode,
   TimeOfDay,
   TrailData,
@@ -85,6 +86,8 @@ const INITIAL_TELEMETRY: SkiTelemetry = {
   airFlipDeg: 0,
   stompReady: true,
   carveChain: 0,
+  ridingSwitch: false,
+  effectiveStance: 'regular',
 };
 
 const INITIAL_PREVIEW: PreviewPointInfo = {
@@ -122,6 +125,7 @@ export function App() {
   const [mode, setMode] = useState<SimMode>('overview');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('sunset');
   const [rideStyle, setRideStyle] = useState<RideStyle>('ski');
+  const [stance, setStance] = useState<StanceMode>('regular');
   const [outfitId, setOutfitId] = useState<OutfitId>('crimson_pro');
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [technique, setTechnique] = useState<TechniqueMode>('carve');
@@ -248,6 +252,7 @@ export function App() {
         onAutoCruiseChange: (active) => setAutoCruise(active),
         onTechniqueChange: (tech) => setTechnique(tech),
         onRideStyleChange: (style) => setRideStyle(style),
+        onStanceChange: (st) => setStance(st),
         onCameraModeChange: (cm) => setCameraMode(cm),
         onOutfitChange: (oid) => setOutfitId(oid),
         onChallengeUpdate: (st) => setChallengeStatus(st),
@@ -269,6 +274,7 @@ export function App() {
         resortMeta: activeResortMeta,
         sharedAudio,
         initialRideStyle: rideStyle,
+        initialStance: stance,
         initialOutfit: outfitId,
         initialTimeOfDay: defaultResortTimeOfDay(activeResortMeta.id),
         initialWeatherMode: weatherMode,
@@ -507,6 +513,9 @@ export function App() {
           compact={viewport.isCompactLandscape}
           mode={mode}
           rideStyle={rideStyle}
+          stance={stance}
+          ridingSwitch={telemetry.ridingSwitch}
+          effectiveStance={mode === 'ski' ? telemetry.effectiveStance : stance}
           outfitId={outfitId}
           wardrobeOpen={wardrobeOpen}
           bgmTrackId={bgmTrackId}
@@ -516,7 +525,20 @@ export function App() {
           onModeChange={handleModeChange}
           onRideStyleChange={(s) => {
             setRideStyle(s);
+            setTelemetry((prev) => ({ ...prev, ridingSwitch: false, effectiveStance: stance }));
             engineRef.current?.setRideStyle(s);
+          }}
+          onToggleStance={() => {
+            if (rideStyle === 'snowboard') {
+              const cur = mode === 'ski' ? telemetry.effectiveStance : stance;
+              const next: StanceMode = cur === 'regular' ? 'goofy' : 'regular';
+              setStance(next);
+              setTelemetry((prev) => ({ ...prev, ridingSwitch: false, effectiveStance: next }));
+              engineRef.current?.setPreferredStance(next);
+            } else {
+              setTelemetry((prev) => ({ ...prev, ridingSwitch: !prev.ridingSwitch }));
+              engineRef.current?.toggleStance();
+            }
           }}
           onToggleWardrobe={() => {
             setWardrobeOpen((v) => !v);
@@ -1014,7 +1036,12 @@ export function App() {
                     onClick={() => handleSkiTrail(tr, false)}
                     className="game-btn px-2 py-1.5 text-[11px] flex items-center gap-1.5 text-left truncate"
                   >
-                    <span className="w-1.5 h-1.5 rotate-45 shrink-0" style={{ backgroundColor: di.color }} />
+                    <span
+                      className={`w-1.5 h-1.5 rotate-45 shrink-0 ${
+                        tr.difficulty === 'expert' ? 'border border-white/85' : ''
+                      }`}
+                      style={{ backgroundColor: di.color }}
+                    />
                     <span className="truncate">{tr.name}</span>
                   </button>
                 );
@@ -1042,7 +1069,9 @@ export function App() {
             <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 game-panel px-4 py-2.5 flex items-center gap-4 pointer-events-auto">
               <div className="text-xs flex items-center gap-2.5">
                 <span
-                  className="w-2 h-2 rotate-45"
+                  className={`w-2 h-2 rotate-45 ${
+                    selectedTrail.difficulty === 'expert' ? 'border border-white/85' : ''
+                  }`}
                   style={{ backgroundColor: (DIFFICULTY_INFO[selectedTrail.difficulty] ?? DIFFICULTY_INFO.intermediate).color }}
                 />
                 <span className="font-bold tracking-wider text-white">{selectedTrail.name}</span>

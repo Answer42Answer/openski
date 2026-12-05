@@ -15,6 +15,7 @@ import type {
   RideStyle,
   SimMode,
   SkiTelemetry,
+  StanceMode,
   TechniqueMode,
   TimeOfDay,
   TrailData,
@@ -78,6 +79,7 @@ export interface EngineCallbacks {
   onAutoCruiseChange: (active: boolean) => void;
   onTechniqueChange?: (tech: TechniqueMode) => void;
   onRideStyleChange?: (style: RideStyle) => void;
+  onStanceChange?: (stance: StanceMode) => void;
   onCameraModeChange?: (cm: CameraMode) => void;
   onOutfitChange?: (outfit: OutfitId) => void;
   onChallengeUpdate?: (status: ChallengeStatus) => void;
@@ -94,6 +96,7 @@ export interface SkiEngineOptions {
   resortMeta?: ResortRegistryItem;
   sharedAudio?: AlpineAudio;
   initialRideStyle?: RideStyle;
+  initialStance?: StanceMode;
   initialOutfit?: OutfitId;
   initialTimeOfDay?: TimeOfDay;
   initialWeatherMode?: WeatherMode;
@@ -139,6 +142,7 @@ export class SkiEngine {
   private mode: SimMode = 'overview';
   private cameraMode: CameraMode = 'third';
   private currentRideStyle: RideStyle = 'ski';
+  private currentStance: StanceMode = 'regular';
   private currentOutfit: OutfitId = 'crimson_pro';
   private selectedTrail: TrailData | null = null;
   private gondolaTrackIndex = 0;
@@ -214,6 +218,7 @@ export class SkiEngine {
       this.climateCtx = contextFromRegistry(this.resortMeta);
     }
     if (options?.initialRideStyle) this.currentRideStyle = options.initialRideStyle;
+    if (options?.initialStance) this.currentStance = options.initialStance;
     if (options?.initialOutfit) this.currentOutfit = options.initialOutfit;
     if (options?.initialTimeOfDay) this.currentTimeOfDay = options.initialTimeOfDay;
     if (options?.initialWeatherMode) this.currentWeatherMode = options.initialWeatherMode;
@@ -267,6 +272,7 @@ export class SkiEngine {
     this.resortBuilder = new ResortBuilder(this.terrain, this.collisions, this.park, this.mobilePerf);
     this.character = new SkiCharacterRig();
     this.physics = new SkiPhysics(this.terrain, this.park, this.collisions);
+    this.physics.preferredStance = this.currentStance;
     this.vfx = new SnowVFX(this.mobilePerf);
     this.crowd = new CrowdSystem(this.terrain, this.mobilePerf);
     if (options?.sharedAudio) {
@@ -507,7 +513,9 @@ export class SkiEngine {
     this.currentRideStyle = style;
     this.character.setStyle(style);
     this.physics.style = style;
+    this.physics.preferredStance = this.currentStance;
     if (changed) {
+      this.physics.ridingSwitch = false;
       this.vfx.breakTrack();
       this.callbacks.onRideStyleChange?.(style);
     }
@@ -515,6 +523,28 @@ export class SkiEngine {
 
   public getRideStyle(): RideStyle {
     return this.currentRideStyle;
+  }
+
+  public setPreferredStance(stance: StanceMode): void {
+    this.currentStance = stance;
+    this.physics.preferredStance = stance;
+    this.physics.ridingSwitch = false;
+    this.callbacks.onStanceChange?.(stance);
+  }
+
+  public toggleStance(): void {
+    if (this.currentRideStyle === 'snowboard') {
+      const effective: StanceMode = this.physics.ridingSwitch
+        ? this.physics.preferredStance === 'regular'
+          ? 'goofy'
+          : 'regular'
+        : this.physics.preferredStance;
+      const next: StanceMode = effective === 'regular' ? 'goofy' : 'regular';
+      this.setPreferredStance(next);
+    } else {
+      // Skis: toggle Forward ↔ Switch (倒滑) on the fly!
+      this.physics.ridingSwitch = !this.physics.ridingSwitch;
+    }
   }
 
   public setOutfit(outfit: OutfitId, triggerShowcase = false): void {
@@ -927,6 +957,7 @@ export class SkiEngine {
     this.resortBuilder.highlightTrail(null, false);
     this.resortBuilder.setForestShadowCast(true);
     this.physics.style = this.currentRideStyle;
+    this.physics.preferredStance = this.currentStance;
     this.character.setStyle(this.currentRideStyle);
     this.character.applyOutfit(this.currentOutfit);
     this.character.setVisible(true);
@@ -985,6 +1016,7 @@ export class SkiEngine {
     this.resortBuilder.highlightTrail(null, false);
     this.resortBuilder.setForestShadowCast(true);
     this.physics.style = this.currentRideStyle;
+    this.physics.preferredStance = this.currentStance;
     this.character.setStyle(this.currentRideStyle);
     this.character.applyOutfit(this.currentOutfit);
     this.character.setVisible(true);
@@ -1055,6 +1087,9 @@ export class SkiEngine {
     }
     if (k === 'KeyB') {
       this.setRideStyle(this.currentRideStyle === 'ski' ? 'snowboard' : 'ski');
+    }
+    if (k === 'KeyT' && !e.repeat) {
+      this.toggleStance();
     }
     if (k === 'KeyO') {
       this.cycleOutfit();
@@ -1574,6 +1609,8 @@ export class SkiEngine {
         landingImpact: this.physics.landingImpact,
         slopeNormal: slopeN,
         headingRad: this.physics.headingRad,
+        preferredStance: this.physics.preferredStance,
+        ridingSwitch: this.physics.ridingSwitch,
       });
 
       // Tight 64m 4K Shadow Cascade -> ultra-crisp 3cm shadows on poles, skis, pines, kickers & B-nets!

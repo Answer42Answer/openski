@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { RideStyle, SkiTelemetry, TechniqueMode, TrailData, TrickBanner } from '../types';
+import type { RideStyle, SkiTelemetry, StanceMode, TechniqueMode, TrailData, TrickBanner } from '../types';
 import type { TerrainField } from './TerrainField';
 import type { TerrainParkSystem, RailFeature } from './TerrainParkSystem';
 import type { CollisionWorld } from './CollisionWorld';
@@ -29,6 +29,8 @@ export class SkiPhysics {
   public airTime = 0;
   public landingImpact = 0;
   public style: RideStyle = 'ski';
+  public preferredStance: StanceMode = 'regular';
+  public ridingSwitch = false;
   public technique: TechniqueMode = 'carve';
   public autoCruise = false;
 
@@ -50,7 +52,9 @@ export class SkiPhysics {
   private airStartY = 0;
   private airTotalSpinDeg = 0;
   private airTotalFlipDeg = 0;
+  private airFlipSignedDeg = 0;
   private airGrabTime = 0;
+  private poleElapsed = 0;
   private grindTime = 0;
   private butterSpinActive = false;
   private butterCooldown = 0;
@@ -174,6 +178,7 @@ export class SkiPhysics {
     this.airSpinYaw = 0;
     this.airTotalSpinDeg = 0;
     this.airTotalFlipDeg = 0;
+    this.airFlipSignedDeg = 0;
     this.airGrabTime = 0;
     this.grabbing = false;
     this.grabVariant = 0;
@@ -580,9 +585,8 @@ export class SkiPhysics {
       this.headingRad += -this.edgeAngle * turnRate * steerEffectiveness * safeDt;
     } else if (this.jumpFlightHill) {
       // OLYMPIC SKI-JUMPING AERODYNAMIC V-GLIDE POSTURE:
-      // Holding W leans cleanly forward into a real V-style ski-jumping glide (NOT an upside-down frontflip!),
-      // while A/D provides gentle mid-air lateral flight trim toward the center of the K95 landing hill.
-      const targetGlidePitch = input.tuck ? 0.34 : 0.22;
+      // Negative X rotation leans head forward over ski tips (-Z forward in Three.js right-handed space!)
+      const targetGlidePitch = input.tuck ? -0.32 : -0.20;
       this.airFlipPitch = THREE.MathUtils.lerp(this.airFlipPitch, targetGlidePitch, Math.min(1, safeDt * 6.5));
       this.airSpinYaw = THREE.MathUtils.lerp(this.airSpinYaw, 0, Math.min(1, safeDt * 6.5));
       if (steer !== 0) {
@@ -598,10 +602,10 @@ export class SkiPhysics {
         this.grabbing = false;
       }
     } else {
-      // AAA DECOUPLED AERIAL TRICK CONTROLS (ZERO accidental W-tuck frontflip wipeouts!):
-      // - Plain W / S in air = Upright Aero-Tuck Dive / Spread-Eagle Air Control (100% stable!)
-      // - Shift + W/S  OR  Z / X = Deliberate Frontflip / Backflip!
-      // - A / D = 180/360/540 Horizontal Spin, Q (+ A/D/S) = 4 Pro Grab Styles!
+      // AAA DECOUPLED AERIAL TRICK CONTROLS:
+      // Three.js right-handed +X right, +Y up, -Z forward:
+      //   Negative X rotation (-dFlip) = Head dives FORWARD over toes -> TRUE FRONTFLIP (前空翻)!
+      //   Positive X rotation (+dFlip) = Head lays BACKWARD over heels -> TRUE BACKFLIP (后空翻)!
       const spinSpeed = isFreestyle ? 7.6 : 6.4;
       const flipSpeed = isFreestyle ? 7.8 : 6.8;
       const wantFrontflip = Boolean((input.shiftMod && input.tuck) || input.flipFwd);
@@ -618,16 +622,18 @@ export class SkiPhysics {
           this.airTotalSpinDeg += Math.abs(THREE.MathUtils.radToDeg(dSpin));
         }
         if (wantFrontflip) {
-          const dFlip = flipSpeed * safeDt;
-          this.airFlipPitch += dFlip;
-          this.airTotalFlipDeg += THREE.MathUtils.radToDeg(dFlip);
-        } else if (wantBackflip && !input.trick) {
           const dFlip = -flipSpeed * safeDt;
           this.airFlipPitch += dFlip;
-          this.airTotalFlipDeg += THREE.MathUtils.radToDeg(Math.abs(dFlip));
+          this.airFlipSignedDeg += THREE.MathUtils.radToDeg(dFlip);
+          this.airTotalFlipDeg += Math.abs(THREE.MathUtils.radToDeg(dFlip));
+        } else if (wantBackflip && !input.trick) {
+          const dFlip = flipSpeed * safeDt;
+          this.airFlipPitch += dFlip;
+          this.airFlipSignedDeg += THREE.MathUtils.radToDeg(dFlip);
+          this.airTotalFlipDeg += Math.abs(THREE.MathUtils.radToDeg(dFlip));
         } else if (this.airTotalFlipDeg <= 35) {
-          // Holding plain W or S in air gives a sleek upright aero-tuck / stomp-prep posture without flipping!
-          const aeroPitch = input.tuck ? 0.14 : input.brake ? -0.10 : 0.0;
+          // Holding plain W leans cleanly forward (-X), S leans slightly back (+X) without flipping!
+          const aeroPitch = input.tuck ? -0.14 : input.brake ? 0.10 : 0.0;
           this.airFlipPitch = THREE.MathUtils.lerp(this.airFlipPitch, aeroPitch, Math.min(1, safeDt * 8.5));
         }
         if (input.trick) {
@@ -687,9 +693,15 @@ export class SkiPhysics {
       const speedNow = Math.hypot(newFwd, newLat);
       const carveDrag = Math.abs(this.edgeAngle) * (this.technique === 'carve' ? 0.024 : 0.036);
       const brakeDecel = braking * (isSki ? 14.0 : 16.5);
+      this.poleElapsed += safeDt;
+      // Rhythmic Double-Poling Propulsion for Skiers accelerating on flat/gentle snow (< 16.5 m/s)
+      const polingThrust =
+        isSki && tucking && !this.ridingSwitch && speedNow < 16.5
+          ? (2.2 + 2.4 * Math.max(0, Math.sin(this.poleElapsed * 9.6))) * (1 - speedNow / 18.0)
+          : 0;
       const decel = (baseSnowFriction + carveDrag) * this.gravity + aeroDrag * speedNow * speedNow + brakeDecel;
 
-      if (newFwd > 0) newFwd = Math.max(0, newFwd - decel * safeDt);
+      if (newFwd >= 0) newFwd = Math.max(0, newFwd + polingThrust * safeDt - decel * safeDt);
       else newFwd = Math.min(0, newFwd + decel * safeDt);
 
       const maxSpeed = tucking ? (isSki ? 32.0 : 29.0) : (isSki ? 26.5 : 24.5);
@@ -855,6 +867,13 @@ export class SkiPhysics {
         const badLanding = flipErr > 1.38 && this.airTotalFlipDeg > 135;
         const perfectStomp = flipErr < 0.36 && this.airTotalFlipDeg >= 260;
 
+        // Determine whether landing spin completed an odd half-turn (180° / 540° -> SWITCH stance landing!)
+        const relSpin = ((this.airSpinYaw % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2) - Math.PI;
+        const landedSwitchTurn = Math.abs(relSpin) > Math.PI * 0.5;
+        if (landedSwitchTurn && !badLanding && !this.jumpFlightHill) {
+          this.ridingSwitch = !this.ridingSwitch;
+        }
+
         if (this.jumpFlightHill) {
           const jh = this.jumpFlightHill;
           const distM = Math.round(
@@ -884,13 +903,18 @@ export class SkiPhysics {
           let pts = Math.round(this.airTime * 300);
 
           if (flips >= 1) {
-            const fName = this.airFlipPitch > 0 ? '前空翻 FRONTFLIP' : '后空翻 BACKFLIP';
+            const fName = this.airFlipSignedDeg < 0 ? '前空翻 FRONTFLIP' : '后空翻 BACKFLIP';
             parts.push(flips > 1 ? `${flips}× ${fName}` : fName);
             pts += flips * 1200;
           }
           if (spins >= 180) {
-            parts.push(`${spins}° SPIN`);
-            pts += spins * 2.5;
+            const switchTag = landedSwitchTurn
+              ? this.style === 'snowboard'
+                ? ' SWITCH 反脚'
+                : ' SWITCH 倒滑'
+              : '';
+            parts.push(`${spins}°${switchTag}`);
+            pts += spins * 2.5 + (landedSwitchTurn ? 200 : 0);
           }
           if (this.airGrabTime > 0.12) {
             parts.push(`${this.getGrabName()} 抓板`);
@@ -907,8 +931,11 @@ export class SkiPhysics {
           this.awardTrick(parts.join(' + '), `滞空 ${this.airTime.toFixed(1)}S · 落差 ${Math.max(1, Math.round(this.airStartY - this.pos.y))}M`, pts);
         }
 
-        // Smoothly absorb landed spin into heading
-        this.headingRad += this.airSpinYaw;
+        // Smoothly absorb ONLY residual landing alignment (keep downhill travel direction intact on 180°/540° Switch landings!)
+        const residualYaw = landedSwitchTurn
+          ? relSpin - Math.sign(relSpin) * Math.PI
+          : relSpin;
+        this.headingRad += THREE.MathUtils.clamp(residualYaw, -0.42, 0.42);
         this.resetTrickAirState();
         this.airTime = 0;
       }
@@ -1001,7 +1028,7 @@ export class SkiPhysics {
       liveTrickPoints = Math.round(this.jumpFlightDistM * 28);
     } else if (this.airborne && this.airTime > 0.15) {
       const tags: string[] = [];
-      if (this.airTotalFlipDeg > 110) tags.push(this.airFlipPitch > 0 ? 'FRONTFLIP' : 'BACKFLIP');
+      if (this.airTotalFlipDeg > 110) tags.push(this.airFlipSignedDeg < 0 ? '前空翻 FRONTFLIP' : '后空翻 BACKFLIP');
       if (this.airTotalSpinDeg > 100) tags.push(`${Math.round(this.airTotalSpinDeg / 90) * 90}°`);
       if (this.grabbing) tags.push(this.getGrabName());
       liveTrickText = tags.length > 0 ? tags.join(' + ') : `AIR ${this.airTime.toFixed(1)}S`;
@@ -1010,6 +1037,9 @@ export class SkiPhysics {
       liveTrickText = this.style === 'ski' ? 'BUTTER PRESS 平花' : 'NOSE BUTTER 压板';
       liveTrickPoints = 350;
     }
+
+    const effectiveStance: StanceMode =
+      (this.preferredStance === 'goofy') !== this.ridingSwitch ? 'goofy' : 'regular';
 
     return {
       speedKmh: Math.round(speedMs * 3.6),
@@ -1048,6 +1078,8 @@ export class SkiPhysics {
         return Math.min(nf, Math.PI * 2 - nf) < 0.95;
       })(),
       carveChain: this.carveChain,
+      ridingSwitch: this.ridingSwitch,
+      effectiveStance,
     };
   }
 }

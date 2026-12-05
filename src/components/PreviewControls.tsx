@@ -31,7 +31,12 @@ export const PreviewControls: React.FC<PreviewControlsProps> = ({
         {/* Header Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-2.5">
           <div className="flex items-center gap-2.5">
-            <span className="w-2.5 h-2.5 rotate-45" style={{ backgroundColor: diff.color }} />
+            <span
+              className={`w-2.5 h-2.5 rotate-45 ${
+                trail.difficulty === 'expert' ? 'border border-white/85' : ''
+              }`}
+              style={{ backgroundColor: diff.color }}
+            />
             <h2 className="text-sm font-bold tracking-wider text-white uppercase">{trail.name}</h2>
             <span className="text-[10px] font-mono text-white/45 tracking-widest">
               拖拽画面 360° 勘察坡度与阿勒泰市区

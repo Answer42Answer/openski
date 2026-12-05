@@ -2,6 +2,7 @@ export type Difficulty = 'novice' | 'easy' | 'intermediate' | 'advanced' | 'expe
 export type SimMode = 'overview' | 'preview' | 'ski' | 'gondola';
 export type CameraMode = 'third' | 'filmer' | 'first' | 'cinema';
 export type RideStyle = 'ski' | 'snowboard';
+export type StanceMode = 'regular' | 'goofy';
 export type OutfitId =
   | 'crimson_pro'
   | 'glacier_aurora'
@@ -230,6 +231,8 @@ export interface SkiTelemetry {
   airFlipDeg: number;
   stompReady: boolean;
   carveChain: number;
+  ridingSwitch: boolean;
+  effectiveStance: StanceMode;
 }
 
 export type LiftCategory = 'express_gondola' | 'mid_gondola' | 'express_chair' | 'fixed_chair' | 'magic_carpet';
@@ -359,15 +362,15 @@ export const DIFFICULTY_INFO: Record<
   advanced: {
     label: '高级红道',
     en: 'ADVANCED',
-    color: '#f97316',
-    hex: 0xf97316,
-    badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-400/40',
+    color: '#ef4444',
+    hex: 0xef4444,
+    badgeClass: 'bg-red-500/20 text-red-300 border-red-400/50',
   },
   expert: {
     label: '极限黑道',
     en: 'EXPERT',
-    color: '#e63b2e',
-    hex: 0xe63b2e,
-    badgeClass: 'bg-rose-500/25 text-rose-200 border-rose-400/50',
+    color: '#0e1117',
+    hex: 0x11151f,
+    badgeClass: 'bg-zinc-950/90 text-white border-white/60',
   },
 };

@@ -69,7 +69,14 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
           </div>
 
           <div className="mt-0.5 flex items-center gap-2 text-xs">
-            {diffInfo && <span className="w-2 h-2 rotate-45" style={{ backgroundColor: diffInfo.color }} />}
+            {diffInfo && (
+              <span
+                className={`w-2 h-2 rotate-45 ${
+                  telemetry.currentTrailDiff === 'expert' ? 'border border-white/85' : ''
+                }`}
+                style={{ backgroundColor: diffInfo.color }}
+              />
+            )}
             <span className="font-bold tracking-[0.14em] text-white uppercase">{telemetry.currentTrailName}</span>
             <span className="text-white/40">·</span>
             <span className={`font-mono font-semibold ${telemetry.slopeDeg >= 26 ? 'text-[#ff594d]' : 'text-white/95'}`}>
@@ -324,8 +331,8 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
               <span className="text-white/75">前后空翻</span>
             </span>
             <span className="flex items-center gap-1">
-              <kbd className="px-1.5 py-0.5 bg-white/15 border border-white/25 text-white font-bold text-[9px]">B</kbd>
-              <span className="text-white/75">单双板</span>
+              <kbd className="px-1.5 py-0.5 bg-white/15 border border-white/25 text-white font-bold text-[9px]">B/T</kbd>
+              <span className="text-white/75">单双板/换脚倒滑</span>
             </span>
             <span className="flex items-center gap-1">
               <kbd className="px-1.5 py-0.5 bg-white/15 border border-white/25 text-white font-bold text-[9px]">V</kbd>
@@ -364,9 +371,22 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
         )}
 
         {!compact && (
-          <div className="text-[10px] font-mono tracking-[0.22em] text-white/80 uppercase">
-            {rideStyle === 'ski' ? 'ALPINE SKI' : 'FREERIDE SNOWBOARD'} ·{' '}
-            {technique === 'carve' ? 'CARVE' : 'FREESTYLE'}
+          <div className="text-[10px] font-mono tracking-[0.22em] text-white/80 uppercase flex items-center gap-1.5">
+            <span>
+              {rideStyle === 'ski' ? 'ALPINE SKI' : 'SNOWBOARD'} ·{' '}
+              {rideStyle === 'snowboard'
+                ? telemetry.effectiveStance === 'regular'
+                  ? 'REGULAR'
+                  : 'GOOFY'
+                : telemetry.ridingSwitch
+                  ? 'SWITCH'
+                  : 'FWD'}
+            </span>
+            {telemetry.ridingSwitch && (
+              <span className="px-1 py-0.2 bg-[#e63b2e] text-white text-[8.5px] font-bold tracking-wider">
+                倒滑
+              </span>
+            )}
           </div>
         )}
 

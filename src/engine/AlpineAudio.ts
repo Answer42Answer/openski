@@ -60,12 +60,17 @@ export class AlpineAudio {
   private snowBuf: AudioBuffer | null = null;
 
   private bgmEl: HTMLAudioElement | null = null;
-  private bgmBaseVolume = 0.34;
+  private bgmBaseVolume = 0.28;
+  private sfxMasterVolume = 0.78;
   public currentTrackId: BgmTrackId = 'sunset_dreams';
   public muted = false;
   private started = false;
+  private disposed = false;
   private gestureBound = false;
+  private gestureHandler: (() => void) | null = null;
   public onTrackChange?: (trackId: BgmTrackId) => void;
+
+  private static activeBgmElements = new Set<HTMLAudioElement>();
 
   constructor() {
     this.bindFirstGestureUnlock();
@@ -74,29 +79,46 @@ export class AlpineAudio {
   private bindFirstGestureUnlock(): void {
     if (this.gestureBound || typeof window === 'undefined') return;
     this.gestureBound = true;
-    const handler = () => {
+    this.gestureHandler = () => {
+      if (this.disposed) return;
       this.unlock();
     };
-    window.addEventListener('pointerdown', handler, { passive: true });
-    window.addEventListener('touchstart', handler, { passive: true });
-    window.addEventListener('click', handler, { passive: true });
-    window.addEventListener('keydown', handler, { passive: true });
+    window.addEventListener('pointerdown', this.gestureHandler, { passive: true });
+    window.addEventListener('touchstart', this.gestureHandler, { passive: true });
+    window.addEventListener('click', this.gestureHandler, { passive: true });
+    window.addEventListener('keydown', this.gestureHandler, { passive: true });
+  }
+
+  private stopOtherBgmElements(keep: HTMLAudioElement | null): void {
+    AlpineAudio.activeBgmElements.forEach((other) => {
+      if (other !== keep) {
+        other.pause();
+        other.muted = true;
+        other.volume = 0;
+        other.removeAttribute('src');
+        AlpineAudio.activeBgmElements.delete(other);
+      }
+    });
   }
 
   private ensureBgmElement(): HTMLAudioElement | null {
-    if (typeof window === 'undefined') return null;
+    if (this.disposed || typeof window === 'undefined') return null;
     if (!this.bgmEl) {
+      this.stopOtherBgmElements(null);
       const el = new Audio();
       el.preload = 'auto';
       el.loop = false;
+      el.muted = this.muted;
       el.volume = this.muted ? 0 : this.bgmBaseVolume;
       el.addEventListener('ended', () => {
+        if (this.disposed) return;
         // Seamless Mountain Radio: auto-advance through the 4 musical tracks!
         if (this.currentTrackId !== 'off') {
           this.nextMusicOnly();
         }
       });
       this.bgmEl = el;
+      AlpineAudio.activeBgmElements.add(el);
       const meta = BGM_TRACKS.find((t) => t.id === this.currentTrackId) ?? BGM_TRACKS[0];
       if (meta.src) {
         el.src = meta.src;
@@ -106,15 +128,21 @@ export class AlpineAudio {
   }
 
   public unlock(): void {
+    if (this.disposed) return;
     const el = this.ensureBgmElement();
-    if (el && this.currentTrackId !== 'off' && !this.muted && el.paused && el.src) {
-      el.play().catch(() => {
-        // Waiting for active user gesture
-      });
+    if (el) {
+      this.stopOtherBgmElements(el);
+      el.muted = this.muted;
+      el.volume = this.muted ? 0 : this.bgmBaseVolume;
+      if (this.currentTrackId !== 'off' && !this.muted && el.paused && el.src) {
+        el.play().catch(() => {
+          // Waiting for active user gesture
+        });
+      }
     }
 
     if (this.started) {
-      if (this.ctx?.state === 'suspended') {
+      if (this.ctx?.state === 'suspended' && !this.muted) {
         this.ctx.resume().catch(() => {});
       }
       return;
@@ -126,7 +154,7 @@ export class AlpineAudio {
       if (!AC) return;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.46;
+      this.masterGain.gain.value = this.muted ? 0 : this.sfxMasterVolume;
       this.masterGain.connect(this.ctx.destination);
 
       // Synthesize a 4-second HISS-FREE Organic Granular Snow-Crystal Buffer
@@ -247,35 +275,65 @@ export class AlpineAudio {
   public setMuted(m: boolean): void {
     this.muted = m;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(m ? 0 : 0.46, this.ctx.currentTime, 0.06);
+      this.masterGain.gain.setTargetAtTime(m ? 0 : this.sfxMasterVolume, this.ctx.currentTime, 0.03);
+      if (m && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      } else if (!m && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
     }
+    // Silence ALL tracked BGM audio elements so zero stray tracks can ever keep playing!
+    AlpineAudio.activeBgmElements.forEach((el) => {
+      el.muted = m;
+      el.volume = m ? 0 : this.bgmBaseVolume;
+      if (m) el.pause();
+    });
     if (this.bgmEl) {
+      this.bgmEl.muted = m;
       this.bgmEl.volume = m ? 0 : this.bgmBaseVolume;
       if (m) {
         this.bgmEl.pause();
       } else if (this.currentTrackId !== 'off' && this.bgmEl.src) {
+        this.stopOtherBgmElements(this.bgmEl);
         this.bgmEl.play().catch(() => {});
       }
     }
   }
 
-  /** Crisp snow thump on big-air landing */
+  /** Punchy, tactile two-layer snow thump + steel-edge crunch on jump landing */
   public playLandingThump(intensity: number): void {
     if (!this.started || !this.ctx || !this.masterGain || !this.snowBuf || this.muted) return;
     const now = this.ctx.currentTime;
+    const clampedI = Math.min(1.5, Math.max(0.15, intensity));
+
+    // Layer 1: Deep packed-snow impact thump
     const src = this.ctx.createBufferSource();
     src.buffer = this.snowBuf;
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(320, now);
-    lp.frequency.exponentialRampToValueAtTime(70, now + 0.18);
+    lp.frequency.setValueAtTime(420, now);
+    lp.frequency.exponentialRampToValueAtTime(75, now + 0.22);
     const g = this.ctx.createGain();
-    const amp = Math.min(0.62, 0.20 + intensity * 0.42);
+    const amp = Math.min(1.0, 0.44 + clampedI * 0.56);
     g.gain.setValueAtTime(amp, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
     src.connect(lp).connect(g).connect(this.masterGain);
     src.start(now);
-    src.stop(now + 0.24);
+    src.stop(now + 0.28);
+
+    // Layer 2: Crisp snow-crystal ski-edge crunch burst
+    const crunch = this.ctx.createBufferSource();
+    crunch.buffer = this.snowBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1450, now);
+    bp.Q.value = 1.2;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(Math.min(0.75, 0.28 + clampedI * 0.42), now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    crunch.connect(bp).connect(cg).connect(this.masterGain);
+    crunch.start(now);
+    crunch.stop(now + 0.18);
   }
 
   /** Crisp FIS slalom / finish gate timing chime */
@@ -333,37 +391,49 @@ export class AlpineAudio {
       return;
     }
 
-    const sNorm = Math.min(1.0, Math.max(0, (speedKmh - 3.2) / 68));
-    // Straight flat-base glide stays ultra-subtle (0.035 max) so there is NEVER a constant static hiss;
-    // carving an edge ([A/D]) or braking ([S]) brings out crisp tactile snow-edge scrape!
-    const activeEdge = Math.min(1.0, carveIntensity * 0.72 + brakeIntensity * 1.15);
-    const baseGlide = sNorm * 0.045;
-    const dynamicScrape = sNorm * activeEdge * 0.44;
+    const sNorm = Math.min(1.0, Math.max(0, (speedKmh - 3.2) / 62));
+    // Crisp, tactile alpine snow glide + punchy steel-edge carving & braking scrape (0.0 when stationary/airborne!)
+    const activeEdge = Math.min(1.0, carveIntensity * 0.85 + brakeIntensity * 1.25);
+    const baseGlide = sNorm * 0.115;
+    const dynamicScrape = sNorm * activeEdge * 0.82;
 
-    const groomedShare = offPiste ? 0.22 : 1.0;
-    const powderShare = offPiste ? 0.95 : 0.22 + brakeIntensity * 0.45;
+    const groomedShare = offPiste ? 0.24 : 1.0;
+    const powderShare = offPiste ? 1.15 : 0.28 + brakeIntensity * 0.55;
 
     const targetCarve = grinding ? 0.0 : (baseGlide + dynamicScrape) * groomedShare;
-    const targetPowder = grinding ? 0.0 : (baseGlide * 0.6 + dynamicScrape * 0.85) * powderShare;
+    const targetPowder = grinding ? 0.0 : (baseGlide * 0.72 + dynamicScrape * 0.92) * powderShare;
 
-    this.carveGain.gain.setTargetAtTime(targetCarve, now, 0.045);
-    this.carveFilter.frequency.setTargetAtTime(920 + carveIntensity * 720 + brakeIntensity * 1150, now, 0.05);
+    this.carveGain.gain.setTargetAtTime(targetCarve, now, 0.04);
+    this.carveFilter.frequency.setTargetAtTime(980 + carveIntensity * 780 + brakeIntensity * 1250, now, 0.045);
 
-    this.powderGain.gain.setTargetAtTime(targetPowder, now, 0.055);
-    this.powderFilter.frequency.setTargetAtTime(offPiste ? 360 + sNorm * 180 : 440 + brakeIntensity * 260, now, 0.06);
+    this.powderGain.gain.setTargetAtTime(targetPowder, now, 0.05);
+    this.powderFilter.frequency.setTargetAtTime(offPiste ? 380 + sNorm * 220 : 460 + brakeIntensity * 280, now, 0.055);
 
-    this.grindGain.gain.setTargetAtTime(grinding ? 0.36 * Math.max(0.35, sNorm) : 0.0, now, 0.03);
+    this.grindGain.gain.setTargetAtTime(grinding ? 0.52 * Math.max(0.35, sNorm) : 0.0, now, 0.03);
   }
 
   public dispose(): void {
+    this.disposed = true;
+    if (this.gestureHandler && typeof window !== 'undefined') {
+      window.removeEventListener('pointerdown', this.gestureHandler);
+      window.removeEventListener('touchstart', this.gestureHandler);
+      window.removeEventListener('click', this.gestureHandler);
+      window.removeEventListener('keydown', this.gestureHandler);
+      this.gestureHandler = null;
+      this.gestureBound = false;
+    }
     if (this.bgmEl) {
       this.bgmEl.pause();
+      this.bgmEl.muted = true;
+      this.bgmEl.volume = 0;
       this.bgmEl.removeAttribute('src');
+      AlpineAudio.activeBgmElements.delete(this.bgmEl);
       this.bgmEl = null;
     }
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
     }
+    this.started = false;
   }
 }

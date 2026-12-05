@@ -1,6 +1,6 @@
 import React from 'react';
 import { SlidersHorizontal, Volume2, VolumeX, CableCar, Shirt, Music, Globe } from 'lucide-react';
-import type { OutfitId, RideStyle, SimMode } from '../types';
+import type { OutfitId, RideStyle, SimMode, StanceMode } from '../types';
 import { getOutfitPreset } from '../engine/WardrobeSystem';
 import { BGM_TRACKS, type BgmTrackId } from '../engine/AlpineAudio';
 
@@ -10,6 +10,9 @@ interface TopBarProps {
   compact?: boolean;
   mode: SimMode;
   rideStyle: RideStyle;
+  stance: StanceMode;
+  ridingSwitch: boolean;
+  effectiveStance: StanceMode;
   outfitId: OutfitId;
   wardrobeOpen: boolean;
   bgmTrackId: BgmTrackId;
@@ -18,6 +21,7 @@ interface TopBarProps {
   onOpenAtlas?: () => void;
   onModeChange: (m: SimMode) => void;
   onRideStyleChange: (s: RideStyle) => void;
+  onToggleStance: () => void;
   onToggleWardrobe: () => void;
   onCycleBgm: () => void;
   onToggleMute: () => void;
@@ -31,6 +35,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   compact = false,
   mode,
   rideStyle,
+  stance,
+  ridingSwitch,
+  effectiveStance,
   outfitId,
   wardrobeOpen,
   bgmTrackId,
@@ -39,6 +46,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenAtlas,
   onModeChange,
   onRideStyleChange,
+  onToggleStance,
   onToggleWardrobe,
   onCycleBgm,
   onToggleMute,
@@ -135,6 +143,40 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             {compact ? '单板' : '单板 BOARD'}
             {rideStyle === 'snowboard' && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#e63b2e]" />}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleStance}
+            title={
+              rideStyle === 'snowboard'
+                ? `切换单板前向脚 [T] · 当前：${effectiveStance === 'regular' ? '左脚在前 (Regular)' : '右脚在前 (Goofy)'}${ridingSwitch ? ' · 反脚倒滑中' : ''}`
+                : `切换双板正滑/倒滑 [T] · 当前：${ridingSwitch ? '倒滑 Switch' : '正滑 Forward'}`
+            }
+            className={`relative ${compact ? 'px-2 py-1.5' : 'px-2.5 py-2'} border-l border-white/10 whitespace-nowrap transition-colors ${
+              ridingSwitch
+                ? 'bg-[#e63b2e] text-white font-bold'
+                : 'text-white/85 hover:text-white hover:bg-white/10'
+            }`}
+          >
+            {rideStyle === 'snowboard'
+              ? effectiveStance === 'regular'
+                ? compact
+                  ? '左脚'
+                  : ridingSwitch
+                    ? '左脚 SW'
+                    : '左脚 REG'
+                : compact
+                  ? '右脚'
+                  : ridingSwitch
+                    ? '右脚 SW'
+                    : '右脚 GFY'
+              : ridingSwitch
+                ? compact
+                  ? '倒滑'
+                  : '倒滑 SW'
+                : compact
+                  ? '正滑'
+                  : '正滑'}
           </button>
         </div>
 

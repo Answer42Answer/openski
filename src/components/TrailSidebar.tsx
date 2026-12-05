@@ -150,9 +150,11 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
 
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        {/* Subtle FIS difficulty geometric diamond */}
+                        {/* Subtle FIS difficulty geometric diamond (Black diamond gets crisp white outline on dark UI) */}
                         <span
-                          className="w-2 h-2 rotate-45 shrink-0"
+                          className={`w-2 h-2 rotate-45 shrink-0 ${
+                            t.difficulty === 'expert' ? 'border border-white/85' : ''
+                          }`}
                           style={{ backgroundColor: info.color }}
                         />
                         <span className="text-[12px] font-semibold text-white truncate">{t.name}</span>

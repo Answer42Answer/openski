@@ -115,16 +115,28 @@ export const Minimap: React.FC<MinimapProps> = ({
               return `${idx === 0 ? 'M' : 'L'}${sx.toFixed(1)},${sy.toFixed(1)}`;
             })
             .join(' ');
+          const isBlack = t.difficulty === 'expert';
           return (
-            <path
-              key={t.id}
-              d={d}
-              fill="none"
-              stroke={active ? '#ffffff' : info.color}
-              strokeWidth={active ? 2.2 : t.featured ? 1.2 : 0.75}
-              strokeOpacity={active ? 1 : 0.55}
-              strokeLinecap="round"
-            />
+            <g key={t.id}>
+              {isBlack && !active && (
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth={t.featured ? 2.6 : 1.9}
+                  strokeOpacity={0.72}
+                  strokeLinecap="round"
+                />
+              )}
+              <path
+                d={d}
+                fill="none"
+                stroke={active ? '#ffffff' : info.color}
+                strokeWidth={active ? 2.2 : t.featured ? 1.35 : 0.9}
+                strokeOpacity={active ? 1 : isBlack ? 0.95 : 0.65}
+                strokeLinecap="round"
+              />
+            </g>
           );
         })}
 

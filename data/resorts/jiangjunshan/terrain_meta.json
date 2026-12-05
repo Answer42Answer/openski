@@ -6,8 +6,8 @@
   "baseElev": 800.0,
   "originLat": 47.83,
   "originLon": 88.15,
-  "treelineMinElev": 910.0,
-  "treelineMaxElev": 1275.0,
-  "forestDensity": 1.0,
+  "treelineMinElev": 905.0,
+  "treelineMaxElev": 1045.0,
+  "forestDensity": 0.16,
   "valleyBuildingMaxElev": 985.0
 }

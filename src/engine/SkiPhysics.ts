@@ -72,6 +72,7 @@ export class SkiPhysics {
   private totalDistanceM = 0;
   private activeTrail: TrailData | null = null;
   private allTrails: TrailData[] = [];
+  private resortShortName = '雪场';
   private liftTerminals: { x: number; z: number }[] = [];
   private trailGrid = new Map<string, { trail: TrailData; x: number; z: number }[]>();
   private readonly trailGridCell = 96;
@@ -137,6 +138,10 @@ export class SkiPhysics {
     const d = this.lastJumpLandingDistM;
     this.lastJumpLandingDistM = 0;
     return d;
+  }
+
+  public setResortName(name: string): void {
+    this.resortShortName = name || '雪场';
   }
 
   public setTrails(trails: TrailData[], lifts: { type: string; pylons: [number, number, number][] }[] = []): void {
@@ -439,9 +444,10 @@ export class SkiPhysics {
     }
 
     const groundH = this.terrain.getHeight(this.pos.x, this.pos.z);
-    const normal = this.terrain.getNormal(this.pos.x, this.pos.z, this.normalTmp);
+    const inHalfpipeNow = this.park.isInsideHalfpipe(this.pos.x, this.pos.z);
+    const normal = this.terrain.getNormal(this.pos.x, this.pos.z, this.normalTmp, inHalfpipeNow ? 0.75 : 2.2);
     const pisteMask = this.terrain.samplePisteMask(this.pos.x, this.pos.z);
-    const onPiste = pisteMask > 0.12;
+    const onPiste = pisteMask > 0.12 || inHalfpipeNow;
     const isSki = this.style === 'ski';
     const isFreestyle = this.technique === 'freestyle';
 
@@ -718,10 +724,28 @@ export class SkiPhysics {
       this.lastSlopeChangeRate = (terrainSlopeVy - this.prevGroundSlopeVy) / Math.max(0.01, safeDt);
       this.prevGroundSlopeVy = terrainSlopeVy;
 
-      // Check True World-Space Tabletop Kicker / Backcountry Lip launch!
+      // Check True World-Space Tabletop Kicker / Backcountry Lip & Olympic Halfpipe Wall Launch!
       const lipInfo = this.park.queryLipLaunch(this.pos.x, this.pos.z);
+      const hpWall = this.park.queryHalfpipeWall(this.pos.x, this.pos.z, this.vel.x, this.vel.z);
 
-      if (triggerJumpPower > 0) {
+      if (hpWall && hpWall.onUpperWall && hpWall.outwardSpeed > 3.6 && (hpWall.wallU > 0.86 || triggerJumpPower > 0)) {
+        // Authentic Olympic Halfpipe Lip Boost: launches rider UP above coping and gently back into the U-pipe transition!
+        this.airborne = true;
+        this.airTime = 0;
+        this.airStartY = this.pos.y;
+        this.resetTrickAirState();
+        const boostVy = THREE.MathUtils.clamp(
+          hpWall.outwardSpeed * 0.92 + Math.max(0, terrainSlopeVy * 0.35) + triggerJumpPower * 0.65,
+          4.4,
+          9.4
+        );
+        this.vel.y = boostVy;
+        // Redirect outward lip velocity gently back toward pipe centerline so rider lands cleanly on the wall transition!
+        const vDownPipe = Math.max(5.5, this.vel.x * hpWall.fx + this.vel.z * hpWall.fz);
+        const inwardPush = THREE.MathUtils.clamp(hpWall.outwardSpeed * 0.28, 1.4, 3.2);
+        this.vel.x = hpWall.fx * vDownPipe - hpWall.rx * hpWall.wallSign * inwardPush;
+        this.vel.z = hpWall.fz * vDownPipe - hpWall.rz * hpWall.wallSign * inwardPush;
+      } else if (triggerJumpPower > 0) {
         this.airborne = true;
         this.airTime = 0;
         this.airStartY = this.pos.y;
@@ -1005,7 +1029,12 @@ export class SkiPhysics {
     const elevM = this.pos.y + this.terrain.meta.baseElev;
     const headingDeg = ((THREE.MathUtils.radToDeg(-this.headingRad) % 360) + 360) % 360;
     const inPark = Boolean(
-      nearestTrail && (nearestTrail.name.includes('PARK') || nearestTrail.name.includes('公园') || nearestTrail.pisteType === 'ski_jump')
+      nearestTrail &&
+        (nearestTrail.name.includes('PARK') ||
+          nearestTrail.name.includes('公园') ||
+          nearestTrail.pisteType === 'snow_park' ||
+          nearestTrail.pisteType === 'ski_jump' ||
+          nearestTrail.pisteType === 'halfpipe')
     );
     const onGroomedTrailCorridor = Boolean(
       nearestTrail && nearestTrail.grooming !== 'backcountry' && bestDist < Math.max(24, nearestTrail.width * 0.65)
@@ -1062,7 +1091,8 @@ export class SkiPhysics {
       totalScore: this.totalScore,
       comboMultiplier: this.comboMultiplier,
       lastBanner: this.lastBanner,
-      currentTrailName: bestDist < 85 && nearestTrail ? nearestTrail.name : '将军山野雪区 BACKCOUNTRY',
+      currentTrailName:
+        bestDist < 85 && nearestTrail ? nearestTrail.name : `${this.resortShortName}野雪区 BACKCOUNTRY`,
       currentTrailDiff: bestDist < 85 && nearestTrail ? nearestTrail.difficulty : 'expert',
       headingDeg: Math.round(headingDeg),
       posX: this.pos.x,

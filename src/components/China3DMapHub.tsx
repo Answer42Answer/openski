@@ -1655,7 +1655,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       {/* Right Selected Resort Real-Data Dossier Card */}
       <aside
         style={{ right: compact ? 'max(10px, env(safe-area-inset-right, 10px))' : '20px' }}
-        className={`fixed ${compact ? 'top-12 bottom-2.5 w-[236px] p-2.5 space-y-2 overflow-y-auto' : 'top-20 w-[348px] max-h-[calc(100dvh-100px)] overflow-y-auto p-4 space-y-3.5'} z-20 game-panel pointer-events-auto shadow-2xl`}
+        className={`fixed ${compact ? 'top-12 bottom-[84px] w-[236px] p-2.5 space-y-2 overflow-y-auto' : 'top-20 w-[348px] max-h-[calc(100dvh-236px)] overflow-y-auto p-4 space-y-3.5'} z-20 game-panel pointer-events-auto shadow-2xl`}
       >
         {selectedPlanned ? (
           <>
@@ -1797,13 +1797,14 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         ) : null}
       </aside>
 
-      {/* Standard Cartographic South China Sea Inset Map (南海诸岛标准附图 — clickable to inspect!) */}
+      {/* Standard Cartographic South China Sea Inset Map (南海诸岛标准附图 — anchored cleanly at far bottom-right corner!) */}
       <button
         type="button"
         onClick={() => flyToCoordinates(115.2, 14.5, 42)}
         title="点击飞往台湾与南海诸岛海域"
+        style={{ right: compact ? 'max(10px, env(safe-area-inset-right, 10px))' : '20px' }}
         className={`fixed z-20 game-panel group overflow-hidden text-left transition hover:border-sky-300/50 ${
-          compact ? 'bottom-2 right-[238px] w-[62px] h-[78px]' : 'bottom-14 right-[360px] w-[104px] h-[132px]'
+          compact ? 'bottom-2 w-[58px] h-[72px]' : 'bottom-4 w-[108px] h-[136px]'
         }`}
       >
         <svg viewBox="0 0 100 128" className="w-full h-full">

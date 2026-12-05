@@ -369,7 +369,14 @@ export class TerrainField {
 
     for (const tr of trails) {
       if (tr.grooming === 'backcountry' || tr.points.length < 2) continue;
-      if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park' && tr.pisteType !== 'ski_jump') continue;
+      if (
+        tr.pisteType !== 'downhill' &&
+        tr.pisteType !== 'snow_park' &&
+        tr.pisteType !== 'ski_jump' &&
+        tr.pisteType !== 'halfpipe'
+      ) {
+        continue;
+      }
       const halfW = Math.min(25, Math.max(13.5, tr.width * 0.46));
       const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const steps = Math.max(10, Math.floor(tr.length / 8.0));
@@ -489,7 +496,14 @@ export class TerrainField {
 
     for (const tr of trails) {
       if (tr.grooming === 'backcountry' || tr.points.length < 2) continue;
-      if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park' && tr.pisteType !== 'ski_jump') continue;
+      if (
+        tr.pisteType !== 'downhill' &&
+        tr.pisteType !== 'snow_park' &&
+        tr.pisteType !== 'ski_jump' &&
+        tr.pisteType !== 'halfpipe'
+      ) {
+        continue;
+      }
       const halfW = Math.min(25, Math.max(13.5, tr.width * 0.46));
       const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const steps = Math.max(10, Math.floor(tr.length / 12.0));
@@ -643,6 +657,32 @@ export class TerrainField {
     }
     if (changed) {
       pos.needsUpdate = true;
+    }
+  }
+
+  /**
+   * Depress base terrain mesh triangles strictly underneath carved 3D U-shaped halfpipe interiors
+   * so hillside cross-slopes NEVER poke through the flat bottom or transition walls of a halfpipe!
+   */
+  public applyHalfpipeUnderbedClearance(
+    queryPipeUnderbed: (x: number, z: number, baseH: number) => number | null
+  ): void {
+    const geom = this.mesh.geometry as THREE.PlaneGeometry;
+    const pos = geom.attributes.position as THREE.BufferAttribute;
+    let changed = false;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const curY = pos.getY(i);
+      const sinkY = queryPipeUnderbed(x, z, this.meshVertexHeights[i]);
+      if (sinkY !== null && sinkY < curY) {
+        pos.setY(i, sinkY);
+        changed = true;
+      }
+    }
+    if (changed) {
+      pos.needsUpdate = true;
+      geom.computeVertexNormals();
     }
   }
 

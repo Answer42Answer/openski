@@ -75,7 +75,7 @@ const INITIAL_TELEMETRY: SkiTelemetry = {
   totalScore: 0,
   comboMultiplier: 1,
   lastBanner: null,
-  currentTrailName: '金光大道',
+  currentTrailName: '',
   currentTrailDiff: 'intermediate',
   headingDeg: 315,
   posX: 1265,
@@ -243,6 +243,13 @@ export function App() {
             data.trails.find((t) => t.featured) ||
             data.trails[0];
           setSelectedTrail(def);
+          if (def) {
+            setTelemetry((prev) => ({
+              ...prev,
+              currentTrailName: def.name,
+              currentTrailDiff: def.difficulty,
+            }));
+          }
           setLoading(false);
         },
         onTelemetry: (t) => setTelemetry(t),
@@ -357,7 +364,9 @@ export function App() {
       }
     };
     resort.trails.filter((t) => t.featured).forEach(pushUnique);
-    resort.trails.filter((t) => t.pisteType === 'ski_jump' || t.pisteType === 'snow_park').forEach(pushUnique);
+    resort.trails
+      .filter((t) => t.pisteType === 'ski_jump' || t.pisteType === 'snow_park' || t.pisteType === 'halfpipe')
+      .forEach(pushUnique);
     resort.trails.filter((t) => t.grooming === 'backcountry').forEach(pushUnique);
     resort.trails.forEach(pushUnique);
     return picked;

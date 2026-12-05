@@ -356,6 +356,7 @@ export class SkiEngine {
     ]);
     if (this.disposed) return;
 
+    this.physics.setResortName(shortName);
     this.physics.setTrails(resortData.trails, resortData.lifts);
     this.physics.setCrowdCollider((p, v, ah) => this.crowd.resolvePlayerCollision(p, v, ah));
     this.character.setStyle(this.currentRideStyle);

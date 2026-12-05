@@ -176,6 +176,38 @@ def finalize_trail_metrics(pts, base_e):
     return pts, int(round(total_len)), start_e, end_e, drop, max_sl
 
 
+def sync_trail_to_dem(meta, elev, tr, trim_uphill_start=True):
+    """Resamples every trail vertex Y cleanly from real Z14 heightmap.bin and trims any uphill crest at the start!"""
+    pts = tr.get("points") or []
+    if len(pts) < 3:
+        return
+    base_e = meta["baseElev"]
+    new_pts = []
+    for p in pts:
+        h = sample_elev(meta, elev, p[0], p[2]) - base_e
+        new_pts.append([round(float(p[0]), 2), round(h, 2), round(float(p[2]), 2), 0.0])
+
+    # Trim leading uphill crest points (up to first 10 points or 15% of trail) so spawns immediately face downhill!
+    if trim_uphill_start and tr.get("pisteType") != "ski_jump" and len(new_pts) >= 6:
+        max_trim = min(10, max(2, len(new_pts) // 6))
+        peak_idx = 0
+        peak_y = new_pts[0][1]
+        for i in range(1, max_trim + 1):
+            if new_pts[i][1] > peak_y + 0.15:
+                peak_y = new_pts[i][1]
+                peak_idx = i
+        if peak_idx > 0:
+            new_pts = new_pts[peak_idx:]
+
+    pts_out, tlen, se, ee, dr, ms = finalize_trail_metrics(new_pts, base_e)
+    tr["points"] = pts_out
+    tr["length"] = tlen
+    tr["startElevation"] = se
+    tr["endElevation"] = ee
+    tr["verticalDrop"] = dr
+    tr["maxSlope"] = ms
+
+
 def make_lift(meta, elev, lid, name, ltype, x0, z0, x1, z1):
     base_e = meta["baseElev"]
     h0 = sample_elev(meta, elev, x0, z0)
@@ -285,21 +317,40 @@ def main():
     with open(os.path.join(DATA_DIR, "china_atlas.json"), "r", encoding="utf-8") as f:
         atlas = json.load(f)
 
-    # 1. JIKEPULIN: calibrate E5 difficulty & recompute 95th-percentile maxSlope cleanly
+    # 0. JIANGJUNSHAN: fix 心流PARK pisteType -> snow_park, ensure groomed flags & downhill start lips
+    rdir = os.path.join(RESORTS_DIR, "jiangjunshan")
+    meta, elev = load_dem(rdir)
+    with open(os.path.join(rdir, "resort_data.json"), "r", encoding="utf-8") as f:
+        rd = json.load(f)
+    for t in rd["trails"]:
+        if "心流PARK" in t["name"]:
+            t["pisteType"] = "snow_park"
+            t["grooming"] = "classic"
+        if t["name"] in ("向光道", "尚武道", "如意道"):
+            t["grooming"] = "classic"
+        sync_trail_to_dem(meta, elev, t, trim_uphill_start=True)
+    rebake_piste_splat(rdir, meta, rd["trails"])
+    with open(os.path.join(rdir, "resort_data.json"), "w", encoding="utf-8") as f:
+        json.dump(rd, f, ensure_ascii=False)
+    # Keep legacy public/data/resort_data.json & terrain_splat.png synced with jiangjunshan
+    with open(os.path.join(DATA_DIR, "resort_data.json"), "w", encoding="utf-8") as f:
+        json.dump(rd, f, ensure_ascii=False)
+    print(f"Calibrated jiangjunshan ({len(rd['trails'])} trails, {len(rd['lifts'])} lifts)")
+
+    # 1. JIKEPULIN: calibrate E5 difficulty, trim uphill start lips (友谊峰道/谷帘泉道), sync DEM heights
     rdir = os.path.join(RESORTS_DIR, "jikepulin")
     meta, elev = load_dem(rdir)
     with open(os.path.join(rdir, "resort_data.json"), "r", encoding="utf-8") as f:
         rd = json.load(f)
     for t in rd["trails"]:
-        _, _, _, _, _, max_sl = finalize_trail_metrics(t["points"], meta["baseElev"])
-        t["maxSlope"] = max_sl
-        if t["difficulty"] in ("novice", "easy") and max_sl > 22.0:
+        sync_trail_to_dem(meta, elev, t, trim_uphill_start=True)
+        if t["difficulty"] in ("novice", "easy") and t["maxSlope"] > 22.0:
             t["difficulty"] = "intermediate"
     with open(os.path.join(rdir, "resort_data.json"), "w", encoding="utf-8") as f:
         json.dump(rd, f, ensure_ascii=False)
     print("Calibrated jikepulin (84 trails, 10 lifts)")
 
-    # 2. KOKTOKAY: clean raw OSM mapper notes & tag Wolf backcountry gullies accurately
+    # 2. KOKTOKAY: clean OSM notes, carve 天然U槽 as halfpipe, official 52m 可可托海大道, trim 大狼山脊 uphill climb
     rdir = os.path.join(RESORTS_DIR, "koktokay")
     meta, elev = load_dem(rdir)
     with open(os.path.join(rdir, "resort_data.json"), "r", encoding="utf-8") as f:
@@ -315,16 +366,31 @@ def main():
     for t in rd["trails"]:
         if t["name"] in kok_renames:
             t["name"], t["grooming"] = kok_renames[t["name"]]
-        _, _, _, _, _, max_sl = finalize_trail_metrics(t["points"], meta["baseElev"])
-        t["maxSlope"] = max_sl
+        if t["name"] == "天然U槽":
+            t["pisteType"] = "halfpipe"
+            t["grooming"] = "backcountry"
+            t["width"] = 28
+            t["featured"] = True
+            t["desc"] = "可可托海标志性天然粉雪 U 型沟槽，两侧自然弧形粉雪雪墙可连续摆荡飞跃"
+        elif t["name"] == "可可托海大道":
+            t["width"] = 52
+            t["desc"] = "中国首条国际高山滑降认证雪道（宽 52m · 落差 867m），粉雪刻滑王冠上的钻石"
+        elif t["name"] == "大狼山脊-严禁左转":
+            # Trim impossible +162m uphill climb beyond the true valley saddle minimum!
+            pts = t["points"]
+            min_i = min(range(len(pts)), key=lambda i: pts[i][1])
+            if min_i >= 20 and min_i < len(pts) - 10:
+                t["points"] = pts[: min_i + 1]
+        sync_trail_to_dem(meta, elev, t, trim_uphill_start=True)
         if t["name"] == "宝石大道":
             t["difficulty"] = "intermediate"
             t["desc"] = "可可托海王牌超长雪道（全长约 8.3–9km，海拔 3070→1858m），风景绝美的中初级巡航大道"
+    rebake_piste_splat(rdir, meta, rd["trails"])
     with open(os.path.join(rdir, "resort_data.json"), "w", encoding="utf-8") as f:
         json.dump(rd, f, ensure_ascii=False)
     print("Calibrated koktokay (31 trails, 9 lifts)")
 
-    # 3. SILKROAD: official difficulty (#1 玄奘, #2 艾文 -> expert), clean names, fix 494m lift type
+    # 3. SILKROAD: official difficulty, exact 56m 艾文大道, fix 买买提道 43m DEM Y-offset, downhill start lips
     rdir = os.path.join(RESORTS_DIR, "silkroad")
     meta, elev = load_dem(rdir)
     with open(os.path.join(rdir, "resort_data.json"), "r", encoding="utf-8") as f:
@@ -340,11 +406,13 @@ def main():
         elif t["name"] == "玄奘大道":
             t["difficulty"] = "expert"
             t["featured"] = True
+            t["width"] = 48
             t["desc"] = "中国最具挑战雪道第1名（海拔 2500m，最大坡度 37°），高山陡坡野雪与专业刻滑圣地"
         elif t["name"] == "艾文大道":
             t["difficulty"] = "expert"
             t["featured"] = True
-            t["desc"] = "中国最具挑战雪道第2名、FIS 国际雪联认证赛场（宽 70m，最大坡度 36°）"
+            t["width"] = 56
+            t["desc"] = "中国最具挑战雪道第2名、FIS 国际雪联认证赛场（超宽 56–70m，最大坡度 36°）"
         elif t["name"] == "非常道":
             t["difficulty"] = "advanced"
             t["featured"] = True
@@ -352,6 +420,8 @@ def main():
         elif t["name"] == "欢乐谷":
             t["featured"] = True
             t["desc"] = "丝绸之路最长高山景观雪道，穿越天山云杉雾凇画廊"
+        # Preserve exact S-bend geometry on 买买提道 while fixing its 43m DEM elevation offset!
+        sync_trail_to_dem(meta, elev, t, trim_uphill_start=(t["name"] != "买买提道"))
     lift_renames = {
         "6号 (高速箱式)": "6号高速8人箱式索道 (直达2500m山顶)",
         "3号 (高速箱式)": "3号艾文高速箱式索道",
@@ -366,6 +436,7 @@ def main():
         if l["type"] == "magic_carpet" and l["length"] > 420:
             l["type"] = "chair_lift"
             l["name"] = "6号初级区牵引索道"
+    rebake_piste_splat(rdir, meta, rd["trails"])
     with open(os.path.join(rdir, "resort_data.json"), "w", encoding="utf-8") as f:
         json.dump(rd, f, ensure_ascii=False)
     print("Calibrated silkroad (8 trails, 8 lifts)")
@@ -398,7 +469,7 @@ def main():
         json.dump(rd, f, ensure_ascii=False)
     print(f"Calibrated baiyun ({len(rd['trails'])} trails, {len(rd['lifts'])} lifts)")
 
-    # 5. TIANCHI: upgrade 1号索道 to real 8-person gondola, add official 4号中级道 & 5号林间初级道
+    # 5. TIANCHI: upgrade 1号索道 to 8-person gondola, calibrate official widths & build real straight 200m FIS 十三冬 Halfpipe!
     rdir = os.path.join(RESORTS_DIR, "tianchi")
     meta, elev = load_dem(rdir)
     with open(os.path.join(rdir, "resort_data.json"), "r", encoding="utf-8") as f:
@@ -407,6 +478,35 @@ def main():
         if "1号" in l["name"]:
             l["type"] = "gondola"
             l["name"] = "1号高速8人箱式索道"
+    for t in rd["trails"]:
+        if t["name"] == "1号道":
+            t["width"] = 40
+            t["desc"] = "天山天池 1 号专业中高级主道（宽 40m · 坡度 22°–24°），视野开阔流畅"
+        elif t["name"] == "2号道":
+            t["width"] = 58
+            t["desc"] = "天山天池 2 号超宽机压主道（宽约 60m），极佳大回转刻滑体验"
+        elif t["name"] == "初级道":
+            t["width"] = 56
+        elif t["name"] == "U型单板道":
+            # Build crisp straight 200m downhill Olympic Superpipe spine right at the real Tianchi 十三冬 Halfpipe site!
+            base_e = meta["baseElev"]
+            x0, z0 = -232.0, -285.0
+            x1, z1 = -126.3, -453.7
+            hp_pts = []
+            n_hp = 21
+            for i in range(n_hp):
+                u = i / (n_hp - 1)
+                hx = x0 + (x1 - x0) * u
+                hz = z0 + (z1 - z0) * u
+                hy = sample_elev(meta, elev, hx, hz) - base_e
+                hp_pts.append([round(hx, 2), round(hy, 2), round(hz, 2), 0.0])
+            t["points"] = hp_pts
+            t["pisteType"] = "halfpipe"
+            t["grooming"] = "classic"
+            t["width"] = 22
+            t["featured"] = True
+            t["desc"] = "十三冬国际赛事级标准单板 U 型池（全长约 200m · 池宽 22m · 5.4m 弧形雪墙与 FIS 蓝线标定）"
+        sync_trail_to_dem(meta, elev, t, trim_uphill_start=(t["name"] != "U型单板道"))
     if len(rd["trails"]) < 7:
         tr1 = rd["trails"][0]
         tr2 = rd["trails"][2] if len(rd["trails"]) > 2 else rd["trails"][0]
@@ -431,12 +531,12 @@ def main():
             "desc": "天山天池 5 号云杉林间平缓初级道，适合流畅换刃练习", "points": pts5,
         })
         rd["resort"]["totalTrails"] = len(rd["trails"])
-        rebake_piste_splat(rdir, meta, rd["trails"])
+    rebake_piste_splat(rdir, meta, rd["trails"])
     with open(os.path.join(rdir, "resort_data.json"), "w", encoding="utf-8") as f:
         json.dump(rd, f, ensure_ascii=False)
     print(f"Calibrated tianchi ({len(rd['trails'])} trails, {len(rd['lifts'])} lifts)")
 
-    # 6. SAYRAM: calibrate 1314大道 to intermediate & name 赛里木湖初级大道
+    # 6. SAYRAM: calibrate 1314大道 to intermediate, name 赛里木湖初级大道, trim uphill start lips on 铁木真/云杉
     rdir = os.path.join(RESORTS_DIR, "sayram")
     meta, elev = load_dem(rdir)
     with open(os.path.join(rdir, "resort_data.json"), "r", encoding="utf-8") as f:
@@ -449,6 +549,8 @@ def main():
         elif t["name"] == "林间缓道 7#":
             t["name"] = "赛里木湖初级大道"
             t["desc"] = "雪场底部宽阔平缓的阳光初级返回道"
+        sync_trail_to_dem(meta, elev, t, trim_uphill_start=True)
+    rebake_piste_splat(rdir, meta, rd["trails"])
     with open(os.path.join(rdir, "resort_data.json"), "w", encoding="utf-8") as f:
         json.dump(rd, f, ensure_ascii=False)
     print("Calibrated sayram (7 trails, 5 lifts)")

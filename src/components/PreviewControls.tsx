@@ -39,7 +39,7 @@ export const PreviewControls: React.FC<PreviewControlsProps> = ({
             />
             <h2 className="text-sm font-bold tracking-wider text-white uppercase">{trail.name}</h2>
             <span className="text-[10px] font-mono text-white/45 tracking-widest">
-              拖拽画面 360° 勘察坡度与阿勒泰市区
+              拖拽画面 360° 勘察雪道坡度与周边山谷
             </span>
           </div>
 

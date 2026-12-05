@@ -23,6 +23,34 @@ export interface KickerFeature {
   lipAngleRad: number; // launch angle relative to slope
 }
 
+export interface HalfpipeSpineSample {
+  x: number;
+  y: number;
+  z: number;
+  s: number;
+  fx: number;
+  fz: number;
+  rx: number;
+  rz: number;
+}
+
+export interface HalfpipeFeature {
+  id: string;
+  name: string;
+  isNatural: boolean;
+  spine: HalfpipeSpineSample[];
+  totalLen: number;
+  flatHalfW: number;
+  wallRadius: number;
+  wallHeight: number;
+  deckW: number;
+  outerBermW: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export interface RailFeature {
   id: string;
   name: string;
@@ -57,6 +85,7 @@ export interface RailFeature {
 export class TerrainParkSystem {
   public group = new THREE.Group();
   public kickers: KickerFeature[] = [];
+  public halfpipes: HalfpipeFeature[] = [];
   public rails: RailFeature[] = [];
   private loader = new GLTFLoader();
 
@@ -68,17 +97,39 @@ export class TerrainParkSystem {
       this.loader.loadAsync(assetUrl('/models/park_box.glb')),
     ]);
 
+    const halfpipeTrails = trails.filter(
+      (t) => t.pisteType === 'halfpipe' || t.name.includes('U型') || t.name.includes('U槽')
+    );
     const parkTrails = trails.filter(
-      (t) => t.name.includes('PARK') || t.name.includes('公园') || t.pisteType === 'snow_park'
+      (t) =>
+        t.pisteType !== 'halfpipe' &&
+        !t.name.includes('U型') &&
+        !t.name.includes('U槽') &&
+        (t.name.includes('PARK') || t.name.includes('公园') || t.pisteType === 'snow_park')
     );
     const backcountryTrails = trails.filter(
-      (t) => t.grooming === 'backcountry' || t.name === '向光道' || t.name === '克兰谷' || t.name === '鹿鸣谷'
+      (t) => t.grooming === 'backcountry' && t.pisteType !== 'halfpipe' && !t.name.includes('U槽')
     );
     const namedMainRuns = trails.filter((t) => t.name === '金光大道' || t.name === '银光大道' || t.name === '佛光道');
     const mainRuns =
       namedMainRuns.length > 0
         ? namedMainRuns
-        : trails.filter((t) => t.featured && t.length > 850 && t.pisteType !== 'ski_jump' && t.pisteType !== 'snow_park').slice(0, 2);
+        : trails
+            .filter(
+              (t) =>
+                t.featured &&
+                t.length > 850 &&
+                t.pisteType !== 'ski_jump' &&
+                t.pisteType !== 'snow_park' &&
+                t.pisteType !== 'halfpipe'
+            )
+            .slice(0, 2);
+
+    // 0. Authentic 3D Sculpted U-Shaped Halfpipes (FIS/十三冬 Olympic Superpipes + Natural Powder U-Gullies!)
+    for (const tr of halfpipeTrails) {
+      if (tr.points.length < 3) continue;
+      this.createSculptedHalfpipe(tr);
+    }
 
     // 1. Slopestyle Terrain Park (心流PARK & BK地形公园): Smooth Integrated Tabletop Kickers + Centered Rails/Boxes
     for (const tr of parkTrails) {
@@ -192,8 +243,11 @@ export class TerrainParkSystem {
       }
     }
 
-    // Gently depress underlying coarse terrain mesh triangles strictly inside kicker interiors -> ZERO z-fighting!
+    // Gently depress underlying coarse terrain mesh triangles strictly inside kicker & halfpipe interiors -> ZERO z-fighting!
     this.terrain.applyKickerUnderbedClearance((x, z) => this.getKickerDelta(x, z));
+    if (this.halfpipes.length > 0) {
+      this.terrain.applyHalfpipeUnderbedClearance((x, z, baseH) => this.getHalfpipeUnderbedY(x, z, baseH));
+    }
   }
 
   /**
@@ -269,11 +323,436 @@ export class TerrainParkSystem {
   }
 
   public getWorldHeight(x: number, z: number, baseTerrainY: number): number {
-    return baseTerrainY + this.getKickerDelta(x, z);
+    let y = baseTerrainY;
+    const hp = this.evalHalfpipes(x, z, baseTerrainY);
+    if (hp.inside) {
+      y = hp.y;
+    }
+    return y + this.getKickerDelta(x, z);
   }
 
-  /** Used by ResortBuilder so NO guardrail fence, tree, or cannon can EVER intersect a kicker or rail! */
+  public isInsideHalfpipe(x: number, z: number): boolean {
+    for (let i = 0; i < this.halfpipes.length; i++) {
+      const hp = this.halfpipes[i];
+      if (x < hp.minX || x > hp.maxX || z < hp.minZ || z > hp.maxZ) continue;
+      const proj = this.projectOnHalfpipe(hp, x, z);
+      if (proj && Math.abs(proj.lat) < hp.flatHalfW + hp.wallRadius + hp.deckW) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Checks whether a rider carving up a halfpipe wall is crossing the upper transition / coping lip
+   * so SkiPhysics launches them cleanly UP AND BACK INTO THE PIPE for authentic halfpipe airs!
+   */
+  public queryHalfpipeWall(
+    x: number,
+    z: number,
+    vx: number,
+    vz: number
+  ): {
+    inPipe: boolean;
+    onUpperWall: boolean;
+    wallSign: number; // -1 = left wall, +1 = right wall
+    rx: number;
+    rz: number;
+    fx: number;
+    fz: number;
+    wallU: number; // 0 = flat bottom, 1 = coping lip
+    outwardSpeed: number;
+    pipeName: string;
+  } | null {
+    for (let i = 0; i < this.halfpipes.length; i++) {
+      const hp = this.halfpipes[i];
+      if (x < hp.minX || x > hp.maxX || z < hp.minZ || z > hp.maxZ) continue;
+      const proj = this.projectOnHalfpipe(hp, x, z);
+      if (!proj) continue;
+      const absLat = Math.abs(proj.lat);
+      if (absLat > hp.flatHalfW + hp.wallRadius + 2.2) continue;
+      if (proj.s < 10 || proj.s > hp.totalLen - 12) continue;
+      const wallSign = proj.lat >= 0 ? 1 : -1;
+      const wallU = THREE.MathUtils.clamp((absLat - hp.flatHalfW) / Math.max(0.1, hp.wallRadius), 0, 1.15);
+      const outwardSpeed = (vx * proj.rx + vz * proj.rz) * wallSign;
+      return {
+        inPipe: true,
+        onUpperWall: wallU > 0.68 && wallU < 1.08,
+        wallSign,
+        rx: proj.rx,
+        rz: proj.rz,
+        fx: proj.fx,
+        fz: proj.fz,
+        wallU,
+        outwardSpeed,
+        pipeName: hp.name,
+      };
+    }
+    return null;
+  }
+
+  private projectOnHalfpipe(
+    hp: HalfpipeFeature,
+    x: number,
+    z: number
+  ): { s: number; lat: number; spineY: number; fx: number; fz: number; rx: number; rz: number; longEnv: number } | null {
+    const sp = hp.spine;
+    let bestDist2 = Infinity;
+    let bestS = 0;
+    let bestLat = 0;
+    let bestY = 0;
+    let bestFx = 0;
+    let bestFz = 1;
+    let bestRx = 1;
+    let bestRz = 0;
+    const maxLat = hp.flatHalfW + hp.wallRadius + hp.deckW + hp.outerBermW;
+    const maxLat2 = maxLat * maxLat;
+
+    for (let i = 0; i < sp.length - 1; i++) {
+      const a = sp[i];
+      const b = sp[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-4) continue;
+      const t = THREE.MathUtils.clamp(((x - a.x) * dx + (z - a.z) * dz) / len2, 0, 1);
+      const px = a.x + dx * t;
+      const pz = a.z + dz * t;
+      const vx = x - px;
+      const vz = z - pz;
+      const d2 = vx * vx + vz * vz;
+      if (d2 < bestDist2) {
+        bestDist2 = d2;
+        const invL = 1.0 / Math.sqrt(len2);
+        const fx = dx * invL;
+        const fz = dz * invL;
+        const rx = -fz;
+        const rz = fx;
+        bestS = a.s + (b.s - a.s) * t;
+        bestLat = vx * rx + vz * rz;
+        bestY = a.y + (b.y - a.y) * t;
+        bestFx = fx;
+        bestFz = fz;
+        bestRx = rx;
+        bestRz = rz;
+      }
+    }
+
+    if (bestDist2 >= maxLat2) return null;
+    // Smooth entry/exit envelope so pipe blends cleanly into uphill start deck and downhill finish flat
+    const entryEnv = THREE.MathUtils.smoothstep(bestS, 0, 14.0);
+    const exitEnv = 1.0 - THREE.MathUtils.smoothstep(bestS, Math.max(18.0, hp.totalLen - 16.0), hp.totalLen);
+    const longEnv = Math.min(entryEnv, exitEnv);
+    return { s: bestS, lat: bestLat, spineY: bestY, fx: bestFx, fz: bestFz, rx: bestRx, rz: bestRz, longEnv };
+  }
+
+  private evalHalfpipeCrossHeight(hp: HalfpipeFeature, absLat: number): { wallH: number; deckBlend: number } {
+    const lipLat = hp.flatHalfW + hp.wallRadius;
+    const deckOuter = lipLat + hp.deckW;
+    if (absLat <= hp.flatHalfW) {
+      return { wallH: 0, deckBlend: 1.0 };
+    }
+    if (absLat <= lipLat) {
+      // Smooth true circular quarter-pipe transition wall (capped at ~74° near lip for crisp finite-difference normals!)
+      const u = (absLat - hp.flatHalfW) / hp.wallRadius;
+      const k = 0.96;
+      const denom = 1.0 - Math.sqrt(1.0 - k * k);
+      const curve = (1.0 - Math.sqrt(Math.max(0.0, 1.0 - (u * k) * (u * k)))) / denom;
+      return { wallH: hp.wallHeight * curve, deckBlend: 1.0 };
+    }
+    if (absLat <= deckOuter) {
+      return { wallH: hp.wallHeight, deckBlend: 1.0 };
+    }
+    const outerU = THREE.MathUtils.clamp((absLat - deckOuter) / Math.max(0.1, hp.outerBermW), 0, 1);
+    const smooth = 1.0 - outerU * outerU * (3.0 - 2.0 * outerU);
+    return { wallH: hp.wallHeight, deckBlend: smooth };
+  }
+
+  private evalHalfpipes(x: number, z: number, baseH: number): { inside: boolean; y: number } {
+    for (let i = 0; i < this.halfpipes.length; i++) {
+      const hp = this.halfpipes[i];
+      if (x < hp.minX || x > hp.maxX || z < hp.minZ || z > hp.maxZ) continue;
+      const proj = this.projectOnHalfpipe(hp, x, z);
+      if (!proj || proj.longEnv <= 0.001) continue;
+      const { wallH, deckBlend } = this.evalHalfpipeCrossHeight(hp, Math.abs(proj.lat));
+      const w = deckBlend * proj.longEnv;
+      if (w <= 0.001) continue;
+      // Floor sinks slightly (-1.6m) into hillside while curved coping walls rise +3.8m above ambient grade!
+      const floorDrop = hp.isNatural ? 1.5 : 1.8;
+      const targetY = proj.spineY - floorDrop + wallH;
+      return { inside: true, y: THREE.MathUtils.lerp(baseH, targetY, w) };
+    }
+    return { inside: false, y: baseH };
+  }
+
+  private getHalfpipeUnderbedY(x: number, z: number, baseH: number): number | null {
+    for (let i = 0; i < this.halfpipes.length; i++) {
+      const hp = this.halfpipes[i];
+      if (x < hp.minX || x > hp.maxX || z < hp.minZ || z > hp.maxZ) continue;
+      const proj = this.projectOnHalfpipe(hp, x, z);
+      if (!proj || proj.longEnv < 0.08) continue;
+      const lipOuter = hp.flatHalfW + hp.wallRadius + hp.deckW + hp.outerBermW * 0.45;
+      if (Math.abs(proj.lat) > lipOuter) continue;
+      const { wallH, deckBlend } = this.evalHalfpipeCrossHeight(hp, Math.abs(proj.lat));
+      const floorDrop = hp.isNatural ? 1.5 : 1.8;
+      const pipeY = THREE.MathUtils.lerp(baseH, proj.spineY - floorDrop + wallH, deckBlend * proj.longEnv);
+      return pipeY - 0.65;
+    }
+    return null;
+  }
+
+  private createSculptedHalfpipe(tr: TrailData): void {
+    const isNatural = tr.grooming === 'backcountry' || tr.name.includes('天然');
+    // Authentic FIS / 十三冬 Olympic Superpipe dimensions vs Natural Powder U-Gully
+    const flatHalfW = isNatural ? 4.8 : 3.2;
+    const wallRadius = isNatural ? 8.2 : 6.2;
+    const wallHeight = isNatural ? 4.4 : 5.4;
+    const deckW = isNatural ? 2.2 : 3.8;
+    const outerBermW = isNatural ? 9.5 : 8.5;
+    const totalHalfW = flatHalfW + wallRadius + deckW + outerBermW;
+
+    const rawCurve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
+    const totalLen = Math.max(80, rawCurve.getLength());
+    const segL = Math.max(56, Math.min(240, Math.floor(totalLen / 3.8)));
+
+    const spine: HalfpipeSpineSample[] = [];
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i <= segL; i++) {
+      const u = i / segL;
+      const pt = rawCurve.getPointAt(u);
+      const tan = rawCurve.getTangentAt(u);
+      const tLen = Math.max(0.01, Math.hypot(tan.x, tan.z));
+      const fx = tan.x / tLen;
+      const fz = tan.z / tLen;
+      const rx = -fz;
+      const rz = fx;
+      const demY = this.terrain.getBaseHeight(pt.x, pt.z);
+      spine.push({ x: pt.x, y: demY, z: pt.z, s: u * totalLen, fx, fz, rx, rz });
+      if (pt.x - totalHalfW - 8 < minX) minX = pt.x - totalHalfW - 8;
+      if (pt.x + totalHalfW + 8 > maxX) maxX = pt.x + totalHalfW + 8;
+      if (pt.z - totalHalfW - 8 < minZ) minZ = pt.z - totalHalfW - 8;
+      if (pt.z + totalHalfW + 8 > maxZ) maxZ = pt.z + totalHalfW + 8;
+    }
+
+    // Enforce smooth monotonically descending floor spine (zero uphill bumps inside the pipe!)
+    for (let pass = 0; pass < 8; pass++) {
+      for (let i = 1; i < spine.length - 1; i++) {
+        spine[i].y = spine[i - 1].y * 0.25 + spine[i].y * 0.5 + spine[i + 1].y * 0.25;
+      }
+    }
+    for (let i = 1; i < spine.length; i++) {
+      if (spine[i].y > spine[i - 1].y - 0.12) {
+        spine[i].y = spine[i - 1].y - 0.12;
+      }
+    }
+
+    const hp: HalfpipeFeature = {
+      id: `halfpipe_${tr.id}`,
+      name: tr.name,
+      isNatural,
+      spine,
+      totalLen,
+      flatHalfW,
+      wallRadius,
+      wallHeight,
+      deckW,
+      outerBermW,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+    };
+    this.halfpipes.push(hp);
+
+    // Build ultra-crisp 3D U-shaped sculpted snow halfpipe mesh (48 cross-section vertices -> glassy smooth circular walls!)
+    const segW = 48;
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+    const floorDrop = isNatural ? 1.5 : 1.8;
+    const lipLat = flatHalfW + wallRadius;
+
+    for (let iz = 0; iz <= segL; iz++) {
+      const sp = spine[iz];
+      const entryEnv = THREE.MathUtils.smoothstep(sp.s, 0, 14.0);
+      const exitEnv = 1.0 - THREE.MathUtils.smoothstep(sp.s, Math.max(18.0, totalLen - 16.0), totalLen);
+      const longEnv = Math.min(entryEnv, exitEnv);
+      const isZBorder = iz === 0 || iz === segL;
+
+      for (let ix = 0; ix <= segW; ix++) {
+        const lx = THREE.MathUtils.lerp(-totalHalfW, totalHalfW, ix / segW);
+        const isXBorder = ix === 0 || ix === segW;
+        const wx = sp.x + sp.rx * lx;
+        const wz = sp.z + sp.rz * lx;
+        const baseY = this.terrain.getBaseHeight(wx, wz);
+        const absLat = Math.abs(lx);
+        const { wallH, deckBlend } = this.evalHalfpipeCrossHeight(hp, absLat);
+        const w = deckBlend * longEnv;
+        const targetY = sp.y - floorDrop + wallH;
+        const surfaceY = THREE.MathUtils.lerp(baseY, targetY, w);
+        const skirtSink = isXBorder || isZBorder ? -0.35 : w < 0.08 ? -0.15 : 0.02;
+
+        positions.push(wx, surfaceY + skirtSink, wz);
+        uvs.push(lx, sp.s);
+
+        // Authentic FIS / Olympic Halfpipe visual paint & alpine transition shading:
+        const isCopingLine = !isNatural && longEnv > 0.6 && Math.abs(absLat - lipLat) < 0.48;
+        const isTransLine = !isNatural && longEnv > 0.6 && Math.abs(absLat - flatHalfW) < 0.36;
+        const isWallStripe =
+          !isNatural &&
+          longEnv > 0.7 &&
+          absLat > flatHalfW + 0.5 &&
+          absLat < lipLat - 0.3 &&
+          (sp.s % 16.0) < 0.65;
+
+        if (isCopingLine) {
+          // Vivid FIS Cobalt-Blue lip coping dye line (critical rider visual reference for lip takeoff!)
+          colors.push(0.11, 0.44, 0.88);
+        } else if (isTransLine) {
+          // Crisp FIS transition-bottom guide line
+          colors.push(0.24, 0.54, 0.90);
+        } else if (isWallStripe) {
+          // Subtle blue depth-perception ticks every 16m along curved halfpipe walls
+          colors.push(0.55, 0.73, 0.94);
+        } else if (absLat <= flatHalfW) {
+          // Flat bottom snow (cool crisp alpine white-blue shadow inside the trough)
+          colors.push(0.84, 0.89, 0.95);
+        } else if (absLat <= lipLat) {
+          // Curved quarter-pipe walls: smooth brightness gradient rising up toward the sunlit coping lip!
+          const wallU = (absLat - flatHalfW) / wallRadius;
+          const shade = THREE.MathUtils.lerp(0.81, 0.94, wallU);
+          colors.push(shade * 0.97, shade * 1.0, Math.min(1, shade * 1.05));
+        } else if (absLat <= lipLat + deckW) {
+          // Top coping snow deck
+          colors.push(0.92, 0.94, 0.98);
+        } else {
+          // Outer snow embankment blending back to mountainside
+          colors.push(0.82, 0.86, 0.92);
+        }
+      }
+    }
+
+    const row = segW + 1;
+    for (let iz = 0; iz < segL; iz++) {
+      for (let ix = 0; ix < segW; ix++) {
+        const a = iz * row + ix;
+        const b = a + 1;
+        const c = a + row;
+        const d = c + 1;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+
+    const pipeNormal = this.terrain.snowNormalMap ? this.terrain.snowNormalMap.clone() : null;
+    if (pipeNormal) {
+      pipeNormal.repeat.set(0.06, 0.06);
+      pipeNormal.needsUpdate = true;
+    }
+
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: isNatural ? 0.94 : 0.84,
+      metalness: 0.0,
+      normalMap: pipeNormal,
+      normalScale: new THREE.Vector2(0.4, 0.4),
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+
+    // For competition Olympic Superpipes (天山天池 U型单板道), add top-deck FIS safety flags & drop-in archway!
+    if (!isNatural) {
+      const deckFenceOffset = lipLat + deckW * 0.72;
+      const postMat = new THREE.MeshStandardMaterial({ color: 0x1e80e0, roughness: 0.35 });
+      const bannerMat = new THREE.MeshStandardMaterial({
+        color: 0xe63b2e,
+        roughness: 0.45,
+        side: THREE.DoubleSide,
+      });
+      const postGeo = new THREE.CylinderGeometry(0.05, 0.055, 2.2, 6);
+      for (let iz = 4; iz < segL - 4; iz += 4) {
+        const sp = spine[iz];
+        for (const side of [-1, 1]) {
+          const px = sp.x + sp.rx * deckFenceOffset * side;
+          const pz = sp.z + sp.rz * deckFenceOffset * side;
+          const py = sp.y - floorDrop + wallHeight;
+          const post = new THREE.Mesh(postGeo, postMat);
+          post.position.set(px, py + 0.95, pz);
+          post.castShadow = true;
+          this.group.add(post);
+        }
+      }
+      // Competition top-deck safety banner ribbon along both outer decks
+      for (const side of [-1, 1]) {
+        const bPos: number[] = [];
+        const bIdx: number[] = [];
+        let k = 0;
+        for (let iz = 4; iz <= segL - 4; iz += 2) {
+          const sp = spine[iz];
+          const px = sp.x + sp.rx * deckFenceOffset * side;
+          const pz = sp.z + sp.rz * deckFenceOffset * side;
+          const py = sp.y - floorDrop + wallHeight;
+          bPos.push(px, py + 0.25, pz);
+          bPos.push(px, py + 1.35, pz);
+          if (k > 0) {
+            const p0 = (k - 1) * 2;
+            const p1 = p0 + 1;
+            const p2 = k * 2;
+            const p3 = p2 + 1;
+            bIdx.push(p0, p2, p1, p1, p2, p3);
+          }
+          k++;
+        }
+        if (bIdx.length > 0) {
+          const bGeo = new THREE.BufferGeometry();
+          bGeo.setAttribute('position', new THREE.Float32BufferAttribute(bPos, 3));
+          bGeo.setIndex(bIdx);
+          bGeo.computeVertexNormals();
+          const bMesh = new THREE.Mesh(bGeo, bannerMat);
+          this.group.add(bMesh);
+        }
+      }
+
+      // Drop-in Start Archway right at the top of the U-pipe!
+      const s0 = spine[Math.min(3, spine.length - 1)];
+      const archG = new THREE.Group();
+      archG.position.set(s0.x, s0.y - floorDrop * 0.4, s0.z);
+      archG.rotation.y = Math.atan2(s0.fx, s0.fz);
+      const pillarMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.4 });
+      const barMat = new THREE.MeshStandardMaterial({ color: 0x1e80e0, roughness: 0.35 });
+      for (const sx of [-flatHalfW - 1.8, flatHalfW + 1.8]) {
+        const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 6.2, 8), pillarMat);
+        pil.position.set(sx, 2.9, 0);
+        pil.castShadow = true;
+        archG.add(pil);
+      }
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry((flatHalfW + 2.1) * 2, 0.85, 0.35), barMat);
+      topBar.position.set(0, 5.8, 0);
+      topBar.castShadow = true;
+      archG.add(topBar);
+      this.group.add(archG);
+    }
+  }
+
+  /** Used by ResortBuilder so NO guardrail fence, tree, or cannon can EVER intersect a kicker, halfpipe, or rail! */
   public isNearFeature(x: number, z: number, pad = 3.5): boolean {
+    for (let i = 0; i < this.halfpipes.length; i++) {
+      const hp = this.halfpipes[i];
+      if (x < hp.minX - pad || x > hp.maxX + pad || z < hp.minZ - pad || z > hp.maxZ + pad) continue;
+      const proj = this.projectOnHalfpipe(hp, x, z);
+      if (proj && Math.abs(proj.lat) < hp.flatHalfW + hp.wallRadius + hp.deckW + hp.outerBermW * 0.65 + pad) {
+        return true;
+      }
+    }
     for (let i = 0; i < this.kickers.length; i++) {
       const k = this.kickers[i];
       if (Math.abs(x - k.cx) > 36 || Math.abs(z - k.cz) > 36) continue;

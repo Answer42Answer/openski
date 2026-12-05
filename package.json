@@ -1,7 +1,24 @@
 {
-  "name": "jiangjunshan-ski-sim",
-  "private": true,
+  "name": "openski",
+  "private": false,
   "version": "1.0.0",
+  "description": "OpenSki — Open-source 3D real-DEM alpine ski resort simulator powered by satellite elevation data, OpenStreetMap pistes & lifts, and live weather telemetry.",
+  "license": "MIT",
+  "homepage": "https://answer42answer.github.io/openski/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Answer42Answer/openski.git"
+  },
+  "keywords": [
+    "openski",
+    "ski-simulator",
+    "threejs",
+    "webgl",
+    "dem",
+    "openstreetmap",
+    "alpine",
+    "3d-map"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite --port 5173 --host",

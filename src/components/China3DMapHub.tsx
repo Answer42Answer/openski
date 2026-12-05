@@ -783,7 +783,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         <div className={`game-surface border-l-[3px] border-l-[#e63b2e] ${compact ? 'px-2.5 py-1' : 'px-3.5 py-2'} flex items-center gap-3 pointer-events-auto shadow-xl shrink-0`}>
           <div>
             <div className={`${compact ? 'text-[11px] tracking-[0.08em]' : 'text-[14px] tracking-[0.16em]'} font-bold text-white uppercase leading-none flex items-center gap-1.5 whitespace-nowrap`}>
-              <span>{compact ? '中国 3D 雪场版图' : '中国实景滑雪版图 · CHINA 3D ALPINE ATLAS'}</span>
+              <span>{compact ? 'OPENSKI · 3D 雪场' : 'OPENSKI · 开源 3D 实景滑雪版图'}</span>
               <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white text-[9px] font-mono tracking-widest">
                 新疆全境点亮
               </span>

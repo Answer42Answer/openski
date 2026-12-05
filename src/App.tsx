@@ -276,7 +276,7 @@ export function App() {
       }
     );
     engineRef.current = engine;
-    document.title = `${activeResortMeta.name} · 中国 3D 实景滑雪模拟`;
+    document.title = `${activeResortMeta.name} · OpenSki`;
 
     engine.init().catch((err) => {
       console.error(`Failed to initialize ${activeResortMeta.name}:`, err);
@@ -323,7 +323,7 @@ export function App() {
   );
 
   const handleReturnToAtlas = useCallback(() => {
-    document.title = '中国 3D 实景滑雪场模拟器 · 新疆全境点亮 | China 3D Alpine Ski Simulator';
+    document.title = 'OpenSki — Open-Source 3D Alpine Ski Simulator | 开源 3D 实景滑雪场模拟器';
     setScreen('atlas');
   }, []);
 

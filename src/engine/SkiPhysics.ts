@@ -254,9 +254,17 @@ export class SkiPhysics {
       }
     }
     const p0 = pts[idx];
-    // Smooth 2-segment downhill look-ahead (~20m) so rider faces dead-straight down the true trail centerline!
-    const lookIdx = Math.min(pts.length - 1, idx + (pts.length > 6 ? 2 : 1));
-    const pLook = pts[lookIdx];
+    // On straight runs look 2 segments ahead; on tight S-bends/switchbacks align squarely down the immediate lane (idx -> idx + 1)!
+    const p1 = pts[Math.min(pts.length - 1, idx + 1)];
+    const p2 = pts[Math.min(pts.length - 1, idx + 2)];
+    const d1x = p1[0] - p0[0];
+    const d1z = p1[2] - p0[2];
+    const d2x = p2[0] - p1[0];
+    const d2z = p2[2] - p1[2];
+    const l1 = Math.max(0.001, Math.hypot(d1x, d1z));
+    const l2 = Math.max(0.001, Math.hypot(d2x, d2z));
+    const turnCos = (d1x * d2x + d1z * d2z) / (l1 * l2);
+    const pLook = pts.length > 6 && turnCos > 0.88 ? p2 : p1;
 
     this.pos.set(p0[0], this.terrain.getHeight(p0[0], p0[2]), p0[2]);
     const dx = pLook[0] - p0[0];

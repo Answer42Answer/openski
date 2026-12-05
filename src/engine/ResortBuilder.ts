@@ -202,7 +202,7 @@ export class ResortBuilder {
     const blueFenceBuf = { pos: [] as number[], uv: [] as number[], idx: [] as number[], vertCount: 0 };
 
     const buildFenceRibbon = (pts: THREE.Vector3[], mat: THREE.MeshStandardMaterial) => {
-      if (pts.length < 10) return; // NEVER emit short orphan floating fence scraps (< ~60m)!
+      if (pts.length < 4) return; // Allow crisp ~24m+ S-bend guardrail runs while filtering tiny orphan scraps
       const height = 1.62;
       const buf = mat === orangeNetMat ? orangeFenceBuf : blueFenceBuf;
       const baseVert = buf.vertCount;
@@ -231,20 +231,17 @@ export class ResortBuilder {
     };
 
     // Dense 6m spatial corridor index covering ALL trails (including snow_park & backcountry!)
-    // Tracks normalized curve parameter `t` & `trailLen` so tight switchbacks (e.g. Silk Road Maimaiti) NEVER fence across themselves!
+    // Tracks exact curve distance `distM` so tight S-bend switchbacks (like Silk Road Maimaiti) keep realistic
+    // side guardrails along BOTH flanks without EVER cutting across the skiable lane or boxing the skier in!
     const corrCell = 48;
-    type CorrPt = { trailId: string; x: number; z: number; r2: number; selfR2: number; t: number; trailLen: number };
+    type CorrPt = { trailId: string; x: number; z: number; r2: number; distM: number };
     const corrGrid = new Map<string, CorrPt[]>();
-    const trailStartPoints: { x: number; z: number }[] = [];
     for (const tr of trails) {
       if (tr.points.length < 2) continue;
-      trailStartPoints.push({ x: tr.points[0][0], z: tr.points[0][2] });
       const tCurve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const steps = Math.max(10, Math.floor(tr.length / 6.0));
-      const r = Math.min(30, Math.max(19, tr.width * 0.56)) + 9.0;
+      const r = Math.min(28, Math.max(16, tr.width * 0.48)) + 5.0;
       const r2 = r * r;
-      const selfHalf = Math.min(26, Math.max(15, tr.width * 0.48)) - 1.5;
-      const selfR2 = selfHalf * selfHalf;
       for (let s = 0; s <= steps; s++) {
         const frac = s / steps;
         const pt = tCurve.getPointAt(frac);
@@ -256,22 +253,49 @@ export class ResortBuilder {
           list = [];
           corrGrid.set(key, list);
         }
-        list.push({ trailId: tr.id, x: pt.x, z: pt.z, r2, selfR2, t: frac, trailLen: tr.length });
+        list.push({ trailId: tr.id, x: pt.x, z: pt.z, r2, distM: frac * tr.length });
       }
     }
 
-    // Helper: ensure NO fence or marker pole EVER slices across ANY intersecting trail, tight switchback of itself, snow park, or trailhead spawn!
-    const crossesOtherTrail = (selfId: string, selfT: number, fx: number, fz: number): boolean => {
-      // Keep every trailhead drop-in apron (24m radius around start) 100% open and fence-free!
-      for (let i = 0; i < trailStartPoints.length; i++) {
-        const sp = trailStartPoints[i];
-        const sdx = sp.x - fx;
-        const sdz = sp.z - fz;
-        if (sdx * sdx + sdz * sdz < 24 * 24) return true;
+    // Helper 1: Detect when a trail folds tightly back onto itself on THIS side (interior of a switchback/S-bend)
+    // -> Suppress ONLY interior dividing fences between adjacent switchback legs, while keeping 100% of the
+    // real outer-flank B-net guardrails curving cleanly along both outer sides of the S-bend!
+    const isInteriorSwitchbackFold = (
+      selfId: string,
+      selfDistM: number,
+      px: number,
+      pz: number,
+      sx: number,
+      sz: number,
+      baseHalfW: number
+    ): boolean => {
+      const cx = Math.floor(px / corrCell);
+      const cz = Math.floor(pz / corrCell);
+      const maxFoldDist = baseHalfW * 2.15;
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const list = corrGrid.get(`${cx + ox},${cz + oz}`);
+          if (!list) continue;
+          for (let k = 0; k < list.length; k++) {
+            const c = list[k];
+            if (c.trailId !== selfId) continue;
+            if (Math.abs(c.distM - selfDistM) < 26.0) continue;
+            const vx = c.x - px;
+            const vz = c.z - pz;
+            // Only suppress if the other fold lies strictly on THIS side of the trail
+            if (vx * sx + vz * sz <= 0) continue;
+            if (Math.hypot(vx, vz) < maxFoldDist) return true;
+          }
+        }
       }
+      return false;
+    };
 
+    // Helper 2: Ensure NO fence point EVER intrudes into ANY trail's skiable centerline (< 7.5m on self, < r on other trails)
+    const crossesOtherTrail = (selfId: string, fx: number, fz: number): boolean => {
       const cx = Math.floor(fx / corrCell);
       const cz = Math.floor(fz / corrCell);
+      const selfClear2 = 7.5 * 7.5;
       for (let ox = -1; ox <= 1; ox++) {
         for (let oz = -1; oz <= 1; oz++) {
           const list = corrGrid.get(`${cx + ox},${cz + oz}`);
@@ -280,12 +304,11 @@ export class ResortBuilder {
             const c = list[k];
             const dx = c.x - fx;
             const dz = c.z - fz;
+            const d2 = dx * dx + dz * dz;
             if (c.trailId === selfId) {
-              // Skip immediate local neighborhood along the curve, but block fences from crossing non-adjacent switchback folds!
-              if (Math.abs(c.t - selfT) * c.trailLen < 38.0) continue;
-              if (dx * dx + dz * dz < c.selfR2) return true;
+              if (d2 < selfClear2) return true;
             } else {
-              if (dx * dx + dz * dz < c.r2) return true;
+              if (d2 < c.r2) return true;
             }
           }
         }
@@ -380,14 +403,14 @@ export class ResortBuilder {
           this.group.add(gate);
         }
 
-        // Sample points densely every 6.5m along both left and right flanks so fences hug terrain cleanly with ZERO crossing/orphan scraps!
+        // Sample points densely every 6.5m along both left and right flanks so fences hug terrain & S-bends cleanly!
         const fenceSteps = Math.max(16, Math.floor(trail.length / 6.5));
         for (const sideDir of [-1, 1]) {
           let currentSegment: THREE.Vector3[] = [];
           let currentPosts: { pos: THREE.Vector3; color: THREE.Color }[] = [];
 
           const flushFenceRun = () => {
-            if (currentSegment.length >= 10) {
+            if (currentSegment.length >= 4) {
               buildFenceRibbon(currentSegment, netMat);
               for (let p = 0; p < currentPosts.length; p++) {
                 postTransforms.push(currentPosts[p]);
@@ -403,25 +426,37 @@ export class ResortBuilder {
             const tan = curve.getTangentAt(t);
             const side = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
 
-            const fx = pt.x + side.x * halfW * sideDir;
-            const fz = pt.z + side.z * halfW * sideDir;
+            const sx = side.x * sideDir;
+            const sz = side.z * sideDir;
+            // Suppress ONLY interior dividing fences between tightly folded switchback legs; keep outer flanks 100% intact!
+            if (isInteriorSwitchbackFold(trail.id, t * trail.length, pt.x, pt.z, sx, sz, halfW)) {
+              flushFenceRun();
+              continue;
+            }
+            const fx = pt.x + sx * halfW;
+            const fz = pt.z + sz * halfW;
             const fy = this.terrain.getBaseHeight(fx, fz);
 
-            // Keep ALL trail intersections, tight switchbacks, Snow Parks & Kickers/Rails 100% clear of guardrails!
+            // Prevent sudden hairpin chord jumps across the inside apex of sharp 150° switchbacks!
             const prevPt = currentSegment.length > 0 ? currentSegment[currentSegment.length - 1] : null;
+            const chordTooLong = prevPt ? Math.hypot(fx - prevPt.x, fz - prevPt.z) > 15.5 : false;
             const midCross = prevPt
-              ? crossesOtherTrail(trail.id, t, (prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5) ||
+              ? crossesOtherTrail(trail.id, (prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5) ||
+                crossesOtherTrail(trail.id, prevPt.x * 0.75 + fx * 0.25, prevPt.z * 0.75 + fz * 0.25) ||
+                crossesOtherTrail(trail.id, prevPt.x * 0.25 + fx * 0.75, prevPt.z * 0.25 + fz * 0.75) ||
                 this.park.isNearFeature((prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5, 12.0)
               : false;
             const openJunction =
-              s <= 3 ||
-              crossesOtherTrail(trail.id, t, fx, fz) ||
+              crossesOtherTrail(trail.id, fx, fz) ||
               this.park.isNearFeature(fx, fz, 12.0) ||
               midCross;
 
             if (openJunction) {
               flushFenceRun();
               continue;
+            }
+            if (chordTooLong) {
+              flushFenceRun();
             }
 
             currentSegment.push(new THREE.Vector3(fx, fy, fz));
@@ -436,8 +471,8 @@ export class ResortBuilder {
 
             // FIS Trail-Edge Marker Poles (left=Red, right=Blue) every ~26m just inside groomed piste shoulder
             if (s % 4 === 2) {
-              const mx = pt.x + side.x * (halfW - 1.35) * sideDir;
-              const mz = pt.z + side.z * (halfW - 1.35) * sideDir;
+              const mx = pt.x + sx * Math.max(4.5, halfW - 1.35);
+              const mz = pt.z + sz * Math.max(4.5, halfW - 1.35);
               const my = this.terrain.getBaseHeight(mx, mz);
               edgeMarkerTransforms.push({
                 pos: new THREE.Vector3(mx, my, mz),

@@ -215,26 +215,24 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.085;
+    controls.dampingFactor = 0.10;
     controls.enableZoom = false; // Handled smoothly by unified MacBook trackpad pinch + mouse wheel controller
     controls.screenSpacePanning = false; // Always pan parallel to China's terrain plane
-    controls.rotateSpeed = 0.72;
-    controls.panSpeed = 1.0;
+    controls.rotateSpeed = 0.48;
+    controls.panSpeed = 0.65;
     controls.maxPolarAngle = Math.PI * 0.45;
     controls.minPolarAngle = 0.18;
     controls.minDistance = 9;
     controls.maxDistance = 120;
     controls.target.set(-2.0, 0, 2.0);
 
-    // MacBook Trackpad & Mouse Ergonomic Gesture Controller:
-    // - Two-finger slide on trackpad -> Silky horizontal map pan (横移/前后平移) with inertia
-    // - Option/Shift + Two-finger slide -> Smooth 3D orbit rotate & tilt
-    // - Two-finger pinch (ctrlKey) or discrete mouse wheel -> Smooth proportional zoom
-    let panVelX = 0;
-    let panVelZ = 0;
-    let zoomVel = 0;
-    let orbitVelTheta = 0;
-    let orbitVelPhi = 0;
+    // MacBook Trackpad & Mouse Ergonomic Gesture Controller (1:1 Apple Maps feel — NO double-inertia overshoot!):
+    // macOS trackpad wheel events already include native momentum, so we apply crisp, calm direct deltas!
+    let pendingPanX = 0;
+    let pendingPanZ = 0;
+    let pendingZoom = 0;
+    let pendingOrbitTheta = 0;
+    let pendingOrbitPhi = 0;
     let lastTrackpadTs = 0;
     const tmpFwd = new THREE.Vector3();
     const tmpRight = new THREE.Vector3();
@@ -254,8 +252,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       const absY = Math.abs(e.deltaY);
 
       if (e.ctrlKey) {
-        // Native macOS trackpad pinch-to-zoom!
-        zoomVel += THREE.MathUtils.clamp(e.deltaY, -60, 60) * 0.012;
+        // Native macOS trackpad pinch-to-zoom (calm, accurate, zero runaway)
+        pendingZoom += THREE.MathUtils.clamp(e.deltaY, -35, 35) * 0.0065;
         return;
       }
 
@@ -270,52 +268,49 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       const isTrackpad = !isDiscreteMouseWheel && (e.deltaMode === 0 || absX > 0);
       if (isTrackpad) {
         lastTrackpadTs = now;
+        const dxClamped = THREE.MathUtils.clamp(e.deltaX, -80, 80);
+        const dyClamped = THREE.MathUtils.clamp(e.deltaY, -80, 80);
         if (e.altKey || e.shiftKey) {
-          // Option/Shift + two-finger slide -> smooth 3D orbit rotation & pitch
-          orbitVelTheta -= e.deltaX * 0.0028;
-          orbitVelPhi -= e.deltaY * 0.0022;
+          // Option/Shift + two-finger slide -> gentle 3D orbit rotation & tilt
+          pendingOrbitTheta -= dxClamped * 0.0032;
+          pendingOrbitPhi -= dyClamped * 0.0024;
         } else {
-          // Standard MacBook two-finger slide -> silky distance-scaled map panning (横移拖拽!)
+          // Standard MacBook two-finger slide -> calm 1:1 Apple Maps horizontal panning!
           const dist = camera.position.distanceTo(controls.target);
-          const scale = dist * 0.00135;
-          panVelX += e.deltaX * scale;
-          panVelZ += e.deltaY * scale;
+          const scale = dist * 0.00085;
+          pendingPanX += dxClamped * scale;
+          pendingPanZ += dyClamped * scale;
         }
       } else {
         // Standard mouse scroll wheel -> smooth zoom
         const normDelta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-        zoomVel += THREE.MathUtils.clamp(normDelta, -180, 180) * 0.0026;
+        pendingZoom += THREE.MathUtils.clamp(normDelta, -140, 140) * 0.0014;
       }
     };
     renderer.domElement.addEventListener('pointerdown', stopAutoFly);
     renderer.domElement.addEventListener('wheel', onWheelGesture, { passive: false, capture: true });
 
-    // Bright 3-Point Alpine Daylight-Cartographic Lighting (eliminates dark/black look!)
-    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x3b5d8a, 1.65);
+    // Bright Daylight-Cartographic Lighting for Natural Satellite Biomes (forests, deserts, plateaus & snow peaks!)
+    const hemi = new THREE.HemisphereLight(0xf4f9ff, 0x3b587a, 1.35);
     scene.add(hemi);
 
-    const dirLight = new THREE.DirectionalLight(0xfffaf0, 2.15);
-    dirLight.position.set(-32, 58, 36);
+    const dirLight = new THREE.DirectionalLight(0xfffaf0, 1.85);
+    dirLight.position.set(-34, 62, 34);
     scene.add(dirLight);
 
-    const eastFillLight = new THREE.DirectionalLight(0xa5d8ff, 1.15);
+    const eastFillLight = new THREE.DirectionalLight(0xbce0ff, 0.85);
     eastFillLight.position.set(46, 42, -18);
     scene.add(eastFillLight);
-
-    const xjSpot = new THREE.PointLight(0x7dd3fc, 28, 72, 1.2);
-    const [xjx, xjz] = lonLatToMapXZ(85.5, 43.8);
-    xjSpot.position.set(xjx, 18, xjz);
-    scene.add(xjSpot);
 
     // Subtle luminous ocean plane + crisp cartographic lat/lon grid covering Mainland, Taiwan & South China Sea
     const oceanGeo = new THREE.PlaneGeometry(240, 240);
     oceanGeo.rotateX(-Math.PI / 2);
-    const oceanMat = new THREE.MeshBasicMaterial({ color: 0x18304f });
+    const oceanMat = new THREE.MeshBasicMaterial({ color: 0x163252 });
     const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
     oceanMesh.position.set(2, -0.08, 12);
     scene.add(oceanMesh);
 
-    const grid = new THREE.GridHelper(220, 55, 0x355c8a, 0x223e63);
+    const grid = new THREE.GridHelper(220, 55, 0x2c527a, 0x1e3c5e);
     grid.position.set(2, -0.05, 12);
     scene.add(grid);
 
@@ -337,8 +332,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     let cancelled = false;
 
     const buildRealSatelliteMap = async () => {
-      // Load 1024x768 Ultra-Sharp AWS S3 Terrarium Satellite DEM + Baked Hillshade Albedo Texture + Mask!
-      const [meta, demBuf, maskImg, albedoImg] = await Promise.all([
+      // Load 1024x768 Ultra-Sharp AWS S3 Terrarium Satellite DEM + Mask (biome texture is synthesized live from real DEM!)
+      const [meta, demBuf, maskImg] = await Promise.all([
         fetch(assetUrl('/data/china_relief_meta.json')).then((r) => r.json() as Promise<ChinaReliefMeta>),
         fetch(assetUrl('/data/china_relief_dem.bin')).then((r) => r.arrayBuffer()),
         new Promise<HTMLImageElement>((resolve, reject) => {
@@ -347,13 +342,6 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           im.onload = () => resolve(im);
           im.onerror = reject;
           im.src = assetUrl('/data/china_relief_mask.png');
-        }),
-        new Promise<HTMLImageElement>((resolve, reject) => {
-          const im = new Image();
-          im.crossOrigin = 'anonymous';
-          im.onload = () => resolve(im);
-          im.onerror = reject;
-          im.src = assetUrl('/data/china_relief_albedo.png');
         }),
       ]);
       if (cancelled) return;
@@ -366,29 +354,191 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       ctx.drawImage(maskImg, 0, 0);
       const maskRgba = ctx.getImageData(0, 0, meta.width, meta.height).data;
 
-      // Perceptual daylight lift on china_relief_albedo.png (lifts dark slate [46,66,96] -> bright luminous alpine relief!)
-      const liftCanvas = document.createElement('canvas');
-      liftCanvas.width = albedoImg.width;
-      liftCanvas.height = albedoImg.height;
-      const lCtx = liftCanvas.getContext('2d')!;
-      lCtx.drawImage(albedoImg, 0, 0);
-      const imgData = lCtx.getImageData(0, 0, liftCanvas.width, liftCanvas.height);
-      const px = imgData.data;
-      for (let i = 0; i < px.length; i += 4) {
-        const r = px[i] / 255;
-        const g = px[i + 1] / 255;
-        const b = px[i + 2] / 255;
-        // Gamma lift + clean alpine luminance floor so lowlands & ridges are bright and legible
-        const lr = Math.min(1, Math.pow(r, 0.62) * 1.18 + 0.14);
-        const lg = Math.min(1, Math.pow(g, 0.62) * 1.20 + 0.17);
-        const lb = Math.min(1, Math.pow(b, 0.62) * 1.20 + 0.20);
-        px[i] = Math.round(lr * 255);
-        px[i + 1] = Math.round(lg * 255);
-        px[i + 2] = Math.round(lb * 255);
-      }
-      lCtx.putImageData(imgData, 0, 0);
+      // Synthesize Realistic Physical Geography Biome Albedo directly from the 1024x768 Satellite DEM + (lon, lat):
+      // - Lush emerald forests & valleys in South/East/Central China, Hainan & Taiwan (ZERO fake lowland snow!)
+      // - Golden Taklamakan / Junggar / Gobi / Qaidam deserts & arid steppe basins
+      // - Warm terracotta-ochre Loess Plateau & golden-brown Qinghai-Tibet high plateau tundra
+      // - Boreal pine forests in Northeast China & Xinjiang river valleys
+      // - Crisp glacier-white SNOW ONLY on real snow-line mountains (Altai, Tianshan, Kunlun, Himalayas, Changbai peaks)!
+      const mw = meta.width;
+      const mh = meta.height;
+      const biomeCanvas = document.createElement('canvas');
+      biomeCanvas.width = mw;
+      biomeCanvas.height = mh;
+      const bCtx = biomeCanvas.getContext('2d')!;
+      const biomeImg = bCtx.createImageData(mw, mh);
+      const bPx = biomeImg.data;
 
-      const albedoTex = new THREE.CanvasTexture(liftCanvas);
+      const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+      const smoothstep = (e0: number, e1: number, x: number) => {
+        const t = clamp01((x - e0) / (e1 - e0));
+        return t * t * (3 - 2 * t);
+      };
+      const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+      const gauss2D = (lon: number, lat: number, cx: number, cy: number, sx: number, sy: number) => {
+        const dx = (lon - cx) / sx;
+        const dy = (lat - cy) / sy;
+        return Math.exp(-0.5 * (dx * dx + dy * dy));
+      };
+
+      const lonSpan = meta.lonMax - meta.lonMin;
+      const latSpan = meta.latMax - meta.latMin;
+
+      for (let y = 0; y < mh; y++) {
+        const vNorm = y / (mh - 1);
+        const lat = meta.latMax - vNorm * latSpan;
+        const rowOffset = y * mw;
+        const yUp = Math.max(0, y - 1) * mw;
+        const yDn = Math.min(mh - 1, y + 1) * mw;
+
+        for (let x = 0; x < mw; x++) {
+          const idx = rowOffset + x;
+          const p4 = idx * 4;
+          const inChina = maskRgba[p4] / 255;
+          const inLake = maskRgba[p4 + 2] / 255;
+
+          if (inChina < 0.12) {
+            bPx[p4] = 22;
+            bPx[p4 + 1] = 50;
+            bPx[p4 + 2] = 82;
+            bPx[p4 + 3] = 255;
+            continue;
+          }
+
+          const lon = meta.lonMin + (x / (mw - 1)) * lonSpan;
+          const elev = (u16[idx] / 65535.0) * meta.maxElev;
+
+          // Real satellite DEM hillshade from central differences (crisp NW alpine sunlight!)
+          const hL = (u16[rowOffset + Math.max(0, x - 1)] / 65535.0) * meta.maxElev;
+          const hR = (u16[rowOffset + Math.min(mw - 1, x + 1)] / 65535.0) * meta.maxElev;
+          const hU = (u16[yUp + x] / 65535.0) * meta.maxElev;
+          const hD = (u16[yDn + x] / 65535.0) * meta.maxElev;
+          const gx = (hR - hL) * 0.00115;
+          const gy = (hD - hU) * 0.00115;
+          const invLen = 1.0 / Math.sqrt(gx * gx + gy * gy + 1.0);
+          const nx = -gx * invLen;
+          const ny = -gy * invLen;
+          const nz = invLen;
+          const slope = 1.0 - nz;
+          // Sun from NW-W (-0.58, -0.42, 0.70)
+          const shade = clamp01(nx * -0.58 + ny * -0.42 + nz * 0.70);
+          const hill = 0.76 + shade * 0.44;
+
+          // Subtle deterministic organic micro-variation (prevents flat plastic zones)
+          const micro =
+            (Math.sin(lon * 5.7 + lat * 4.3) * 0.5 + Math.cos(lon * 11.3 - lat * 9.1) * 0.5) * 0.04;
+
+          // 1. Base humid vegetation green (subtropical emerald in south -> olive-pine in north)
+          const northT = smoothstep(23.0, 48.0, lat);
+          let r = lerp(52, 74, northT);
+          let g = lerp(132, 118, northT);
+          let b = lerp(74, 72, northT);
+
+          // Forested hills in humid East/South/Southwest/Taiwan/Hainan & Northeast Changbai/Khingan
+          const forestHill = smoothstep(260, 1450, elev) * (1.0 - smoothstep(2600, 3800, elev));
+          r = lerp(r, 44, forestHill * 0.48);
+          g = lerp(g, 96, forestHill * 0.44);
+          b = lerp(b, 58, forestHill * 0.42);
+
+          // North China & Northeast fertile plains (gentle warm sage-olive)
+          const northPlain =
+            smoothstep(32.5, 36.5, lat) *
+            (1.0 - smoothstep(46.0, 50.0, lat)) *
+            smoothstep(112.0, 117.0, lon) *
+            (1.0 - smoothstep(180, 520, elev));
+          r = lerp(r, 118, northPlain * 0.48);
+          g = lerp(g, 138, northPlain * 0.42);
+          b = lerp(b, 84, northPlain * 0.42);
+
+          // 2. Authentic Arid Deserts, Gobi, Loess Plateau & Dry Basins!
+          // Taklamakan Desert (Tarim Basin)
+          const taklamakan =
+            gauss2D(lon, lat, 83.2, 39.2, 5.6, 2.35) * (1.0 - smoothstep(1450, 2100, elev));
+          // Junggar / Gurbantünggüt Basin (Northern Xinjiang)
+          const junggar =
+            gauss2D(lon, lat, 86.8, 45.2, 3.6, 1.55) * (1.0 - smoothstep(950, 1450, elev));
+          // Badain Jaran / Tengger / Gobi / Hexi / Inner Mongolia Steppe
+          const gobi =
+            gauss2D(lon, lat, 101.5, 40.6, 7.8, 3.1) * (1.0 - smoothstep(1950, 2900, elev));
+          // Qaidam Basin
+          const qaidam =
+            gauss2D(lon, lat, 94.8, 37.3, 3.1, 1.35) * (1.0 - smoothstep(3200, 3950, elev));
+
+          const desertMix = clamp01(Math.max(taklamakan * 1.25, junggar * 0.92, gobi * 0.88, qaidam * 0.95));
+          // Golden desert sand & warm Gobi ochre
+          r = lerp(r, 206, desertMix);
+          g = lerp(g, 174, desertMix);
+          b = lerp(b, 122, desertMix);
+
+          // Loess Plateau (Shaanxi / Shanxi / Gansu)
+          const loess =
+            gauss2D(lon, lat, 108.5, 36.8, 3.8, 2.2) *
+            smoothstep(650, 1150, elev) *
+            (1.0 - smoothstep(1950, 2600, elev));
+          r = lerp(r, 176, loess * 0.65);
+          g = lerp(g, 148, loess * 0.60);
+          b = lerp(b, 102, loess * 0.58);
+
+          // Inner Mongolia Steppe grassland
+          const steppe =
+            gauss2D(lon, lat, 114.5, 43.2, 6.2, 2.5) * (1.0 - smoothstep(1400, 2000, elev));
+          r = lerp(r, 146, steppe * 0.55);
+          g = lerp(g, 154, steppe * 0.50);
+          b = lerp(b, 98, steppe * 0.50);
+
+          // 3. High-Altitude Alpine Rock & Qinghai-Tibet Plateau Tundra (brown-olive / slate-tan rock, NOT all white!)
+          const plateauSteppe =
+            smoothstep(2900, 4150, elev) * (1.0 - smoothstep(4950, 5600, elev));
+          r = lerp(r, 152, plateauSteppe * 0.72);
+          g = lerp(g, 140, plateauSteppe * 0.68);
+          b = lerp(b, 116, plateauSteppe * 0.64);
+
+          // Exposed alpine granite ridges on steep slopes above 2200m
+          const rockReveal = smoothstep(0.06, 0.22, slope) * smoothstep(1600, 3200, elev);
+          r = lerp(r, 124, rockReveal * 0.58);
+          g = lerp(g, 122, rockReveal * 0.58);
+          b = lerp(b, 126, rockReveal * 0.58);
+
+          // 4. REAL Latitude-Dependent Snowline — ONLY snow where snow genuinely falls & stays!
+          // - Altai (47°N): winter snow > 1,350m (valleys remain forest/steppe)
+          // - Tianshan (43°N): snow > 2,250m (Ili meadows stay green, desert stays golden!)
+          // - Changbai / Khingan (42-50°N, east): snow caps > 1,300m
+          // - Kunlun / Qilian / Tibet / Hengduan (28-38°N): permanent snow peaks > 4,650m
+          // - South China / Hainan / Taiwan (< 26°N): ZERO snow (snowline > 4,400m)
+          let snowLine = 4850;
+          if (lat > 38.5) {
+            const highLatT = smoothstep(38.5, 48.0, lat);
+            snowLine = lerp(3400, 1300, highLatT);
+          } else if (lat > 28.0) {
+            snowLine = lerp(4950, 4450, smoothstep(28.0, 38.5, lat));
+          } else {
+            snowLine = 4900; // Tropical/subtropical South China, Hainan & Taiwan stay lush green!
+          }
+          // Gentle winter snow dusting on northernmost Greater Khingan & Altai highlands only
+          const snowAmt = smoothstep(snowLine, snowLine + 850, elev);
+          r = lerp(r, 240, snowAmt * 0.92);
+          g = lerp(g, 246, snowAmt * 0.93);
+          b = lerp(b, 254, snowAmt * 0.95);
+
+          // 5. Major Alpine & Freshwater Lakes (Sapphire blue: Qinghai, Sayram, Namtso, Poyang, Dongting, Taihu)
+          if (inLake > 0.25) {
+            const lk = smoothstep(0.25, 0.72, inLake);
+            r = lerp(r, 42, lk);
+            g = lerp(g, 126, lk);
+            b = lerp(b, 198, lk);
+          }
+
+          // Apply real satellite DEM hillshade + subtle organic grain
+          const mult = hill * (1.0 + micro);
+          bPx[p4] = Math.min(255, Math.max(0, Math.round(r * mult)));
+          bPx[p4 + 1] = Math.min(255, Math.max(0, Math.round(g * mult)));
+          bPx[p4 + 2] = Math.min(255, Math.max(0, Math.round(b * mult)));
+          bPx[p4 + 3] = 255;
+        }
+      }
+      bCtx.putImageData(biomeImg, 0, 0);
+
+      const albedoTex = new THREE.CanvasTexture(biomeCanvas);
       albedoTex.colorSpace = THREE.SRGBColorSpace;
       albedoTex.anisotropy = Math.min(mobilePerf ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
       albedoTex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -481,8 +631,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       const reliefMat = new THREE.MeshLambertMaterial({
         map: albedoTex,
         emissiveMap: albedoTex,
-        emissive: new THREE.Color(0x6da4d8),
-        emissiveIntensity: 0.34,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 0.24,
       });
       disposables.push(reliefMat);
       mapGroup.add(new THREE.Mesh(reliefGeo, reliefMat));
@@ -771,17 +921,23 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           flyActiveRef.current = false;
         }
       } else {
-        // Silky MacBook trackpad inertia for pan, pinch-zoom & Option/Shift orbit
-        const damp = Math.pow(0.0012, dt);
-        if (Math.abs(panVelX) > 1e-4 || Math.abs(panVelZ) > 1e-4) {
+        // Apply calm, direct 1:1 trackpad pan/pinch/orbit deltas (no multi-frame inertia amplification!)
+        if (Math.abs(pendingPanX) > 1e-5 || Math.abs(pendingPanZ) > 1e-5) {
           camera.getWorldDirection(tmpFwd);
           tmpFwd.y = 0;
           if (tmpFwd.lengthSq() > 1e-6) tmpFwd.normalize();
           else tmpFwd.set(0, 0, -1);
           tmpRight.set(-tmpFwd.z, 0, tmpFwd.x).normalize();
 
-          const stepX = tmpRight.x * panVelX - tmpFwd.x * panVelZ;
-          const stepZ = tmpRight.z * panVelX - tmpFwd.z * panVelZ;
+          // Smooth fraction per frame so total integral equals exactly 1.0x pendingPan!
+          const alpha = 1.0 - Math.exp(-dt * 24.0);
+          const curX = pendingPanX * alpha;
+          const curZ = pendingPanZ * alpha;
+          pendingPanX -= curX;
+          pendingPanZ -= curZ;
+
+          const stepX = tmpRight.x * curX - tmpFwd.x * curZ;
+          const stepZ = tmpRight.z * curX - tmpFwd.z * curZ;
           const nextTx = THREE.MathUtils.clamp(controls.target.x + stepX, -52, 46);
           const nextTz = THREE.MathUtils.clamp(controls.target.z + stepZ, -32, 66);
           const dx = nextTx - controls.target.x;
@@ -790,29 +946,35 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           controls.target.z = nextTz;
           camera.position.x += dx;
           camera.position.z += dz;
-
-          panVelX *= damp;
-          panVelZ *= damp;
         }
-        if (Math.abs(zoomVel) > 1e-4 || Math.abs(orbitVelTheta) > 1e-4 || Math.abs(orbitVelPhi) > 1e-4) {
+        if (
+          Math.abs(pendingZoom) > 1e-5 ||
+          Math.abs(pendingOrbitTheta) > 1e-5 ||
+          Math.abs(pendingOrbitPhi) > 1e-5
+        ) {
+          const alpha = 1.0 - Math.exp(-dt * 22.0);
+          const curZ = pendingZoom * alpha;
+          const curT = pendingOrbitTheta * alpha;
+          const curP = pendingOrbitPhi * alpha;
+          pendingZoom -= curZ;
+          pendingOrbitTheta -= curT;
+          pendingOrbitPhi -= curP;
+
           tmpOffset.copy(camera.position).sub(controls.target);
           tmpSpherical.setFromVector3(tmpOffset);
           tmpSpherical.radius = THREE.MathUtils.clamp(
-            tmpSpherical.radius * Math.exp(zoomVel),
+            tmpSpherical.radius * Math.exp(curZ),
             controls.minDistance,
             controls.maxDistance
           );
-          tmpSpherical.theta += orbitVelTheta;
+          tmpSpherical.theta += curT;
           tmpSpherical.phi = THREE.MathUtils.clamp(
-            tmpSpherical.phi + orbitVelPhi,
+            tmpSpherical.phi + curP,
             controls.minPolarAngle,
             controls.maxPolarAngle
           );
           tmpOffset.setFromSpherical(tmpSpherical);
           camera.position.copy(controls.target).add(tmpOffset);
-          zoomVel *= damp;
-          orbitVelTheta *= damp;
-          orbitVelPhi *= damp;
         }
       }
       controls.update();
@@ -1380,10 +1542,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           <rect x="0" y="0" width="100" height="128" fill="#132844" />
           {/* Subtle ocean graticule */}
           <path d="M0 32 H100 M0 64 H100 M0 96 H100 M33 0 V128 M66 0 V128" stroke="#254870" strokeWidth="0.5" opacity="0.55" />
-          {/* South China coast, Hainan & Taiwan */}
-          <path d="M0 24 Q20 26 42 22 Q64 16 82 6 L100 0 L0 0 Z" fill="#5e87b3" stroke="#bae6fd" strokeWidth="0.9" />
-          <path d="M18 33 Q24 30 28 36 Q26 43 19 42 Q15 38 18 33 Z" fill="#7aa6d2" stroke="#e0f2fe" strokeWidth="0.9" />
-          <path d="M84 11 Q89 8 90 16 Q88 24 84 22 Q82 17 84 11 Z" fill="#7aa6d2" stroke="#e0f2fe" strokeWidth="0.9" />
+          {/* South China coast, Hainan & Taiwan (natural lush subtropical emerald green!) */}
+          <path d="M0 24 Q20 26 42 22 Q64 16 82 6 L100 0 L0 0 Z" fill="#3c7c52" stroke="#a7e3bc" strokeWidth="0.9" />
+          <path d="M18 33 Q24 30 28 36 Q26 43 19 42 Q15 38 18 33 Z" fill="#468c5d" stroke="#bbf7d0" strokeWidth="0.9" />
+          <path d="M84 11 Q89 8 90 16 Q88 24 84 22 Q82 17 84 11 Z" fill="#468c5d" stroke="#bbf7d0" strokeWidth="0.9" />
           {/* Dongsha, Xisha, Zhongsha, Huangyan, Nansha, Zengmu Ansha */}
           <circle cx="57" cy="34" r="1.6" fill="#e0f2fe" />
           <circle cx="35" cy="52" r="2.2" fill="#e0f2fe" />

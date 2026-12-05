@@ -531,6 +531,12 @@ def main():
             "desc": "天山天池 5 号云杉林间平缓初级道，适合流畅换刃练习", "points": pts5,
         })
         rd["resort"]["totalTrails"] = len(rd["trails"])
+    # Ensure Tianchi base lodge sits cleanly beside the U-pipe finish plaza (~60m west, never blocking the halfpipe exit!)
+    for lm in rd.get("landmarks", []):
+        if "雪具大厅" in lm.get("name", ""):
+            lx, lz = -198.0, -455.0
+            ly = sample_elev(meta, elev, lx, lz) - meta["baseElev"]
+            lm["pos"] = [round(lx, 2), round(ly, 2), round(lz, 2)]
     rebake_piste_splat(rdir, meta, rd["trails"])
     with open(os.path.join(rdir, "resort_data.json"), "w", encoding="utf-8") as f:
         json.dump(rd, f, ensure_ascii=False)

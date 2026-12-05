@@ -87,6 +87,7 @@ export class SkiPhysics {
   private skiJumps: SkiJumpSystem | null = null;
   private onJumpInrun: SkiJumpHill | null = null;
   private jumpFlightHill: SkiJumpHill | null = null;
+  private halfpipeAir = false;
   private jumpFlightDistM = 0;
   private lastJumpLandingDistM = 0;
   private carveHoldSec = 0;
@@ -444,7 +445,8 @@ export class SkiPhysics {
     }
 
     const groundH = this.terrain.getHeight(this.pos.x, this.pos.z);
-    const inHalfpipeNow = this.park.isInsideHalfpipe(this.pos.x, this.pos.z);
+    const hpState = this.park.queryHalfpipeWall(this.pos.x, this.pos.z, this.vel.x, this.vel.z);
+    const inHalfpipeNow = Boolean(hpState?.inPipe);
     const normal = this.terrain.getNormal(this.pos.x, this.pos.z, this.normalTmp, inHalfpipeNow ? 0.75 : 2.2);
     const pisteMask = this.terrain.samplePisteMask(this.pos.x, this.pos.z);
     const onPiste = pisteMask > 0.12 || inHalfpipeNow;
@@ -679,43 +681,106 @@ export class SkiPhysics {
     this.prevJumpHeld = input.jump;
 
     if (!this.airborne) {
+      this.halfpipeAir = false;
       // Gravity projected cleanly along slope plane
       const gVec = new THREE.Vector3(0, -this.gravity, 0);
       const gDotN = gVec.dot(normal);
       const slopeAccel = gVec.clone().addScaledVector(normal, -gDotN);
-      this.vel.addScaledVector(slopeAccel, safeDt);
 
-      if (tucking && horizSpeed < (isSki ? 14.5 : 11.5)) {
-        this.vel.addScaledVector(fwd, (isSki ? 5.8 : 3.8) * safeDt);
+      if (hpState && hpState.inPipe && hpState.wallEnv > 0.25) {
+        // === AUTHENTIC OLYMPIC HALFPIPE 3D CONSERVATION-OF-ENERGY & TRANSITION PUMPING PHYSICS ===
+        // 1. Integrate full 3D velocity along the curved halfpipe surface (preserves potential <-> kinetic energy!)
+        const pipeGravityScale = hpState.onWall ? 1.06 : 1.0;
+        this.vel.addScaledVector(slopeAccel, safeDt * pipeGravityScale);
+        // Project 3D velocity cleanly onto curved wall tangent plane so vertical speed converts into horizontal wall speed!
+        const vDotN = this.vel.dot(normal);
+        this.vel.addScaledVector(normal, -vDotN);
+
+        // 2. Smooth competition iced-pipe glide & knee-pump acceleration through curved transitions
+        const speed3D = this.vel.length();
+        if (braking <= 0.1 && speed3D > 1.0) {
+          // Riding down the wall transition or pumping across flat bottom builds rhythmic Olympic amplitude (45-68 km/h)!
+          let pumpAccel = 0;
+          if (hpState.onWall && hpState.outwardSpeed < -0.8 && speed3D < 18.5) {
+            pumpAccel = (tucking ? 3.0 : 2.1) * hpState.wallEnv;
+          } else if (!hpState.onWall && tucking && speed3D < 15.5) {
+            pumpAccel = 2.0;
+          } else if (tucking && speed3D < 13.0) {
+            pumpAccel = 1.4;
+          }
+          if (pumpAccel > 0) {
+            this.vel.addScaledVector(this.vel, (pumpAccel * safeDt) / speed3D);
+          }
+        }
+
+        // 3. Soft edge steering in the pipe: rider steers smoothly without stalling sideways on 60° walls!
+        const vFwdP = this.vel.x * fwd.x + this.vel.z * fwd.z;
+        const vLatP = this.vel.x * right.x + this.vel.z * right.z;
+        const wallSoftness = hpState.onWall ? THREE.MathUtils.lerp(1.0, 0.28, hpState.wallU) : 0.85;
+        const pipeEdgeGrip = (braking > 0.1 ? 2.2 : isSki ? 4.8 : 4.2) * wallSoftness;
+        const newLatP = vLatP * Math.exp(-pipeEdgeGrip * safeDt);
+        const carveCarry = Math.abs(vLatP - newLatP) * (braking > 0.1 ? 0.0 : 0.55);
+        let newFwdP = vFwdP + (vFwdP >= 0 ? carveCarry : -carveCarry * 0.4);
+
+        // Authentic sculpted-snow halfpipe glide + aerodynamic drag (keeps Olympic 45-68 km/h rhythm -> 5-7 big hits per run!)
+        const pipeMu = hpState.isNatural ? 0.024 : 0.011;
+        const pipeSpeedNow = Math.hypot(newFwdP, newLatP);
+        const pipeDecel = pipeMu * this.gravity + 0.0014 * pipeSpeedNow * pipeSpeedNow + braking * 14.5;
+        if (newFwdP >= 0) newFwdP = Math.max(0, newFwdP - pipeDecel * safeDt);
+        else newFwdP = Math.min(0, newFwdP + pipeDecel * safeDt);
+
+        const maxPipeSpeed = tucking ? 20.5 : 18.2;
+        if (Math.abs(newFwdP) > maxPipeSpeed) {
+          newFwdP = Math.sign(newFwdP) * THREE.MathUtils.lerp(Math.abs(newFwdP), maxPipeSpeed, safeDt * 3.2);
+        }
+
+        this.vel.x = fwd.x * newFwdP + right.x * newLatP;
+        this.vel.z = fwd.z * newFwdP + right.z * newLatP;
+
+        // 4. Gently arc heading along actual velocity on steep upper walls so skis/board never stall perpendicular to gravity!
+        const hSpd = Math.hypot(this.vel.x, this.vel.z);
+        if (hpState.onWall && hpState.wallU > 0.30 && hSpd > 3.5 && Math.abs(steer) < 0.25) {
+          const velYaw = Math.atan2(-this.vel.x, -this.vel.z);
+          let dYaw = velYaw - this.headingRad;
+          while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+          while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+          this.headingRad += dYaw * Math.min(1, safeDt * (1.8 + hpState.wallU * 2.8));
+        }
+      } else {
+        this.vel.addScaledVector(slopeAccel, safeDt);
+
+        if (tucking && horizSpeed < (isSki ? 14.5 : 11.5)) {
+          this.vel.addScaledVector(fwd, (isSki ? 5.8 : 3.8) * safeDt);
+        }
+
+        const vFwd = this.vel.x * fwd.x + this.vel.z * fwd.z;
+        const vLat = this.vel.x * right.x + this.vel.z * right.z;
+
+        const edgeGrip = braking > 0.1 ? 2.0 : isFreestyle ? 4.6 : isSki ? 7.6 : 6.0;
+        const newLat = vLat * Math.exp(-edgeGrip * safeDt);
+        const carveBoost = Math.abs(vLat - newLat) * (braking > 0.1 ? 0.0 : isFreestyle ? 0.18 : 0.30);
+
+        let newFwd = vFwd + carveBoost;
+        const speedNow = Math.hypot(newFwd, newLat);
+        const carveDrag = Math.abs(this.edgeAngle) * (this.technique === 'carve' ? 0.024 : 0.036);
+        const brakeDecel = braking * (isSki ? 14.0 : 16.5);
+        this.poleElapsed += safeDt;
+        // Rhythmic Double-Poling Propulsion for Skiers accelerating on flat/gentle snow (< 16.5 m/s)
+        const polingThrust =
+          isSki && tucking && !this.ridingSwitch && speedNow < 16.5
+            ? (2.2 + 2.4 * Math.max(0, Math.sin(this.poleElapsed * 9.6))) * (1 - speedNow / 18.0)
+            : 0;
+        const decel = (baseSnowFriction + carveDrag) * this.gravity + aeroDrag * speedNow * speedNow + brakeDecel;
+
+        if (newFwd >= 0) newFwd = Math.max(0, newFwd + polingThrust * safeDt - decel * safeDt);
+        else newFwd = Math.min(0, newFwd + decel * safeDt);
+
+        const maxSpeed = tucking ? (isSki ? 32.0 : 29.0) : (isSki ? 26.5 : 24.5);
+        if (newFwd > maxSpeed) newFwd = THREE.MathUtils.lerp(newFwd, maxSpeed, safeDt * 2.5);
+
+        this.vel.x = fwd.x * newFwd + right.x * newLat;
+        this.vel.z = fwd.z * newFwd + right.z * newLat;
       }
-
-      const vFwd = this.vel.x * fwd.x + this.vel.z * fwd.z;
-      const vLat = this.vel.x * right.x + this.vel.z * right.z;
-
-      const edgeGrip = braking > 0.1 ? 2.0 : isFreestyle ? 4.6 : isSki ? 7.6 : 6.0;
-      const newLat = vLat * Math.exp(-edgeGrip * safeDt);
-      const carveBoost = Math.abs(vLat - newLat) * (braking > 0.1 ? 0.0 : isFreestyle ? 0.18 : 0.30);
-
-      let newFwd = vFwd + carveBoost;
-      const speedNow = Math.hypot(newFwd, newLat);
-      const carveDrag = Math.abs(this.edgeAngle) * (this.technique === 'carve' ? 0.024 : 0.036);
-      const brakeDecel = braking * (isSki ? 14.0 : 16.5);
-      this.poleElapsed += safeDt;
-      // Rhythmic Double-Poling Propulsion for Skiers accelerating on flat/gentle snow (< 16.5 m/s)
-      const polingThrust =
-        isSki && tucking && !this.ridingSwitch && speedNow < 16.5
-          ? (2.2 + 2.4 * Math.max(0, Math.sin(this.poleElapsed * 9.6))) * (1 - speedNow / 18.0)
-          : 0;
-      const decel = (baseSnowFriction + carveDrag) * this.gravity + aeroDrag * speedNow * speedNow + brakeDecel;
-
-      if (newFwd >= 0) newFwd = Math.max(0, newFwd + polingThrust * safeDt - decel * safeDt);
-      else newFwd = Math.min(0, newFwd + decel * safeDt);
-
-      const maxSpeed = tucking ? (isSki ? 32.0 : 29.0) : (isSki ? 26.5 : 24.5);
-      if (newFwd > maxSpeed) newFwd = THREE.MathUtils.lerp(newFwd, maxSpeed, safeDt * 2.5);
-
-      this.vel.x = fwd.x * newFwd + right.x * newLat;
-      this.vel.z = fwd.z * newFwd + right.z * newLat;
 
       const nextX = this.pos.x + this.vel.x * safeDt;
       const nextZ = this.pos.z + this.vel.z * safeDt;
@@ -728,21 +793,23 @@ export class SkiPhysics {
       const lipInfo = this.park.queryLipLaunch(this.pos.x, this.pos.z);
       const hpWall = this.park.queryHalfpipeWall(this.pos.x, this.pos.z, this.vel.x, this.vel.z);
 
-      if (hpWall && hpWall.onUpperWall && hpWall.outwardSpeed > 3.6 && (hpWall.wallU > 0.86 || triggerJumpPower > 0)) {
-        // Authentic Olympic Halfpipe Lip Boost: launches rider UP above coping and gently back into the U-pipe transition!
+      if (hpWall && hpWall.onUpperWall && hpWall.outwardSpeed > 3.0 && (hpWall.wallU > 0.87 || triggerJumpPower > 0)) {
+        // Authentic Olympic Halfpipe Coping Air: converts 3D wall climb speed into pure vertical amplitude & clean transition re-entry!
         this.airborne = true;
+        this.halfpipeAir = true;
         this.airTime = 0;
         this.airStartY = this.pos.y;
         this.resetTrickAirState();
+        const climb3D = Math.hypot(hpWall.outwardSpeed, Math.max(0, terrainSlopeVy));
         const boostVy = THREE.MathUtils.clamp(
-          hpWall.outwardSpeed * 0.92 + Math.max(0, terrainSlopeVy * 0.35) + triggerJumpPower * 0.65,
-          4.4,
-          9.4
+          climb3D * 0.82 + triggerJumpPower * 0.55,
+          5.0,
+          10.4
         );
         this.vel.y = boostVy;
-        // Redirect outward lip velocity gently back toward pipe centerline so rider lands cleanly on the wall transition!
-        const vDownPipe = Math.max(5.5, this.vel.x * hpWall.fx + this.vel.z * hpWall.fz);
-        const inwardPush = THREE.MathUtils.clamp(hpWall.outwardSpeed * 0.28, 1.4, 3.2);
+        // Preserve smooth down-pipe momentum and add gentle inward return drift so rider lands cleanly on the curved wall!
+        const vDownPipe = THREE.MathUtils.clamp(hpWall.downPipeSpeed, 4.8, 12.8);
+        const inwardPush = THREE.MathUtils.clamp(1.25 + hpWall.outwardSpeed * 0.16, 1.3, 2.8);
         this.vel.x = hpWall.fx * vDownPipe - hpWall.rx * hpWall.wallSign * inwardPush;
         this.vel.z = hpWall.fz * vDownPipe - hpWall.rz * hpWall.wallSign * inwardPush;
       } else if (triggerJumpPower > 0) {
@@ -779,9 +846,9 @@ export class SkiPhysics {
         this.vel.y = terrainSlopeVy;
       }
     } else {
-      // Ballistic Airborne Arc (+ Aerodynamic V-Style Lift during Olympic Ski-Jump Flights!)
+      // Ballistic Airborne Arc (+ Aerodynamic V-Style Lift during Olympic Ski-Jump Flights & Halfpipe Hangtime!)
       this.airTime += safeDt;
-      const effGravity = this.jumpFlightHill ? 7.6 : this.gravity;
+      const effGravity = this.jumpFlightHill ? 7.6 : this.halfpipeAir ? 11.8 : this.gravity;
       this.vel.y -= effGravity * safeDt;
       const airDrag = this.jumpFlightHill ? 0.015 : 0.05;
       this.vel.x = this.vel.x * Math.exp(-airDrag * safeDt) + this.weatherWindX * 0.08 * safeDt;
@@ -882,9 +949,30 @@ export class SkiPhysics {
     this.airHeight = Math.max(0, this.pos.y - newGroundH);
     if (this.airborne) {
       if (this.pos.y <= newGroundH) {
+        const wasHalfpipeAir = this.halfpipeAir;
         this.pos.y = newGroundH;
         this.airborne = false;
+        this.halfpipeAir = false;
         this.landingImpact = Math.min(1.0, this.airTime * 0.85);
+
+        // HALFPIPE TRANSITION LANDING ENERGY CONSERVATION:
+        // Project full 3D downward impact velocity onto the curved U-wall tangent plane so vertical fall converts
+        // directly into explosive cross-pipe momentum straight toward the opposite wall!
+        const landHp = this.park.queryHalfpipeWall(this.pos.x, this.pos.z, this.vel.x, this.vel.z);
+        if (landHp && landHp.onWall) {
+          const landN = this.terrain.getNormal(this.pos.x, this.pos.z, new THREE.Vector3(), 0.75);
+          const vDotN = this.vel.dot(landN);
+          if (vDotN < 0) {
+            this.vel.addScaledVector(landN, -vDotN);
+            this.vel.multiplyScalar(0.94); // 94% clean transition energy preservation!
+            const hSpdLand = Math.hypot(this.vel.x, this.vel.z);
+            if (hSpdLand > 3.0) {
+              this.headingRad = Math.atan2(-this.vel.x, -this.vel.z);
+            }
+          }
+          // Soften knee shock on clean angled transition re-entry
+          this.landingImpact *= 0.65;
+        }
 
         // Evaluate Landing Quality & Award Trick Score (only wipe out if genuinely landing inverted > 79°!)
         const normFlip = ((this.airFlipPitch % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
@@ -950,7 +1038,13 @@ export class SkiPhysics {
             pts += 300;
           }
           if (parts.length === 0) {
-            parts.push(!onPiste ? '野雪飞跃 BACKCOUNTRY AIR' : 'BIG AIR 腾空');
+            parts.push(
+              wasHalfpipeAir
+                ? 'U型池腾空 HALFPIPE AIR'
+                : !onPiste
+                ? '野雪飞跃 BACKCOUNTRY AIR'
+                : 'BIG AIR 腾空'
+            );
           }
           if (!onPiste) pts = Math.round(pts * 1.35); // Backcountry powder bonus!
           this.awardTrick(parts.join(' + '), `滞空 ${this.airTime.toFixed(1)}S · 落差 ${Math.max(1, Math.round(this.airStartY - this.pos.y))}M`, pts);

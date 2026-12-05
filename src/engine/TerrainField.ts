@@ -369,12 +369,7 @@ export class TerrainField {
 
     for (const tr of trails) {
       if (tr.grooming === 'backcountry' || tr.points.length < 2) continue;
-      if (
-        tr.pisteType !== 'downhill' &&
-        tr.pisteType !== 'snow_park' &&
-        tr.pisteType !== 'ski_jump' &&
-        tr.pisteType !== 'halfpipe'
-      ) {
+      if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park' && tr.pisteType !== 'ski_jump') {
         continue;
       }
       const halfW = Math.min(25, Math.max(13.5, tr.width * 0.46));
@@ -496,12 +491,7 @@ export class TerrainField {
 
     for (const tr of trails) {
       if (tr.grooming === 'backcountry' || tr.points.length < 2) continue;
-      if (
-        tr.pisteType !== 'downhill' &&
-        tr.pisteType !== 'snow_park' &&
-        tr.pisteType !== 'ski_jump' &&
-        tr.pisteType !== 'halfpipe'
-      ) {
+      if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park' && tr.pisteType !== 'ski_jump') {
         continue;
       }
       const halfW = Math.min(25, Math.max(13.5, tr.width * 0.46));

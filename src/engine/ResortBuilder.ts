@@ -1473,6 +1473,7 @@ export class ResortBuilder {
       // Skip groomed pistes & valley lakes/rivers
       if (splat[0] > 0.08 || splat[3] > 0.35) continue;
       if (this.isPointNearTrailOrLift(rx, rz, trails, lifts, 16.0)) continue;
+      if (this.park.isNearFeature(rx, rz, 16.0)) continue;
 
       const ry = this.terrain.getBaseHeight(rx, rz);
       const sx = 3.2 + rng(attempts * 4.13) * 11.5;

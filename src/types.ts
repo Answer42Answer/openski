@@ -110,6 +110,8 @@ export interface PlannedResortItem {
   grade: string;
   note: string;
   featured?: boolean;
+  /** Progressive zoom disclosure tier: 1 = national flagship, 2 = major regional, 3 = local/county outdoor resort */
+  tier?: 1 | 2 | 3;
 }
 
 export interface NationalSkiStats {

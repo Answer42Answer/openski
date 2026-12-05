@@ -1,0 +1,840 @@
+import * as THREE from 'three';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import type { LiveWeatherInfo, TimeOfDay } from '../types';
+
+export interface AtmospherePreset {
+  elevation: number;
+  azimuth: number;
+  turbidity: number;
+  rayleigh: number;
+  mieCoefficient: number;
+  mieDirectionalG: number;
+  sunColor: number;
+  sunIntensity: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  fogColor: number;
+  fogDensity: number;
+  exposure: number;
+  nightFactor: number;
+  cloudTint: number;
+  cloudRim: number;
+  cloudOpacity: number;
+}
+
+const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
+  morning: {
+    elevation: 16,
+    azimuth: 118,
+    turbidity: 3.2,
+    rayleigh: 1.6,
+    mieCoefficient: 0.0045,
+    mieDirectionalG: 0.82,
+    sunColor: 0xffdeb8,
+    sunIntensity: 2.6,
+    hemiSky: 0x6ea0e8,
+    hemiGround: 0x3b4d6e,
+    hemiIntensity: 0.72,
+    fogColor: 0xb8cfe8,
+    fogDensity: 0.00008,
+    exposure: 0.84,
+    nightFactor: 0.0,
+    cloudTint: 0xeaf2fc,
+    cloudRim: 0xffd7a8,
+    cloudOpacity: 0.72,
+  },
+  noon: {
+    elevation: 36,
+    azimuth: 195,
+    turbidity: 1.6,
+    rayleigh: 1.85,
+    mieCoefficient: 0.0018,
+    mieDirectionalG: 0.80,
+    sunColor: 0xfff8eb,
+    sunIntensity: 2.75,
+    hemiSky: 0x4f8ee8,
+    hemiGround: 0x3d5478,
+    hemiIntensity: 0.76,
+    fogColor: 0x99bfe6,
+    fogDensity: 0.000046,
+    exposure: 0.82,
+    nightFactor: 0.0,
+    cloudTint: 0xf4f8ff,
+    cloudRim: 0xffffff,
+    cloudOpacity: 0.52,
+  },
+  sunset: {
+    elevation: 4.5,
+    azimuth: 286,
+    turbidity: 7.2,
+    rayleigh: 3.1,
+    mieCoefficient: 0.0085,
+    mieDirectionalG: 0.90,
+    sunColor: 0xff8e3c,
+    sunIntensity: 3.15,
+    hemiSky: 0x5d77bf,
+    hemiGround: 0x2e2948,
+    hemiIntensity: 0.72,
+    fogColor: 0xc99482,
+    fogDensity: 0.000060,
+    exposure: 0.88,
+    nightFactor: 0.36,
+    cloudTint: 0x56608a,
+    cloudRim: 0xff8538,
+    cloudOpacity: 0.72,
+  },
+  night: {
+    elevation: -8,
+    azimuth: 270,
+    turbidity: 1.5,
+    rayleigh: 0.6,
+    mieCoefficient: 0.002,
+    mieDirectionalG: 0.7,
+    sunColor: 0x5d84c9,
+    sunIntensity: 0.42, // Deep starry moonlight off-piste -> dramatic contrast against blazing floodlit pistes!
+    hemiSky: 0x16294a,
+    hemiGround: 0x060b14,
+    hemiIntensity: 0.24,
+    fogColor: 0x060c18,
+    fogDensity: 0.000125,
+    exposure: 1.06,
+    nightFactor: 1.0,
+    cloudTint: 0x0e192e,
+    cloudRim: 0x2b436e,
+    cloudOpacity: 0.30,
+  },
+};
+
+export function createSoftDiscTexture(innerHex = '#ffffff', midHex = 'rgba(255,255,255,0.45)'): THREE.CanvasTexture {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+  g.addColorStop(0, innerHex);
+  g.addColorStop(0.35, midHex);
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export class AtmosphereSystem {
+  public sky: Sky;
+  public sunLight: THREE.DirectionalLight;
+  public hemiLight: THREE.HemisphereLight;
+  public sunDir = new THREE.Vector3();
+  public sunColor = new THREE.Color(0xff9b48);
+  public fog: THREE.FogExp2;
+  private starField: THREE.Points;
+  private sunGlow: THREE.Sprite;
+  private sunsetDome: THREE.Mesh;
+  private sunsetUniforms: {
+    uSunDir: { value: THREE.Vector3 };
+    uSunsetStrength: { value: number };
+    uDayStrength: { value: number };
+    uAltFactor: { value: number };
+  };
+  private cloudDome: THREE.Mesh;
+  private cloudUniforms: {
+    uTime: { value: number };
+    uSunDir: { value: THREE.Vector3 };
+    uCloudTint: { value: THREE.Color };
+    uCloudRim: { value: THREE.Color };
+    uOpacity: { value: number };
+    uSunsetStrength: { value: number };
+  };
+  private horizonPeaks: THREE.Group;
+  private peakUniforms: {
+    uSunDir: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+    uSunsetStrength: { value: number };
+    uNightFactor: { value: number };
+    uFogColor: { value: THREE.Color };
+    uWaterLevelY: { value: number };
+    uBaseElev: { value: number };
+  };
+  private pmrem: THREE.PMREMGenerator;
+  private envRT: THREE.WebGLRenderTarget | null = null;
+  public nightFactor = 0.42;
+  private currentPresetMode: TimeOfDay = 'sunset';
+  private activeWeather: LiveWeatherInfo | null = null;
+  private geoLatDeg = 47.83;
+  private geoPeakElevM = 1325;
+
+  /** Calibrates solar elevation, azimuth & high-altitude Rayleigh/Mie clarity from real resort GPS & altitude! */
+  public setGeoContext(latDeg: number, peakElevM: number): void {
+    this.geoLatDeg = latDeg;
+    this.geoPeakElevM = peakElevM;
+    this.applyPreset(this.currentPresetMode);
+  }
+
+  constructor(private scene: THREE.Scene, private renderer: THREE.WebGLRenderer) {
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.pmrem.compileEquirectangularShader();
+
+    this.sky = new Sky();
+    this.sky.scale.setScalar(28000);
+    scene.add(this.sky);
+
+    // 4K Razor-Sharp Shadow Map (3cm/texel around skier in Ski Mode!)
+    this.sunLight = new THREE.DirectionalLight(0xff9b48, 2.9);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(4096, 4096);
+    this.sunLight.shadow.camera.near = 20;
+    this.sunLight.shadow.camera.far = 3600;
+    this.sunLight.shadow.bias = -0.0003;
+    this.sunLight.shadow.normalBias = 0.04;
+    this.setShadowFrustum(1400);
+    scene.add(this.sunLight);
+    scene.add(this.sunLight.target);
+
+    this.hemiLight = new THREE.HemisphereLight(0x5c82c7, 0x2c3654, 0.68);
+    scene.add(this.hemiLight);
+
+    this.fog = new THREE.FogExp2(0xb8a3b4, 0.000084);
+    scene.fog = this.fog;
+
+    this.starField = this.buildStarField();
+    scene.add(this.starField);
+
+    this.sunsetUniforms = {
+      uSunDir: { value: new THREE.Vector3(-0.9, 0.08, 0.25).normalize() },
+      uSunsetStrength: { value: 1.0 },
+      uDayStrength: { value: 0.0 },
+      uAltFactor: { value: 0.2 },
+    };
+    this.sunsetDome = this.buildSunsetHorizonDome();
+    scene.add(this.sunsetDome);
+
+    this.sunGlow = this.buildSunGlow();
+    scene.add(this.sunGlow);
+
+    this.cloudUniforms = {
+      uTime: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(-0.9, 0.08, 0.25).normalize() },
+      uCloudTint: { value: new THREE.Color(0x56608a) },
+      uCloudRim: { value: new THREE.Color(0xff8538) },
+      uOpacity: { value: 0.72 },
+      uSunsetStrength: { value: 1.0 },
+    };
+    this.cloudDome = this.buildCloudDome();
+    scene.add(this.cloudDome);
+
+    this.peakUniforms = {
+      uSunDir: { value: new THREE.Vector3(-0.9, 0.08, 0.25).normalize() },
+      uSunColor: { value: new THREE.Color(0xff8e3c) },
+      uSunsetStrength: { value: 1.0 },
+      uNightFactor: { value: 0.36 },
+      uFogColor: { value: new THREE.Color(0xc99482) },
+      uWaterLevelY: { value: -99999.0 },
+      uBaseElev: { value: 865.0 },
+    };
+    this.horizonPeaks = new THREE.Group();
+    scene.add(this.horizonPeaks);
+
+    this.applyPreset('sunset');
+  }
+
+  /**
+   * Signature Altay Jiangjunshan "橘子海夕阳 & 蓝调天穹" Multi-Band Twilight Scattering Dome:
+   * Renders rich Rayleigh-Ozone-Mie horizon bands (molten amber solar core -> tangerine/coral horizon ->
+   * rose-violet afterglow -> deep sapphire "Blue Hour" zenith) that stay luminous even during light snow!
+   */
+  private buildSunsetHorizonDome(): THREE.Mesh {
+    const geo = new THREE.SphereGeometry(22500, 64, 32);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this.sunsetUniforms,
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uSunDir;
+        uniform float uSunsetStrength;
+        uniform float uDayStrength;
+        uniform float uAltFactor;
+        varying vec3 vDir;
+
+        void main() {
+          if (uSunsetStrength <= 0.01 && uDayStrength <= 0.01) discard;
+          vec3 d = normalize(vDir);
+          if (d.y < -0.08) discard;
+
+          vec3 sDir = normalize(uSunDir);
+          vec2 dHoriz = normalize(vec2(d.x, d.z) + vec2(1e-5));
+          vec2 sHoriz = normalize(vec2(sDir.x, sDir.z) + vec2(1e-5));
+          float azAlign = clamp(dot(dHoriz, sHoriz) * 0.5 + 0.5, 0.0, 1.0);
+          float sunDot = max(dot(d, sDir), 0.0);
+
+          // 1) Crisp High-Altitude Cobalt-Sapphire Daytime Alpine Sky (ACES-calibrated so noon sky NEVER washes white!)
+          vec3 dayZenith = mix(vec3(0.038, 0.16, 0.48), vec3(0.022, 0.11, 0.40), uAltFactor);
+          vec3 dayMid = mix(vec3(0.10, 0.31, 0.68), vec3(0.07, 0.25, 0.62), uAltFactor);
+          vec3 dayHorizon = mix(vec3(0.28, 0.52, 0.82), vec3(0.22, 0.45, 0.78), uAltFactor * 0.5);
+          vec3 dayCol = mix(dayHorizon, dayMid, smoothstep(-0.04, 0.10, d.y));
+          dayCol = mix(dayCol, dayZenith, smoothstep(0.08, 0.42, d.y));
+          float daySunGlow = pow(max(sunDot, 0.0001), 28.0) * 0.55 + pow(max(sunDot, 0.0001), 5.0) * 0.14;
+          float daySunDisc = smoothstep(0.9991, 0.99985, sunDot) * 1.45;
+          dayCol += vec3(1.15, 1.06, 0.92) * (daySunGlow + daySunDisc);
+
+          // 2) Signature Golden-Tangerine & Rose Sunset Sky ("橘子海夕阳 & 蓝调天穹")
+          float hBand = exp(-max(d.y + 0.01, 0.0) * 7.2);
+          float midBand = exp(-max(d.y - 0.06, 0.0) * 3.8) * smoothstep(-0.04, 0.06, d.y);
+          float zenithBand = smoothstep(0.12, 0.56, d.y);
+
+          vec3 moltenGold = vec3(1.28, 0.56, 0.14);
+          vec3 tangerine = vec3(1.06, 0.34, 0.14);
+          vec3 roseMagenta = vec3(0.66, 0.27, 0.46);
+          vec3 cobaltBlueHour = vec3(0.10, 0.20, 0.44);
+
+          float solarFocus = pow(max(azAlign, 0.0001), 2.0);
+          vec3 horizonCol = mix(roseMagenta, tangerine, solarFocus);
+          horizonCol = mix(horizonCol, moltenGold, pow(max(sunDot, 0.0001), 4.0));
+
+          vec3 skyGrad = mix(horizonCol, roseMagenta * 0.95, clamp(d.y * 2.8, 0.0, 1.0));
+          skyGrad = mix(skyGrad, cobaltBlueHour, zenithBand);
+
+          float sunCore = smoothstep(0.9992, 0.99988, sunDot) * 1.65;
+          float sunAureole = pow(max(sunDot, 0.0001), 24.0) * 0.52 + pow(max(sunDot, 0.0001), 5.0) * 0.22;
+          vec3 sunsetCol = skyGrad + vec3(1.35, 0.62, 0.16) * (sunCore + sunAureole);
+
+          float sunsetAlpha = clamp((hBand * (0.88 + 0.12 * solarFocus) + midBand * 0.72 + zenithBand * 0.78 + sunAureole * 0.45) * uSunsetStrength, 0.0, 0.98);
+          vec3 finalCol = mix(dayCol, sunsetCol, clamp(uSunsetStrength, 0.0, 1.0));
+          float alpha = clamp(max(uDayStrength * 0.96, sunsetAlpha), 0.0, 0.98);
+          gl_FragColor = vec4(finalCol, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide,
+      fog: false,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.renderOrder = -2;
+    return m;
+  }
+
+  /** Procedural Volumetric Alpine Cirrus & Lenticular Clouds illuminated warm tangerine-gold by the sunset sun! */
+  private buildCloudDome(): THREE.Mesh {
+    const geo = new THREE.SphereGeometry(16500, 48, 24, 0, Math.PI * 2, 0, Math.PI * 0.48);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this.cloudUniforms,
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        uniform vec3 uCloudTint;
+        uniform vec3 uCloudRim;
+        uniform float uOpacity;
+        uniform float uSunsetStrength;
+        varying vec3 vDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.5);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+          for (int i = 0; i < 5; i++) {
+            v += a * vnoise(p);
+            p = rot * p * 2.04;
+            a *= 0.5;
+          }
+          return v;
+        }
+        void main() {
+          vec3 d = normalize(vDir);
+          if (d.y < 0.04) discard;
+          // Project dome onto high-altitude cloud plane (y = 3.2km)
+          vec2 uv = (d.xz / (d.y + 0.16)) * 1.45;
+          vec2 wind = vec2(uTime * 0.008, uTime * 0.003);
+          float n1 = fbm(uv + wind);
+          float n2 = fbm(uv * 2.1 - wind * 1.4 + vec2(n1 * 0.85));
+          float density = smoothstep(0.42, 0.80, n1 * 0.6 + n2 * 0.48);
+          // Fade gently near horizon so clouds merge seamlessly with alpine haze
+          float horizonFade = smoothstep(0.04, 0.24, d.y);
+          float alpha = density * horizonFade * uOpacity * 0.72;
+          if (alpha < 0.01) discard;
+
+          // Molten tangerine-gold & rose forward Mie scattering rim toward sunset sun!
+          float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+          float rim = pow(max(sunDot, 0.0001), 3.2) * 0.92 + pow(max(sunDot, 0.0001), 14.0) * 0.78;
+          float underGlow = (1.0 - smoothstep(0.04, 0.32, d.y)) * uSunsetStrength * 0.55;
+          vec3 warmCoral = vec3(1.0, 0.48, 0.28);
+          vec3 rimCol = mix(uCloudRim, warmCoral, underGlow * 0.55);
+          vec3 col = mix(uCloudTint, rimCol, clamp(rim + underGlow + (1.0 - density) * 0.36, 0.0, 1.0));
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.BackSide,
+      fog: false,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.renderOrder = -1;
+    return m;
+  }
+
+  /**
+   * 100% REAL-DATA 56km x 56km Surrounding Satellite Topography (AWS Terrarium Z11):
+   * Replaces procedural fake peaks with the EXACT real mountains, valleys, plains & lakes
+   * surrounding each ski resort from 4km out to 28km in every compass direction!
+   */
+  public async loadRealOuterVista(dataDir: string): Promise<void> {
+    const cleanDir = dataDir.replace(/\/$/, '');
+    try {
+      const [meta, binBuf] = await Promise.all([
+        fetch(`${cleanDir}/outer_vista_meta.json`).then((r) =>
+          r.json() as Promise<{
+            gridSize: number;
+            outerWorldSize: number;
+            innerWorldSize: number;
+            baseElev: number;
+            minElev: number;
+            maxElev: number;
+            waterLevelElev: number | null;
+          }>
+        ),
+        fetch(`${cleanDir}/outer_vista_dem.bin`).then((r) => r.arrayBuffer()),
+      ]);
+
+      // Clear any previous outer vista meshes
+      while (this.horizonPeaks.children.length > 0) {
+        const child = this.horizonPeaks.children[0] as THREE.Mesh;
+        this.horizonPeaks.remove(child);
+        child.geometry?.dispose();
+        if (child.material) (child.material as THREE.Material).dispose();
+      }
+
+      const gs = meta.gridSize;
+      const u16 = new Uint16Array(binBuf);
+      const span = meta.maxElev - meta.minElev;
+      const halfOuter = meta.outerWorldSize * 0.5;
+      const innerHalf = meta.innerWorldSize * 0.5;
+
+      const positions = new Float32Array(gs * gs * 3);
+      const indices: number[] = [];
+
+      for (let iy = 0; iy < gs; iy++) {
+        const z = -halfOuter + (iy / (gs - 1)) * meta.outerWorldSize;
+        for (let ix = 0; ix < gs; ix++) {
+          const x = -halfOuter + (ix / (gs - 1)) * meta.outerWorldSize;
+          const idx = iy * gs + ix;
+          const realElev = meta.minElev + (u16[idx] / 65535.0) * span;
+          let y = realElev - meta.baseElev;
+
+          // Gently tuck the narrow overlap lip beneath the high-res inner Z14 DEM so there is ZERO Z-fighting!
+          const maxCoord = Math.max(Math.abs(x), Math.abs(z));
+          if (maxCoord < innerHalf + 260) {
+            const tuck = 1.0 - THREE.MathUtils.smoothstep(maxCoord, innerHalf - 380, innerHalf + 260);
+            y -= tuck * 36.0;
+          }
+          // Subtle Earth-curvature & outer edge drop at 26km..28km so horizon merges seamlessly into sky haze
+          const rDist = Math.hypot(x, z);
+          if (rDist > halfOuter * 0.88) {
+            const edgeFade = THREE.MathUtils.smoothstep(rDist, halfOuter * 0.88, halfOuter * 1.15);
+            y -= edgeFade * 180.0;
+          }
+
+          positions[idx * 3] = x;
+          positions[idx * 3 + 1] = y;
+          positions[idx * 3 + 2] = z;
+        }
+      }
+
+      const holeHalf = innerHalf - 420;
+      for (let iy = 0; iy < gs - 1; iy++) {
+        const zMid = -halfOuter + ((iy + 0.5) / (gs - 1)) * meta.outerWorldSize;
+        for (let ix = 0; ix < gs - 1; ix++) {
+          const xMid = -halfOuter + ((ix + 0.5) / (gs - 1)) * meta.outerWorldSize;
+          // Skip quads strictly inside the high-res inner Z14 terrain tile
+          if (Math.abs(xMid) < holeHalf && Math.abs(zMid) < holeHalf) continue;
+          const a = iy * gs + ix;
+          const b = a + 1;
+          const c = (iy + 1) * gs + ix;
+          const d = c + 1;
+          indices.push(a, c, b, b, c, d);
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+
+      this.peakUniforms.uBaseElev.value = meta.baseElev;
+      this.peakUniforms.uWaterLevelY.value =
+        meta.waterLevelElev !== null && meta.waterLevelElev !== undefined
+          ? meta.waterLevelElev - meta.baseElev
+          : -99999.0;
+
+      const mat = new THREE.ShaderMaterial({
+        uniforms: this.peakUniforms,
+        vertexShader: `
+          varying vec3 vNormalW;
+          varying vec3 vWorldPos;
+          void main() {
+            vNormalW = normalize(mat3(modelMatrix) * normal);
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uSunDir;
+          uniform vec3 uSunColor;
+          uniform float uSunsetStrength;
+          uniform float uNightFactor;
+          uniform vec3 uFogColor;
+          uniform float uWaterLevelY;
+          uniform float uBaseElev;
+          varying vec3 vNormalW;
+          varying vec3 vWorldPos;
+
+          float hash21(vec2 p) {
+            p = fract(p * vec2(127.1, 311.7));
+            p += dot(p, p + 34.5);
+            return fract(p.x * p.y);
+          }
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+              mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+              f.y
+            );
+          }
+          float fbm(vec2 p) {
+            float v = 0.0;
+            float a = 0.5;
+            mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+            for (int i = 0; i < 4; i++) {
+              v += a * vnoise(p);
+              p = rot * p * 2.05;
+              a *= 0.5;
+            }
+            return v;
+          }
+
+          void main() {
+            vec3 baseN = normalize(vNormalW);
+            vec3 sDir = normalize(uSunDir);
+            float absElevM = vWorldPos.y + uBaseElev;
+
+            // Subtle realistic alpine crag & strata micro-relief on real Z11 satellite slopes
+            vec2 pXZ = vWorldPos.xz * 0.0012;
+            float nMacro = fbm(pXZ + vec2(absElevM * 0.0015));
+            float nCrag = 1.0 - abs(fbm(pXZ * 3.0 - vec2(absElevM * 0.0038)) * 2.0 - 1.0);
+            float eps = 55.0;
+            float gX = fbm((vWorldPos.xz + vec2(eps, 0.0)) * 0.0016) - fbm((vWorldPos.xz - vec2(eps, 0.0)) * 0.0016);
+            float gZ = fbm((vWorldPos.xz + vec2(0.0, eps)) * 0.0016) - fbm((vWorldPos.xz - vec2(0.0, eps)) * 0.0016);
+            vec3 n = normalize(baseN + vec3(gX * 0.72, 0.0, gZ * 0.72));
+
+            float slopeDeg = degrees(acos(clamp(n.y, -1.0, 1.0)));
+
+            // Realistic Xinjiang winter alpine cover: snow-draped valleys & ridges, dark granite on steep >26° cliffs
+            float cliffMask = smoothstep(23.0, 36.0, slopeDeg + (nCrag - 0.5) * 9.0);
+            vec3 darkRock = mix(vec3(0.14, 0.16, 0.21), vec3(0.30, 0.31, 0.34), nMacro * 0.6 + nCrag * 0.4);
+            vec3 winterSnow = mix(vec3(0.76, 0.82, 0.90), vec3(0.94, 0.96, 0.99), clamp(nMacro * 0.55 + 0.35, 0.0, 1.0));
+            vec3 albedo = mix(winterSnow, darkRock, cliffMask * 0.88);
+
+            // Real Frozen Sapphire Sayram Lake basin when elevation is at 2073.5m water level!
+            float isLake = step(vWorldPos.y, uWaterLevelY + 2.5) * step(-50000.0, uWaterLevelY);
+            if (isLake > 0.5) {
+              float iceWave = fbm(vWorldPos.xz * 0.0008);
+              float crack = pow(max(1.0 - abs(sin(vWorldPos.x * 0.006 + iceWave * 3.2) * cos(vWorldPos.z * 0.006 - iceWave * 2.6)), 0.0), 16.0);
+              albedo = mix(vec3(0.08, 0.26, 0.52), vec3(0.24, 0.52, 0.78), iceWave) + vec3(0.65, 0.82, 0.96) * crack * 0.30;
+              n = vec3(0.0, 1.0, 0.0);
+            }
+
+            float ndl = max(dot(n, sDir), 0.0);
+            vec3 shadowAmbient = mix(vec3(0.32, 0.44, 0.64), vec3(0.06, 0.09, 0.17), uNightFactor);
+            shadowAmbient = mix(shadowAmbient, vec3(0.28, 0.28, 0.48), uSunsetStrength * 0.62);
+
+            vec3 sunTint = mix(uSunColor, vec3(1.0, 0.54, 0.30), uSunsetStrength * 0.55);
+            float sunCatch = ndl * (1.0 - uNightFactor * 0.86);
+            vec3 lit = albedo * (shadowAmbient + sunTint * sunCatch * (1.18 + uSunsetStrength * 0.55));
+
+            // Natural atmospheric aerial perspective over 5km..28km
+            float dist = length(vWorldPos.xz);
+            float haze = smoothstep(4200.0, 27500.0, dist) * mix(0.68, 0.58, uSunsetStrength);
+            vec3 dayAir = vec3(0.56, 0.72, 0.90);
+            vec3 sunsetAir = mix(vec3(0.64, 0.50, 0.62), vec3(0.95, 0.58, 0.40), clamp(dot(normalize(vWorldPos.xz), normalize(sDir.xz)) * 0.5 + 0.5, 0.0, 1.0));
+            vec3 airCol = mix(dayAir, sunsetAir, uSunsetStrength);
+            airCol = mix(airCol, uFogColor, uNightFactor * 0.92);
+            vec3 finalCol = mix(lit, airCol, clamp(haze, 0.0, 0.86));
+            gl_FragColor = vec4(finalCol, 1.0);
+          }
+        `,
+        fog: false,
+      });
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = false;
+      mesh.castShadow = false;
+      mesh.name = 'RealOuterVista56km';
+      this.horizonPeaks.add(mesh);
+    } catch (err) {
+      console.warn('Outer 56km satellite vista unavailable for', cleanDir, err);
+    }
+  }
+
+  public update(elapsed: number): void {
+    this.cloudUniforms.uTime.value = elapsed;
+  }
+
+  public setShadowFrustum(halfExtent: number): void {
+    const cam = this.sunLight.shadow.camera;
+    cam.left = -halfExtent;
+    cam.right = halfExtent;
+    cam.top = halfExtent;
+    cam.bottom = -halfExtent;
+    cam.updateProjectionMatrix();
+  }
+
+  public focusShadowOn(target: THREE.Vector3, extent: number): void {
+    this.setShadowFrustum(extent);
+    this.sunLight.target.position.copy(target);
+    this.sunLight.position.copy(target).addScaledVector(this.sunDir, 1500);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
+  private buildStarField(): THREE.Points {
+    const count = 2000;
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(0.06 + Math.random() * 0.94);
+      const r = 14000;
+      positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      positions[i * 3 + 1] = r * Math.cos(phi);
+      positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+      const tint = 0.78 + Math.random() * 0.22;
+      colors[i * 3] = tint;
+      colors[i * 3 + 1] = tint;
+      colors[i * 3 + 2] = Math.min(1, tint + 0.14);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const starTex = createSoftDiscTexture('#ffffff', 'rgba(200,225,255,0.4)');
+    const mat = new THREE.PointsMaterial({
+      size: 62,
+      map: starTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.0,
+      fog: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    return new THREE.Points(geo, mat);
+  }
+
+  private buildSunGlow(): THREE.Sprite {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, 'rgba(255, 250, 230, 1.0)');
+    grad.addColorStop(0.12, 'rgba(255, 210, 135, 0.8)');
+    grad.addColorStop(0.38, 'rgba(255, 135, 55, 0.22)');
+    grad.addColorStop(1, 'rgba(255, 100, 30, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.scale.set(2200, 2200, 1);
+    return sp;
+  }
+
+  public applyPreset(mode: TimeOfDay): void {
+    this.currentPresetMode = mode;
+    const p = PRESETS[mode];
+    this.nightFactor = p.nightFactor;
+    this.sunColor.setHex(p.sunColor);
+
+    const skyUniforms = this.sky.material.uniforms;
+    // High-altitude resorts (2800m–3539m Koktokay/Sayram/Kunlun) have thinner, crisper air (lower turbidity & deeper sapphire zenith)
+    const altFactor = THREE.MathUtils.clamp((this.geoPeakElevM - 1200) / 2300, 0, 1);
+    skyUniforms['turbidity'].value = Math.max(1.2, p.turbidity * (1 - 0.24 * altFactor));
+    skyUniforms['rayleigh'].value = p.rayleigh * (1 + 0.14 * altFactor);
+    skyUniforms['mieCoefficient'].value = p.mieCoefficient * (1 - 0.20 * altFactor);
+    skyUniforms['mieDirectionalG'].value = p.mieDirectionalG;
+
+    // Real astronomical latitude adjustment: lower winter sun at 48.6°N Hemu vs higher plateau sun at 37.0°N Kunlun!
+    const latDelta = 47.83 - this.geoLatDeg; // positive when further south than Altay
+    const adjElev =
+      mode === 'noon'
+        ? THREE.MathUtils.clamp(p.elevation + latDelta * 0.85, 28, 54)
+        : mode === 'morning'
+        ? THREE.MathUtils.clamp(p.elevation + latDelta * 0.45, 11, 26)
+        : p.elevation;
+    const adjAzimuth = mode === 'sunset' ? p.azimuth - latDelta * 0.65 : p.azimuth;
+
+    const elevRad = THREE.MathUtils.degToRad(Math.max(-10, adjElev));
+    const azRad = THREE.MathUtils.degToRad(adjAzimuth);
+    const cosE = Math.cos(elevRad);
+    const sunPos = new THREE.Vector3(
+      Math.sin(azRad) * cosE,
+      Math.sin(elevRad),
+      -Math.cos(azRad) * cosE
+    ).normalize();
+
+    skyUniforms['sunPosition'].value.copy(sunPos);
+
+    if (mode === 'night') {
+      this.sunDir.set(-0.55, 0.62, -0.55).normalize();
+      this.sky.visible = false;
+      this.scene.background = new THREE.Color(0x060c18);
+      (this.starField.material as THREE.PointsMaterial).opacity = 0.92;
+      this.sunGlow.visible = false;
+    } else {
+      this.sunDir.copy(sunPos);
+      this.sky.visible = true;
+      this.scene.background = null;
+      (this.starField.material as THREE.PointsMaterial).opacity = mode === 'sunset' ? 0.22 : 0.0;
+      this.sunGlow.visible = true;
+      this.sunGlow.position.copy(sunPos).multiplyScalar(12000);
+      const glowScale = mode === 'sunset' ? 1650 : 1800;
+      this.sunGlow.scale.set(glowScale, glowScale, 1);
+      const glowMat = this.sunGlow.material as THREE.SpriteMaterial;
+      glowMat.color.setHex(mode === 'sunset' ? 0xff7b29 : 0xffffff);
+      glowMat.opacity = mode === 'sunset' ? 0.52 : 0.88;
+    }
+
+    const sunsetStr = mode === 'sunset' ? 1.0 : mode === 'morning' ? 0.30 : 0.0;
+    const dayStr = mode === 'noon' ? 0.95 : mode === 'morning' ? 0.88 : 0.0;
+    this.sunsetUniforms.uSunDir.value.copy(this.sunDir);
+    this.sunsetUniforms.uSunsetStrength.value = sunsetStr;
+    this.sunsetUniforms.uDayStrength.value = dayStr;
+    this.sunsetUniforms.uAltFactor.value = altFactor;
+    this.sunsetDome.visible = sunsetStr > 0.01 || dayStr > 0.01;
+
+    this.cloudUniforms.uSunDir.value.copy(this.sunDir);
+    this.cloudUniforms.uCloudTint.value.setHex(p.cloudTint);
+    this.cloudUniforms.uCloudRim.value.setHex(p.cloudRim);
+    this.cloudUniforms.uOpacity.value = p.cloudOpacity;
+    this.cloudUniforms.uSunsetStrength.value = sunsetStr;
+
+    this.peakUniforms.uSunDir.value.copy(this.sunDir);
+    this.peakUniforms.uSunColor.value.setHex(p.sunColor);
+    this.peakUniforms.uSunsetStrength.value = sunsetStr;
+    this.peakUniforms.uNightFactor.value = p.nightFactor;
+    this.peakUniforms.uFogColor.value.setHex(p.fogColor);
+
+    this.sunLight.color.setHex(p.sunColor);
+    this.sunLight.intensity = p.sunIntensity;
+    this.hemiLight.color.setHex(p.hemiSky);
+    this.hemiLight.groundColor.setHex(p.hemiGround);
+    this.hemiLight.intensity = p.hemiIntensity;
+
+    this.fog.color.setHex(p.fogColor);
+    this.fog.density = p.fogDensity;
+    this.renderer.toneMappingExposure = p.exposure;
+
+    if (this.envRT) {
+      this.envRT.dispose();
+      this.envRT = null;
+    }
+    const envScene = new THREE.Scene();
+    if (mode === 'night') {
+      envScene.background = new THREE.Color(0x0d1830);
+    } else {
+      const skyClone = new Sky();
+      skyClone.scale.setScalar(100);
+      Object.keys(skyUniforms).forEach((k) => {
+        skyClone.material.uniforms[k].value = skyUniforms[k].value;
+      });
+      envScene.add(skyClone);
+    }
+    this.envRT = this.pmrem.fromScene(envScene, 0.04);
+    this.scene.environment = this.envRT.texture;
+    if (this.activeWeather) {
+      this.applyWeather(this.activeWeather);
+    }
+  }
+
+  /** Dynamically modulate fog, volumetric cloud opacity & sunlight diffusion from real Altay weather! */
+  public applyWeather(weather: LiveWeatherInfo): void {
+    this.activeWeather = weather;
+    const p = PRESETS[this.currentPresetMode];
+    let fogMul = 1.0;
+    let sunMul = 1.0;
+    let cloudOp = p.cloudOpacity;
+
+    if (weather.condition === 'clear') {
+      fogMul = 0.85;
+      sunMul = 1.04;
+      cloudOp = Math.min(p.cloudOpacity, 0.42);
+    } else if (weather.condition === 'light_snow') {
+      fogMul = 1.38;
+      sunMul = 0.88;
+      cloudOp = Math.max(p.cloudOpacity, 0.78);
+    } else if (weather.condition === 'heavy_snow') {
+      fogMul = 2.35;
+      sunMul = 0.64;
+      cloudOp = 0.96;
+    } else if (weather.condition === 'windy') {
+      fogMul = 1.55;
+      sunMul = 0.90;
+      cloudOp = Math.max(p.cloudOpacity, 0.72);
+    }
+
+    // Modulate haze slightly with real relative humidity (%RH): arid 26% Kunlun is razor-clear; 75%+ moist snowfall thickens mist
+    const humMul = 0.82 + ((weather.humidityPct ?? 52) / 100) * 0.36;
+    const altClear = 1.0 - THREE.MathUtils.clamp((this.geoPeakElevM - 1300) / 3500, 0, 0.28);
+    const isSunset = this.currentPresetMode === 'sunset';
+    this.fog.density = p.fogDensity * (isSunset ? Math.min(fogMul, 1.28) : fogMul) * humMul * altClear;
+    this.sunLight.intensity = p.sunIntensity * (isSunset ? Math.max(sunMul, 0.86) : sunMul);
+    this.cloudUniforms.uOpacity.value =
+      this.currentPresetMode === 'night' ? cloudOp * 0.48 : isSunset ? Math.min(cloudOp, 0.68) : cloudOp;
+    if (isSunset) {
+      this.sunsetUniforms.uSunsetStrength.value = weather.condition === 'heavy_snow' ? 0.58 : 0.96;
+    }
+  }
+
+  public dispose(): void {
+    this.pmrem.dispose();
+    if (this.envRT) this.envRT.dispose();
+  }
+}

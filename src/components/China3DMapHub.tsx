@@ -1,0 +1,1114 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import {
+  Mountain,
+  Sparkles,
+  Thermometer,
+  Droplets,
+  Wind,
+  ArrowRight,
+  Lock,
+  Music,
+  Volume2,
+  VolumeX,
+  Compass,
+  MapPin,
+  Search,
+} from 'lucide-react';
+import type {
+  ChinaAtlasData,
+  LiveWeatherInfo,
+  PlannedResortItem,
+  ResortRegistryItem,
+} from '../types';
+import { BGM_TRACKS, type BgmTrackId } from '../engine/AlpineAudio';
+import { contextFromRegistry, fetchResortLiveWeather } from '../engine/ResortLiveData';
+import { assetUrl } from '../utils/assetUrl';
+
+interface China3DMapHubProps {
+  atlas: ChinaAtlasData;
+  initialResortId?: string;
+  compact?: boolean;
+  bgmTrackId: BgmTrackId;
+  muted: boolean;
+  onSelectAndEnterResort: (resort: ResortRegistryItem) => void;
+  onCycleBgm: () => void;
+  onToggleMute: () => void;
+}
+
+type MapFocusRegion = 'china' | 'xinjiang' | 'northeast' | 'chongli' | 'west';
+
+interface ProjectedPin {
+  id: string;
+  shortName: string;
+  grade: string;
+  peakElev: number;
+  status: 'lit' | 'planned';
+  ax: number; // exact 3D mountain ground/tip screen X
+  ay: number; // exact 3D mountain ground/tip screen Y
+  x: number;  // de-overlapped label screen X
+  y: number;  // de-overlapped label screen Y
+  visible: boolean;
+}
+
+const LON_CENTER = 103.8;
+const LAT_CENTER = 36.2;
+const LAT_SCALE = 2.08;
+
+/** Cosine-corrected geographic projection: preserves true China & high-latitude Xinjiang (44–49°N) proportions! */
+function lonLatToMapXZ(lon: number, lat: number): [number, number] {
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  return [(lon - LON_CENTER) * cosLat * 2.08, -(lat - LAT_CENTER) * LAT_SCALE];
+}
+
+interface ChinaReliefMeta {
+  lonMin: number;
+  lonMax: number;
+  latMin: number;
+  latMax: number;
+  width: number;
+  height: number;
+  maxElev: number;
+}
+
+function getProvinceReliefHeight(name: string, lon: number, lat: number): number {
+  if (name.includes('西藏') || name.includes('青海')) return 2.35;
+  if (name.includes('新疆')) return 1.85;
+  if (name.includes('四川') || name.includes('甘肃') || name.includes('云南')) return 1.45;
+  if (name.includes('内蒙古') || name.includes('山西') || name.includes('陕西') || name.includes('贵州')) return 1.15;
+  if (lat > 41 && lon > 118) return 1.05; // Northeast Changbai / Khingan
+  return 0.78;
+}
+
+export const China3DMapHub: React.FC<China3DMapHubProps> = ({
+  atlas,
+  initialResortId = 'jiangjunshan',
+  compact = false,
+  bgmTrackId,
+  muted,
+  onSelectAndEnterResort,
+  onCycleBgm,
+  onToggleMute,
+}) => {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [focusRegion, setFocusRegion] = useState<MapFocusRegion>('china');
+  const [selectedLitId, setSelectedLitId] = useState<string>(initialResortId);
+  const [selectedPlanned, setSelectedPlanned] = useState<PlannedResortItem | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [pins, setPins] = useState<ProjectedPin[]>([]);
+  const [liveWxMap, setLiveWxMap] = useState<Record<string, LiveWeatherInfo>>({});
+
+  const camGoalPosRef = useRef(new THREE.Vector3(-8, 56, 48));
+  const camGoalLookRef = useRef(new THREE.Vector3(-6, 0, -4));
+  const flyActiveRef = useRef(true);
+
+  const selectedLit = useMemo(
+    () => atlas.activeResorts.find((r) => r.id === selectedLitId) ?? atlas.activeResorts[0],
+    [atlas.activeResorts, selectedLitId]
+  );
+
+  const filteredLitResorts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return atlas.activeResorts;
+    return atlas.activeResorts.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.shortName.toLowerCase().includes(q) ||
+        r.prefecture.toLowerCase().includes(q) ||
+        r.mountainRange.toLowerCase().includes(q)
+    );
+  }, [atlas.activeResorts, searchQuery]);
+
+  // Fetch real-time Open-Meteo temperature, %RH humidity & snow quality for the highlighted Xinjiang resort!
+  useEffect(() => {
+    if (!selectedLit || liveWxMap[selectedLit.id]) return;
+    let cancelled = false;
+    fetchResortLiveWeather(contextFromRegistry(selectedLit)).then((wx) => {
+      if (cancelled) return;
+      setLiveWxMap((prev) => ({ ...prev, [selectedLit.id]: wx }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedLit, liveWxMap]);
+
+  const flyToRegion = (region: MapFocusRegion) => {
+    setFocusRegion(region);
+    flyActiveRef.current = true;
+    if (region === 'china') {
+      camGoalLookRef.current.set(-1.5, 0, -1.0);
+      camGoalPosRef.current.set(-1.5, 68, 56);
+    } else if (region === 'xinjiang') {
+      const [xx, xz] = lonLatToMapXZ(85.5, 43.5);
+      camGoalLookRef.current.set(xx, 1.5, xz);
+      camGoalPosRef.current.set(xx + 2.5, 25.5, xz + 21.5);
+    } else if (region === 'northeast') {
+      const [nx, nz] = lonLatToMapXZ(126.5, 43.5);
+      camGoalLookRef.current.set(nx, 1.0, nz);
+      camGoalPosRef.current.set(nx - 2.0, 22.0, nz + 18.0);
+    } else if (region === 'chongli') {
+      const [cx, cz] = lonLatToMapXZ(115.6, 40.9);
+      camGoalLookRef.current.set(cx, 1.0, cz);
+      camGoalPosRef.current.set(cx, 18.5, cz + 15.0);
+    } else if (region === 'west') {
+      const [wx, wz] = lonLatToMapXZ(106.5, 32.5);
+      camGoalLookRef.current.set(wx, 1.2, wz);
+      camGoalPosRef.current.set(wx, 24.0, wz + 19.5);
+    }
+  };
+
+  const flyToCoordinates = (lon: number, lat: number, zoomHeight = 20.5) => {
+    const [tx, tz] = lonLatToMapXZ(lon, lat);
+    camGoalLookRef.current.set(tx, 1.6, tz);
+    camGoalPosRef.current.set(tx + 1.8, zoomHeight, tz + zoomHeight * 0.84);
+    flyActiveRef.current = true;
+  };
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x06090f);
+    scene.fog = new THREE.FogExp2(0x06090f, 0.0052);
+
+    const camera = new THREE.PerspectiveCamera(42, host.clientWidth / Math.max(1, host.clientHeight), 0.5, 400);
+    camera.position.set(-6.0, 56, 46);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(host.clientWidth, host.clientHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    host.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.maxPolarAngle = Math.PI * 0.44;
+    controls.minPolarAngle = 0.22;
+    controls.minDistance = 10;
+    controls.maxDistance = 96;
+    controls.target.set(-3.5, 0, -2.5);
+
+    const stopAutoFly = () => {
+      flyActiveRef.current = false;
+    };
+    renderer.domElement.addEventListener('pointerdown', stopAutoFly);
+    renderer.domElement.addEventListener('wheel', stopAutoFly, { passive: true });
+
+    // Studio & Rim Lighting for 3D Topographic Map
+    const hemi = new THREE.HemisphereLight(0x9ac5ff, 0x0a101d, 0.85);
+    scene.add(hemi);
+
+    const dirLight = new THREE.DirectionalLight(0xffeedd, 2.2);
+    dirLight.position.set(-32, 48, 28);
+    scene.add(dirLight);
+
+    const xjSpot = new THREE.PointLight(0x60a5fa, 38, 65, 1.3);
+    const [xjx, xjz] = lonLatToMapXZ(85.5, 43.8);
+    xjSpot.position.set(xjx, 16, xjz);
+    scene.add(xjSpot);
+
+    // Subtle tactical polar latitude/longitude reference grid floor
+    const grid = new THREE.GridHelper(180, 45, 0x1e293b, 0x0f172a);
+    grid.position.y = -0.05;
+    scene.add(grid);
+
+    const disposables: { dispose: () => void }[] = [];
+    const mapGroup = new THREE.Group();
+    scene.add(mapGroup);
+
+    const beaconHitTargets: { mesh: THREE.Object3D; id: string; status: 'lit' | 'planned' }[] = [];
+    const pulseRings: THREE.Mesh[] = [];
+    const pinWorldAnchors: {
+      id: string;
+      shortName: string;
+      grade: string;
+      peakElev: number;
+      status: 'lit' | 'planned';
+      pos: THREE.Vector3;
+    }[] = [];
+
+    let cancelled = false;
+
+    const buildRealSatelliteMap = async () => {
+      // Load 1024x768 Ultra-Sharp AWS S3 Terrarium Satellite DEM + Baked Hillshade Albedo Texture + Mask!
+      const [meta, demBuf, maskImg, albedoImg] = await Promise.all([
+        fetch(assetUrl('/data/china_relief_meta.json')).then((r) => r.json() as Promise<ChinaReliefMeta>),
+        fetch(assetUrl('/data/china_relief_dem.bin')).then((r) => r.arrayBuffer()),
+        new Promise<HTMLImageElement>((resolve, reject) => {
+          const im = new Image();
+          im.crossOrigin = 'anonymous';
+          im.onload = () => resolve(im);
+          im.onerror = reject;
+          im.src = assetUrl('/data/china_relief_mask.png');
+        }),
+        new Promise<HTMLImageElement>((resolve, reject) => {
+          const im = new Image();
+          im.crossOrigin = 'anonymous';
+          im.onload = () => resolve(im);
+          im.onerror = reject;
+          im.src = assetUrl('/data/china_relief_albedo.png');
+        }),
+      ]);
+      if (cancelled) return;
+
+      const u16 = new Uint16Array(demBuf);
+      const canvas = document.createElement('canvas');
+      canvas.width = meta.width;
+      canvas.height = meta.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(maskImg, 0, 0);
+      const maskRgba = ctx.getImageData(0, 0, meta.width, meta.height).data;
+
+      const albedoTex = new THREE.Texture(albedoImg);
+      albedoTex.colorSpace = THREE.SRGBColorSpace;
+      albedoTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      albedoTex.minFilter = THREE.LinearMipmapLinearFilter;
+      albedoTex.magFilter = THREE.LinearFilter;
+      albedoTex.needsUpdate = true;
+      disposables.push(albedoTex);
+
+      // Bilinear sampler for exact real satellite elevation (meters) and China/Xinjiang mask at any (lon, lat)
+      const sampleRelief = (lon: number, lat: number): { elevM: number; inChina: number; inXJ: number; inLake: number } => {
+        const u = THREE.MathUtils.clamp(((lon - meta.lonMin) / (meta.lonMax - meta.lonMin)) * (meta.width - 1), 0, meta.width - 1.001);
+        const v = THREE.MathUtils.clamp(((meta.latMax - lat) / (meta.latMax - meta.latMin)) * (meta.height - 1), 0, meta.height - 1.001);
+        const ix = Math.floor(u);
+        const iy = Math.floor(v);
+        const fx = u - ix;
+        const fy = v - iy;
+        const row0 = iy * meta.width;
+        const row1 = (iy + 1) * meta.width;
+        const h00 = u16[row0 + ix];
+        const h10 = u16[row0 + ix + 1];
+        const h01 = u16[row1 + ix];
+        const h11 = u16[row1 + ix + 1];
+        const hU16 = h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy;
+        const elevM = (hU16 / 65535.0) * meta.maxElev;
+
+        const mIdx = (Math.round(v) * meta.width + Math.round(u)) * 4;
+        return {
+          elevM,
+          inChina: maskRgba[mIdx] / 255,
+          inXJ: maskRgba[mIdx + 1] / 255,
+          inLake: maskRgba[mIdx + 2] / 255,
+        };
+      };
+
+      const elevToWorldY = (elevM: number, inChina: number, inXJ: number): number => {
+        if (inChina < 0.25) return -0.02;
+        const norm = Math.pow(THREE.MathUtils.clamp(elevM / 6500, 0, 1.25), 0.78);
+        return 0.72 + (inXJ > 0.5 ? 0.24 : 0.0) + norm * 4.55;
+      };
+
+      // 1. Ultra-High-Density Real Satellite 3D Topographic Relief Mesh (512 x 384 = 393,216 triangles!)
+      // Mapped with 1024x768 baked hillshade topographic texture for razor-sharp ridges, basins & coastlines!
+      const segX = 512;
+      const segY = 384;
+      const cols = segX + 1;
+      const rows = segY + 1;
+      const positions = new Float32Array(cols * rows * 3);
+      const uvs = new Float32Array(cols * rows * 2);
+      const indices: number[] = [];
+      const inChinaGrid = new Uint8Array(cols * rows);
+
+      for (let iy = 0; iy < rows; iy++) {
+        const vNorm = iy / segY;
+        const lat = meta.latMax - vNorm * (meta.latMax - meta.latMin);
+        for (let ix = 0; ix < cols; ix++) {
+          const uNorm = ix / segX;
+          const lon = meta.lonMin + uNorm * (meta.lonMax - meta.lonMin);
+          const idx = iy * cols + ix;
+          const [mx, mz] = lonLatToMapXZ(lon, lat);
+          const s = sampleRelief(lon, lat);
+          const wy = elevToWorldY(s.elevM, s.inChina, s.inXJ);
+
+          positions[idx * 3] = mx;
+          positions[idx * 3 + 1] = wy;
+          positions[idx * 3 + 2] = mz;
+          uvs[idx * 2] = uNorm;
+          uvs[idx * 2 + 1] = 1.0 - vNorm;
+          inChinaGrid[idx] = s.inChina >= 0.25 ? 1 : 0;
+        }
+      }
+
+      for (let iy = 0; iy < segY; iy++) {
+        for (let ix = 0; ix < segX; ix++) {
+          const a = iy * cols + ix;
+          const b = a + 1;
+          const c = (iy + 1) * cols + ix;
+          const d = c + 1;
+          if (inChinaGrid[a] || inChinaGrid[b] || inChinaGrid[c] || inChinaGrid[d]) {
+            indices.push(a, c, b, b, c, d);
+          }
+        }
+      }
+
+      const reliefGeo = new THREE.BufferGeometry();
+      reliefGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      reliefGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      reliefGeo.setIndex(indices);
+      reliefGeo.computeVertexNormals();
+      disposables.push(reliefGeo);
+
+      const reliefMat = new THREE.MeshStandardMaterial({
+        map: albedoTex,
+        roughness: 0.62,
+        metalness: 0.14,
+      });
+      disposables.push(reliefMat);
+      mapGroup.add(new THREE.Mesh(reliefGeo, reliefMat));
+
+      // 2. Drape High-Precision Province Borders (0.014-0.024 deg) & Xinjiang 14 Prefecture Hairlines onto Real 3D Satellite Elevation!
+      const xjBorderMat = new THREE.LineBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.88 });
+      const xjPrefMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.28 });
+      const otherBorderMat = new THREE.LineBasicMaterial({ color: 0x6482ab, transparent: true, opacity: 0.56 });
+      disposables.push(xjBorderMat, xjPrefMat, otherBorderMat);
+
+      for (const prov of atlas.provinces) {
+        const isXJ = prov.isXinjiang;
+        for (const ring of prov.rings) {
+          if (ring.length < 4) continue;
+          const linePts = ring.map(([lon, lat]) => {
+            const [mx, mz] = lonLatToMapXZ(lon, lat);
+            const s = sampleRelief(lon, lat);
+            const wy = elevToWorldY(s.elevM, 1, isXJ ? 1 : s.inXJ) + (isXJ ? 0.08 : 0.05);
+            return new THREE.Vector3(mx, wy, mz);
+          });
+          const lineGeo = new THREE.BufferGeometry().setFromPoints(linePts);
+          disposables.push(lineGeo);
+          mapGroup.add(new THREE.Line(lineGeo, isXJ ? xjBorderMat : otherBorderMat));
+        }
+      }
+
+      for (const pref of atlas.xinjiangPrefectures) {
+        for (const ring of pref.rings) {
+          if (ring.length < 4) continue;
+          const pts = ring.map(([lon, lat]) => {
+            const [mx, mz] = lonLatToMapXZ(lon, lat);
+            const s = sampleRelief(lon, lat);
+            const wy = elevToWorldY(s.elevM, 1, 1) + 0.06;
+            return new THREE.Vector3(mx, wy, mz);
+          });
+          const lGeo = new THREE.BufferGeometry().setFromPoints(pts);
+          disposables.push(lGeo);
+          mapGroup.add(new THREE.Line(lGeo, xjPrefMat));
+        }
+      }
+
+      // 3. Refined Architectural 3D Micro-Beacons (Ultra-Fine Tapered Laser Stems + Pearl Tips + Delicate Halo Rings)
+      const litPillarMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.85 });
+      const litTipMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const plannedTipMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.72 });
+      disposables.push(litPillarMat, litTipMat, plannedTipMat);
+
+      for (const r of atlas.activeResorts) {
+        const [rx, rz] = lonLatToMapXZ(r.lon, r.lat);
+        const s = sampleRelief(r.lon, r.lat);
+        const baseY = elevToWorldY(Math.max(s.elevM, r.baseElevation), 1, 1) + 0.05;
+        const pillarH = 0.85 + ((r.peakElevation - 1000) / 2600) * 0.95;
+
+        const pGeo = new THREE.CylinderGeometry(0.015, 0.030, pillarH, 8);
+        const tipGeo = new THREE.SphereGeometry(0.11, 10, 10);
+        const ringGeo = new THREE.RingGeometry(0.20, 0.27, 28);
+        ringGeo.rotateX(-Math.PI / 2);
+        const coreRingGeo = new THREE.RingGeometry(0.07, 0.13, 20);
+        coreRingGeo.rotateX(-Math.PI / 2);
+        const hitGeo = new THREE.CylinderGeometry(0.65, 0.65, pillarH + 1.2, 8);
+        disposables.push(pGeo, tipGeo, ringGeo, coreRingGeo, hitGeo);
+
+        const pillar = new THREE.Mesh(pGeo, litPillarMat);
+        pillar.position.set(rx, baseY + pillarH * 0.5, rz);
+        mapGroup.add(pillar);
+
+        const tip = new THREE.Mesh(tipGeo, litTipMat);
+        tip.position.set(rx, baseY + pillarH, rz);
+        mapGroup.add(tip);
+
+        const coreRing = new THREE.Mesh(coreRingGeo, litTipMat);
+        coreRing.position.set(rx, baseY + 0.03, rz);
+        mapGroup.add(coreRing);
+
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0xf43f5e,
+          transparent: true,
+          opacity: 0.70,
+          side: THREE.DoubleSide,
+        });
+        disposables.push(ringMat);
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.position.set(rx, baseY + 0.035, rz);
+        mapGroup.add(ring);
+        pulseRings.push(ring);
+
+        const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+        disposables.push(hitMat);
+        const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+        hitMesh.position.set(rx, baseY + pillarH * 0.5, rz);
+        mapGroup.add(hitMesh);
+        beaconHitTargets.push({ mesh: hitMesh, id: r.id, status: 'lit' });
+
+        pinWorldAnchors.push({
+          id: r.id,
+          shortName: r.shortName,
+          grade: r.grade,
+          peakElev: r.peakElevation,
+          status: 'lit',
+          pos: new THREE.Vector3(rx, baseY + pillarH + 0.08, rz),
+        });
+      }
+
+      for (const pr of atlas.plannedResorts) {
+        const [px, pz] = lonLatToMapXZ(pr.lon, pr.lat);
+        const s = sampleRelief(pr.lon, pr.lat);
+        const baseY = elevToWorldY(Math.max(s.elevM, pr.peakElev * 0.65), 1, 0) + 0.05;
+        const dotGeo = new THREE.SphereGeometry(0.085, 8, 8);
+        const hitGeo = new THREE.CylinderGeometry(0.60, 0.60, 1.4, 6);
+        const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+        disposables.push(dotGeo, hitGeo, hitMat);
+
+        const dot = new THREE.Mesh(dotGeo, plannedTipMat);
+        dot.position.set(px, baseY + 0.12, pz);
+        mapGroup.add(dot);
+
+        const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+        hitMesh.position.set(px, baseY + 0.5, pz);
+        mapGroup.add(hitMesh);
+        beaconHitTargets.push({ mesh: hitMesh, id: pr.id, status: 'planned' });
+
+        pinWorldAnchors.push({
+          id: pr.id,
+          shortName: pr.shortName,
+          grade: pr.grade,
+          peakElev: pr.peakElev,
+          status: 'planned',
+          pos: new THREE.Vector3(px, baseY + 0.16, pz),
+        });
+      }
+    };
+
+    buildRealSatelliteMap().catch((err) => console.error('Failed to build real China 3D DEM relief:', err));
+
+    // Subtle drifting high-altitude snow dust particles
+    const dustCount = 260;
+    const dustPos = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
+      dustPos[i * 3] = (Math.random() - 0.5) * 120;
+      dustPos[i * 3 + 1] = 2 + Math.random() * 28;
+      dustPos[i * 3 + 2] = (Math.random() - 0.5) * 90;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    const dustMat = new THREE.PointsMaterial({ color: 0xbfdbfe, size: 0.22, transparent: true, opacity: 0.42 });
+    disposables.push(dustGeo, dustMat);
+    const dust = new THREE.Points(dustGeo, dustMat);
+    scene.add(dust);
+
+    // Raycaster for 3D map pin clicks
+    const raycaster = new THREE.Raycaster();
+    const downPt = new THREE.Vector2();
+    const onPointerDown = (e: PointerEvent) => {
+      downPt.set(e.clientX, e.clientY);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y) > 6) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const hits = raycaster.intersectObjects(beaconHitTargets.map((t) => t.mesh), false);
+      if (hits.length > 0) {
+        const match = beaconHitTargets.find((t) => t.mesh === hits[0].object);
+        if (match) {
+          if (match.status === 'lit') {
+            setSelectedPlanned(null);
+            setSelectedLitId(match.id);
+            const found = atlas.activeResorts.find((r) => r.id === match.id);
+            if (found) flyToCoordinates(found.lon, found.lat, 18.5);
+          } else {
+            const pFound = atlas.plannedResorts.find((p) => p.id === match.id) ?? null;
+            setSelectedPlanned(pFound);
+            if (pFound) flyToCoordinates(pFound.lon, pFound.lat, 20.0);
+          }
+        }
+      }
+    };
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+
+    const onResize = () => {
+      if (!host) return;
+      camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
+      camera.updateProjectionMatrix();
+      renderer.setSize(host.clientWidth, host.clientHeight);
+    };
+    window.addEventListener('resize', onResize);
+
+    let raf = 0;
+    const clock = new THREE.Clock();
+    const projTmp = new THREE.Vector3();
+    let emitAcc = 0;
+
+    const animate = () => {
+      raf = requestAnimationFrame(animate);
+      const dt = Math.min(0.05, clock.getDelta());
+      const elapsed = clock.elapsedTime;
+
+      if (flyActiveRef.current) {
+        camera.position.lerp(camGoalPosRef.current, Math.min(1, dt * 4.2));
+        controls.target.lerp(camGoalLookRef.current, Math.min(1, dt * 4.8));
+        if (
+          camera.position.distanceTo(camGoalPosRef.current) < 0.08 &&
+          controls.target.distanceTo(camGoalLookRef.current) < 0.08
+        ) {
+          flyActiveRef.current = false;
+        }
+      }
+      controls.update();
+
+      // Animate pulsing signal-red rings on Xinjiang active ski resorts
+      pulseRings.forEach((ring, idx) => {
+        const phase = (elapsed * 1.4 + idx * 0.35) % 1;
+        const s = 0.9 + phase * 1.45;
+        ring.scale.set(s, s, 1);
+        (ring.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.78;
+      });
+      dust.rotation.y = elapsed * 0.015;
+
+      renderer.render(scene, camera);
+
+      emitAcc += dt;
+      if (emitAcc >= 0.04) {
+        emitAcc = 0;
+        const w = host.clientWidth;
+        const h = host.clientHeight;
+        const leftPad = w < 960 ? 220 : 305;
+        const rightPad = w < 960 ? 248 : 345;
+        const nextPins: ProjectedPin[] = pinWorldAnchors.map((a) => {
+          projTmp.copy(a.pos).project(camera);
+          const sx = (projTmp.x * 0.5 + 0.5) * w;
+          const sy = (-projTmp.y * 0.5 + 0.5) * h;
+          const vis =
+            projTmp.z < 1 &&
+            sx > leftPad &&
+            sx < w - rightPad &&
+            sy > (h < 500 ? 48 : 68) &&
+            sy < h - 32;
+          return {
+            id: a.id,
+            shortName: a.shortName,
+            grade: a.grade,
+            peakElev: a.peakElev,
+            status: a.status,
+            ax: sx,
+            ay: sy,
+            x: sx,
+            y: sy - (a.status === 'lit' ? 22 : 14),
+            visible: vis,
+          };
+        });
+        // Multi-pass vertical & gentle horizontal repulsion so adjacent resorts fan out cleanly with architectural SVG leader lines!
+        for (let pass = 0; pass < 4; pass++) {
+          for (let i = 0; i < nextPins.length; i++) {
+            if (!nextPins[i].visible) continue;
+            for (let j = i + 1; j < nextPins.length; j++) {
+              if (!nextPins[j].visible) continue;
+              const dx = nextPins[j].x - nextPins[i].x;
+              const dy = nextPins[j].y - nextPins[i].y;
+              if (Math.abs(dx) < 92 && Math.abs(dy) < 25) {
+                const pushY = (25 - Math.abs(dy)) * 0.56;
+                const pushX = (92 - Math.abs(dx)) * 0.08;
+                if (dy >= 0) {
+                  nextPins[i].y -= pushY;
+                  nextPins[j].y += pushY;
+                } else {
+                  nextPins[i].y += pushY;
+                  nextPins[j].y -= pushY;
+                }
+                if (dx >= 0) {
+                  nextPins[i].x -= pushX;
+                  nextPins[j].x += pushX;
+                } else {
+                  nextPins[i].x += pushX;
+                  nextPins[j].x -= pushX;
+                }
+              }
+            }
+          }
+        }
+        setPins(nextPins);
+      }
+    };
+    animate();
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('pointerdown', stopAutoFly);
+      renderer.domElement.removeEventListener('wheel', stopAutoFly);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      controls.dispose();
+      disposables.forEach((d) => d.dispose());
+      renderer.dispose();
+      if (renderer.domElement.parentNode) {
+        renderer.domElement.parentNode.removeChild(renderer.domElement);
+      }
+    };
+  }, [atlas]);
+
+  const curBgm = BGM_TRACKS.find((t) => t.id === bgmTrackId) ?? BGM_TRACKS[0];
+  const curWx = selectedLit ? liveWxMap[selectedLit.id] : undefined;
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#06090f] select-none">
+      {/* Interactive 3D China Topographic Map Canvas */}
+      <div ref={hostRef} className="absolute inset-0" />
+
+      {/* Crisp Hairline Architectural SVG Leader Lines connecting 3D Mountain Peaks to Clean De-Overlapped Badges */}
+      <svg className="absolute inset-0 w-full h-full pointer-events-none z-10">
+        {pins.map((p) => {
+          if (!p.visible) return null;
+          const isLit = p.status === 'lit';
+          const isSelected = isLit ? !selectedPlanned && selectedLitId === p.id : selectedPlanned?.id === p.id;
+          const midY = p.ay + (p.y - p.ay) * 0.55;
+          const strokeCol = isSelected
+            ? 'rgba(255, 255, 255, 0.92)'
+            : isLit
+            ? 'rgba(244, 63, 94, 0.62)'
+            : 'rgba(148, 163, 184, 0.28)';
+          return (
+            <g key={`line_${p.status}_${p.id}`}>
+              <polyline
+                points={`${p.ax.toFixed(1)},${p.ay.toFixed(1)} ${p.ax.toFixed(1)},${midY.toFixed(1)} ${p.x.toFixed(1)},${p.y.toFixed(1)}`}
+                fill="none"
+                stroke={strokeCol}
+                strokeWidth={isSelected ? 1.25 : 0.85}
+                strokeDasharray={isLit ? undefined : '2 2'}
+              />
+              <circle
+                cx={p.ax}
+                cy={p.ay}
+                r={isSelected ? 2.6 : isLit ? 2.0 : 1.4}
+                fill={isSelected ? '#ffffff' : isLit ? '#f43f5e' : '#94a3b8'}
+              />
+            </g>
+          );
+        })}
+      </svg>
+
+      {/* Projected Interactive 3D Resort Glass Micro-Badges */}
+      <div className="absolute inset-0 pointer-events-none z-10">
+        {pins.map((p) => {
+          if (!p.visible) return null;
+          const isLit = p.status === 'lit';
+          const isSelected = isLit ? !selectedPlanned && selectedLitId === p.id : selectedPlanned?.id === p.id;
+          return (
+            <button
+              key={`${p.status}_${p.id}`}
+              type="button"
+              onClick={() => {
+                if (isLit) {
+                  setSelectedPlanned(null);
+                  setSelectedLitId(p.id);
+                  const r = atlas.activeResorts.find((it) => it.id === p.id);
+                  if (r) flyToCoordinates(r.lon, r.lat, 18.5);
+                } else {
+                  const pr = atlas.plannedResorts.find((it) => it.id === p.id) ?? null;
+                  setSelectedPlanned(pr);
+                  if (pr) flyToCoordinates(pr.lon, pr.lat, 20.0);
+                }
+              }}
+              onDoubleClick={() => {
+                if (isLit) {
+                  const r = atlas.activeResorts.find((it) => it.id === p.id);
+                  if (r) onSelectAndEnterResort(r);
+                }
+              }}
+              style={{ transform: `translate(${p.x}px, ${p.y}px) translate(-50%, -100%)` }}
+              className={`absolute pointer-events-auto transition-all ${
+                isSelected
+                  ? 'z-30 scale-105'
+                  : isLit
+                  ? 'z-20 hover:scale-105'
+                  : 'z-10 opacity-65 hover:opacity-95'
+              }`}
+            >
+              <div
+                style={{
+                  backgroundColor: isSelected
+                    ? 'rgba(255, 255, 255, 0.96)'
+                    : isLit
+                    ? 'rgba(9, 14, 24, 0.84)'
+                    : 'rgba(9, 13, 22, 0.68)',
+                }}
+                className={`backdrop-blur-md px-2 py-[3px] text-[10px] font-semibold tracking-wider whitespace-nowrap flex items-center gap-1.5 shadow-md border ${
+                  isSelected
+                    ? 'text-[#0a0c10] border-white'
+                    : isLit
+                    ? 'text-white border-white/25 hover:border-[#f43f5e]'
+                    : 'text-white/55 border-white/10'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    isLit ? 'bg-[#f43f5e]' : 'bg-white/30'
+                  }`}
+                />
+                <span>{p.shortName}</span>
+                {isLit && (
+                  <span className={`font-mono text-[9px] ${isSelected ? 'text-[#0a0c10]/65' : 'text-sky-200/75'}`}>
+                    {p.peakElev}m
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Top National Atlas Navigation Header */}
+      <header
+        style={{
+          left: compact ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px',
+          right: compact ? 'max(10px, env(safe-area-inset-right, 10px))' : '20px',
+        }}
+        className={`fixed ${compact ? 'top-2 gap-1.5' : 'top-4 gap-2'} z-30 flex items-center justify-between pointer-events-none`}
+      >
+        <div className={`game-surface border-l-[3px] border-l-[#e63b2e] ${compact ? 'px-2.5 py-1' : 'px-3.5 py-2'} flex items-center gap-3 pointer-events-auto shadow-xl shrink-0`}>
+          <div>
+            <div className={`${compact ? 'text-[11px] tracking-[0.08em]' : 'text-[14px] tracking-[0.16em]'} font-bold text-white uppercase leading-none flex items-center gap-1.5 whitespace-nowrap`}>
+              <span>{compact ? '中国 3D 雪场版图' : '中国实景滑雪版图 · CHINA 3D ALPINE ATLAS'}</span>
+              <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white text-[9px] font-mono tracking-widest">
+                新疆全境点亮
+              </span>
+            </div>
+            {!compact && (
+              <div className="text-[10px] font-mono tracking-[0.15em] text-white/70 mt-1">
+                REAL Z14 SATELLITE DEM · OPENSTREETMAP PISTES & LIFTS · LIVE OPEN-METEO TELEMETRY
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Center Region Camera Switcher */}
+        <nav className="game-panel flex items-center pointer-events-auto overflow-x-auto no-scrollbar">
+          {(
+            [
+              { id: 'china', label: compact ? '全国' : '全国 3D 总览' },
+              { id: 'xinjiang', label: compact ? '新疆(10)' : '新疆 · 已点亮 (10)' },
+              { id: 'northeast', label: compact ? '东北' : '东北冰雪带 · 待点亮' },
+              { id: 'chongli', label: compact ? '崇礼' : '崇礼冬奥带 · 待点亮' },
+              { id: 'west', label: compact ? '西南' : '秦岭/西南 · 待点亮' },
+            ] as const
+          ).map((tab, idx) => {
+            const active = focusRegion === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => flyToRegion(tab.id)}
+                className={`relative ${compact ? 'px-2.5 py-1.5 text-[10px]' : 'px-3.5 py-2 text-[11px]'} font-semibold tracking-wider whitespace-nowrap transition-colors ${
+                  idx > 0 ? 'border-l border-white/10' : ''
+                } ${active ? 'bg-white text-[#0a0c10]' : 'text-white/75 hover:text-white hover:bg-white/5'}`}
+              >
+                {tab.label}
+                {active && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#e63b2e]" />}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right Audio Controls */}
+        <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
+          {!compact && (
+            <button
+              type="button"
+              onClick={onCycleBgm}
+              title={`切换背景音乐 [N] · 当前：${curBgm.subtitle}`}
+              className="game-panel px-2.5 py-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-white/85 hover:text-white transition-colors"
+            >
+              <Music className="w-3.5 h-3.5" />
+              <span>{curBgm.label}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleMute}
+            title={muted ? '开启音乐与音效' : '静音'}
+            className={`game-panel ${compact ? 'p-1.5' : 'p-2'} text-white/75 hover:text-white transition-colors`}
+          >
+            {muted ? <VolumeX className="w-3.5 h-3.5 text-white/40" /> : <Volume2 className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Left Roster: All 10 Lit-Up Xinjiang Ski Resorts + National Progress */}
+      <aside
+        style={{ left: compact ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px' }}
+        className={`fixed ${compact ? 'top-12 bottom-2.5 w-[212px]' : 'top-20 bottom-6 w-[308px]'} z-20 game-panel flex flex-col pointer-events-auto shadow-2xl`}
+      >
+        <div className="p-3 border-b border-white/10 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold tracking-[0.14em] text-white uppercase flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
+              新疆已点亮雪场 ({atlas.activeResorts.length})
+            </span>
+            <span className="text-[10px] font-mono text-white/55">
+              全国规划 {atlas.activeResorts.length + atlas.plannedResorts.length} 座
+            </span>
+          </div>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-white/40 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索将军山 / 可可托海 / 吉克普林 / 赛里木湖..."
+              className="w-full bg-white/[0.05] border border-white/12 pl-8 pr-2.5 py-1.5 text-[11px] text-white placeholder:text-white/35 focus:outline-none focus:border-white/35"
+            />
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-white/8">
+          {filteredLitResorts.map((r) => {
+            const active = !selectedPlanned && selectedLitId === r.id;
+            return (
+              <div
+                key={r.id}
+                onClick={() => {
+                  setSelectedPlanned(null);
+                  setSelectedLitId(r.id);
+                  flyToCoordinates(r.lon, r.lat, 18.5);
+                }}
+                className={`p-3 cursor-pointer transition-colors ${
+                  active ? 'bg-white/[0.11] border-l-[3px] border-l-[#e63b2e]' : 'hover:bg-white/[0.04]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white text-[9px] font-mono font-bold shrink-0">
+                      {r.grade}
+                    </span>
+                    <span className="text-[12px] font-bold text-white truncate">{r.shortName}</span>
+                  </div>
+                  <span className="text-[10px] font-mono text-white/75 shrink-0">
+                    {r.peakElevation}m · 落差{r.verticalDrop}m
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[10px] text-white/55 font-mono">
+                  <span className="truncate">{r.prefecture}</span>
+                  <span className="shrink-0">
+                    {r.totalTrails}道 / {r.totalLifts}索
+                  </span>
+                </div>
+                {active && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectAndEnterResort(r);
+                    }}
+                    className="mt-2 w-full game-cta py-1.5 text-[11px] font-bold tracking-wider flex items-center justify-center gap-1.5"
+                  >
+                    <span>进入 {r.shortName} 实景滑行</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          {/* National Planned Section Preview */}
+          <div className="px-3 py-2 bg-white/[0.02]">
+            <div className="text-[9px] font-mono tracking-widest text-white/40 uppercase mb-1.5">
+              全国后续点亮梯队 ({atlas.plannedResorts.length} 座规划中)
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {atlas.plannedResorts.map((pr) => {
+                const isSel = selectedPlanned?.id === pr.id;
+                return (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedPlanned(pr);
+                      flyToCoordinates(pr.lon, pr.lat, 20.0);
+                    }}
+                    className={`px-2 py-1 text-[10px] text-left truncate flex items-center gap-1 border transition ${
+                      isSel
+                        ? 'bg-white/15 text-white border-white/40'
+                        : 'bg-white/[0.02] text-white/45 border-white/8 hover:text-white/75'
+                    }`}
+                  >
+                    <Lock className="w-2.5 h-2.5 shrink-0 opacity-60" />
+                    <span className="truncate">{pr.shortName}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Right Selected Resort Real-Data Dossier Card */}
+      <aside
+        style={{ right: compact ? 'max(10px, env(safe-area-inset-right, 10px))' : '20px' }}
+        className={`fixed ${compact ? 'top-12 bottom-2.5 w-[236px] p-2.5 space-y-2 overflow-y-auto' : 'top-20 w-[348px] max-h-[calc(100dvh-100px)] overflow-y-auto p-4 space-y-3.5'} z-20 game-panel pointer-events-auto shadow-2xl`}
+      >
+        {selectedPlanned ? (
+          <>
+            <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-1.5 py-0.5 bg-white/15 text-white/80 text-[9px] font-mono font-bold">
+                    即将点亮 · {selectedPlanned.grade}
+                  </span>
+                  <span className="text-[10px] font-mono text-white/55">{selectedPlanned.region}</span>
+                </div>
+                <h2 className="text-base font-bold text-white mt-1.5">{selectedPlanned.name}</h2>
+                <div className="text-[10px] font-mono text-white/55 mt-0.5">
+                  {selectedPlanned.province} · {selectedPlanned.lat.toFixed(2)}°N, {selectedPlanned.lon.toFixed(2)}°E
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-center bg-white/[0.04] p-2.5 border border-white/8">
+              <div>
+                <div className="text-[9px] font-mono text-white/50">最高海拔</div>
+                <div className="text-sm font-mono font-bold text-white">{selectedPlanned.peakElev}M</div>
+              </div>
+              <div>
+                <div className="text-[9px] font-mono text-white/50">最大垂直落差</div>
+                <div className="text-sm font-mono font-bold text-white">{selectedPlanned.drop}M</div>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-white/70 leading-relaxed">{selectedPlanned.note}</p>
+
+            <div className="bg-white/[0.04] border border-white/10 p-2.5 text-[10px] text-white/65 leading-relaxed">
+              该雪场处于全国实景版图下一阶段高精度 DEM 与 OSM 雪道复刻队列。今晚已率先全量点亮
+              <strong className="text-white"> 新疆维吾尔自治区 10 大代表滑雪场</strong>，点击左侧任意新疆雪场即可立刻进入滑行！
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedPlanned(null);
+                flyToRegion('xinjiang');
+              }}
+              className="w-full game-btn py-2 text-[11px] font-bold tracking-wider"
+            >
+              返回已点亮新疆雪场
+            </button>
+          </>
+        ) : selectedLit ? (
+          <>
+            <div className="border-b border-white/10 pb-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="px-2 py-0.5 bg-[#e63b2e] text-white text-[10px] font-mono font-bold tracking-wider">
+                  {selectedLit.grade} 实景已点亮
+                </span>
+                <span className="text-[10px] font-mono text-white/60 flex items-center gap-1">
+                  <Compass className="w-3 h-3" />
+                  {selectedLit.lat.toFixed(2)}°N · {selectedLit.lon.toFixed(2)}°E
+                </span>
+              </div>
+              <h2 className="text-[16px] font-bold text-white mt-2 leading-snug">{selectedLit.name}</h2>
+              <div className="text-[11px] text-white/60 mt-0.5 flex items-center gap-1">
+                <MapPin className="w-3 h-3 text-[#e63b2e]" />
+                <span>
+                  {selectedLit.prefecture} · {selectedLit.mountainRange}
+                </span>
+              </div>
+            </div>
+
+            {/* Real Elevation, Vertical Drop, Trails & Lifts Telemetry */}
+            <div className="grid grid-cols-4 gap-1.5 text-center bg-white/[0.04] p-2.5 border border-white/10 font-mono">
+              <div>
+                <div className="text-[9px] text-white/45">巅峰海拔</div>
+                <div className="text-[13px] font-bold text-white">{selectedLit.peakElevation}m</div>
+              </div>
+              <div>
+                <div className="text-[9px] text-white/45">垂直落差</div>
+                <div className="text-[13px] font-bold text-[#e63b2e]">{selectedLit.verticalDrop}m</div>
+              </div>
+              <div>
+                <div className="text-[9px] text-white/45">实测雪道</div>
+                <div className="text-[13px] font-bold text-white">{selectedLit.totalTrails}条</div>
+              </div>
+              <div>
+                <div className="text-[9px] text-white/45">架空索道</div>
+                <div className="text-[13px] font-bold text-white">{selectedLit.totalLifts}条</div>
+              </div>
+            </div>
+
+            {/* Live Open-Meteo Temperature, Relative Humidity, Pressure & Snow Quality */}
+            <div className="bg-white/[0.03] border border-white/10 p-2.5 space-y-1.5 font-mono text-[10px]">
+              <div className="flex items-center justify-between text-white/85">
+                <span className="flex items-center gap-1">
+                  <Thermometer className="w-3.5 h-3.5 text-[#e63b2e]" />
+                  <strong>{curWx ? `${curWx.tempC}°C` : `${selectedLit.typicalTempC}°C`}</strong>
+                  <span className="text-white/55">{curWx ? curWx.conditionLabel : '实况同步中'}</span>
+                </span>
+                <span className="flex items-center gap-1 text-white/75">
+                  <Droplets className="w-3 h-3 text-sky-300" />
+                  湿度 {curWx ? `${curWx.humidityPct}%` : `${selectedLit.typicalHumidityPct}%`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-white/65 border-t border-white/8 pt-1.5">
+                <span className="flex items-center gap-1">
+                  <Mountain className="w-3 h-3 text-white/50" />
+                  {curWx ? `${curWx.pressureHpa} hPa` : `基底 ${selectedLit.baseElevation}m`}
+                </span>
+                <span className="flex items-center gap-1">
+                  <Wind className="w-3 h-3 text-white/50" />
+                  {curWx ? `风 ${curWx.windKmh}km/h · 雪深 ${curWx.snowDepthCm}cm` : selectedLit.sunsetAzimuthNote}
+                </span>
+              </div>
+              <div className="text-[10px] text-sky-200/90 pt-0.5">
+                雪质特征：{curWx ? curWx.snowQualityLabel : selectedLit.snowQuality}
+              </div>
+            </div>
+
+            <p className="text-[11px] text-white/75 leading-relaxed">{selectedLit.tagline}</p>
+
+            <div className="flex flex-wrap gap-1.5">
+              {selectedLit.highlights.map((h) => (
+                <span
+                  key={h}
+                  className="px-2 py-0.5 bg-white/[0.06] border border-white/12 text-[10px] text-white/85"
+                >
+                  {h}
+                </span>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onSelectAndEnterResort(selectedLit)}
+              className="w-full game-cta py-2.5 text-[12px] font-bold tracking-[0.12em] uppercase flex items-center justify-center gap-2 shadow-lg"
+            >
+              <span>进入 {selectedLit.shortName} 3D 实景滑雪场</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </>
+        ) : null}
+      </aside>
+
+      {/* Bottom Hint Strip (Desktop / Tablet only so compact phone landscape stays clean) */}
+      {!compact && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 game-surface px-3.5 py-1.5 text-[10px] font-mono tracking-wider text-white/70 pointer-events-none flex items-center gap-4">
+          <span>鼠标左键拖拽旋转 3D 中国版图</span>
+          <span>滚轮缩放山脉地形</span>
+          <span>单击光柱查看实测气象 · 双击直接空降雪场</span>
+        </div>
+      )}
+    </div>
+  );
+};

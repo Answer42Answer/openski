@@ -1,0 +1,1045 @@
+import * as THREE from 'three';
+import type { RideStyle, SkiTelemetry, TechniqueMode, TrailData, TrickBanner } from '../types';
+import type { TerrainField } from './TerrainField';
+import type { TerrainParkSystem, RailFeature } from './TerrainParkSystem';
+import type { CollisionWorld } from './CollisionWorld';
+import type { SkierCollisionResult } from './CrowdSystem';
+import type { SkiJumpHill, SkiJumpSystem } from './SkiJumpSystem';
+
+export interface ControlInput {
+  left: boolean;
+  right: boolean;
+  analogSteer?: number;    // Mobile virtual joystick continuous steer (-1 right .. +1 left)
+  analogThrottle?: number; // Mobile virtual joystick continuous vertical (-1 brake .. +1 tuck)
+  tuck: boolean;      // W / Up: Aero Tuck sprint on snow, Upright Aero-Tuck Dive in air (NEVER flips by accident!)
+  brake: boolean;     // S / Down: Carve/Wedge Brake on snow, Spread-Eagle Air Brake in air (NEVER flips by accident!)
+  shiftMod?: boolean; // Left/Right Shift: Hold Shift + W/S in air for Frontflip / Backflip!
+  flipFwd?: boolean;  // Z: Dedicated single-key Frontflip in air!
+  flipBack?: boolean; // X: Dedicated single-key Backflip in air!
+  jump: boolean;      // Space: Charge Ollie -> Release to jump!
+  trick: boolean;     // Q / C: Ground Butter Press/360 Spin on snow, 4 Pro Grabs in air!
+}
+
+export class SkiPhysics {
+  public pos = new THREE.Vector3();
+  public vel = new THREE.Vector3();
+  public headingRad = 0;
+  public edgeAngle = 0;
+  public airborne = false;
+  public airTime = 0;
+  public landingImpact = 0;
+  public style: RideStyle = 'ski';
+  public technique: TechniqueMode = 'carve';
+  public autoCruise = false;
+
+  // Trick & Freestyle State (Steep-inspired!)
+  public airFlipPitch = 0;
+  public airSpinYaw = 0;
+  public grabbing = false;
+  public grabVariant: 0 | 1 | 2 | 3 = 0;
+  public grinding = false;
+  public buttering = 0;
+  public butterSpinYaw = 0;
+  public ollieCharge = 0;
+  public wipedOut = false;
+  public wipeoutTime = 0;
+
+  private activeRail: RailFeature | null = null;
+  private railCooldown = 0;
+  private prevJumpHeld = false;
+  private airStartY = 0;
+  private airTotalSpinDeg = 0;
+  private airTotalFlipDeg = 0;
+  private airGrabTime = 0;
+  private grindTime = 0;
+  private butterSpinActive = false;
+  private butterCooldown = 0;
+
+  // Scoring & Banner Feed
+  private totalScore = 0;
+  private comboMultiplier = 1;
+  private comboDecayTimer = 0;
+  private bannerSeq = 1;
+  private lastBanner: TrickBanner | null = null;
+  private bannerTimer = 0;
+
+  // Run stats
+  private startElevationM = 1300;
+  private totalDistanceM = 0;
+  private activeTrail: TrailData | null = null;
+  private allTrails: TrailData[] = [];
+  private liftTerminals: { x: number; z: number }[] = [];
+  private trailGrid = new Map<string, { trail: TrailData; x: number; z: number }[]>();
+  private readonly trailGridCell = 96;
+  private cruiseIndex = 0;
+  private cruisePhase = 0;
+  private prevGroundSlopeVy = 0;
+  public lastSlopeChangeRate = 0;
+  public airHeight = 0;
+  private normalTmp = new THREE.Vector3(0, 1, 0);
+  private gravity = 13.6; // Crisp realistic alpine gravity (eliminates floaty moon jumps!)
+  private crowdCollider: ((pos: THREE.Vector3, vel: THREE.Vector3, airH: number) => SkierCollisionResult) | null = null;
+  private skiJumps: SkiJumpSystem | null = null;
+  private onJumpInrun: SkiJumpHill | null = null;
+  private jumpFlightHill: SkiJumpHill | null = null;
+  private jumpFlightDistM = 0;
+  private lastJumpLandingDistM = 0;
+  private carveHoldSec = 0;
+  private carveActiveSign = 0;
+  private carveChain = 0;
+  private carveDecaySec = 0;
+  private weatherPowderDrag = 0;
+  private weatherWindX = 0;
+  private weatherWindZ = 0;
+
+  constructor(
+    private terrain: TerrainField,
+    private park: TerrainParkSystem,
+    private collisions: CollisionWorld
+  ) {}
+
+  public setSkiJumpSystem(sj: SkiJumpSystem): void {
+    this.skiJumps = sj;
+  }
+
+  public isOnJumpInrun(): boolean {
+    return this.onJumpInrun !== null;
+  }
+
+  public getJumpInrunNormal(target = new THREE.Vector3()): THREE.Vector3 | null {
+    if (!this.onJumpInrun || !this.skiJumps) return null;
+    const h = this.onJumpInrun;
+    const s = (this.pos.x - h.lipX) * h.fx + (this.pos.z - h.lipZ) * h.fz;
+    const dyds = this.skiJumps.evalInrunSlope(h, Math.min(0, Math.max(-h.inrunLen, s)));
+    // Surface tangent along forward direction is (fx, dyds, fz); upward normal = (-dyds*fx, 1, -dyds*fz) normalized
+    return target.set(-dyds * h.fx, 1, -dyds * h.fz).normalize();
+  }
+
+  public setCrowdCollider(fn: (pos: THREE.Vector3, vel: THREE.Vector3, airH: number) => SkierCollisionResult): void {
+    this.crowdCollider = fn;
+  }
+
+  public setWeatherParams(powderDrag: number, windX: number, windZ: number): void {
+    this.weatherPowderDrag = powderDrag;
+    this.weatherWindX = windX;
+    this.weatherWindZ = windZ;
+  }
+
+  public getTotalScore(): number {
+    return this.totalScore;
+  }
+
+  public consumeLastJumpDistance(): number {
+    const d = this.lastJumpLandingDistM;
+    this.lastJumpLandingDistM = 0;
+    return d;
+  }
+
+  public setTrails(trails: TrailData[], lifts: { type: string; pylons: [number, number, number][] }[] = []): void {
+    this.allTrails = trails;
+    this.liftTerminals = [];
+    for (const lf of lifts) {
+      if (lf.type === 'magic_carpet' || lf.pylons.length < 2) continue;
+      const p0 = lf.pylons[0];
+      const pL = lf.pylons[lf.pylons.length - 1];
+      this.liftTerminals.push({ x: p0[0], z: p0[2] }, { x: pL[0], z: pL[2] });
+    }
+    this.trailGrid.clear();
+    for (const tr of trails) {
+      for (let i = 0; i < tr.points.length; i += 2) {
+        const px = tr.points[i][0];
+        const pz = tr.points[i][2];
+        const cx = Math.floor(px / this.trailGridCell);
+        const cz = Math.floor(pz / this.trailGridCell);
+        const key = `${cx},${cz}`;
+        let list = this.trailGrid.get(key);
+        if (!list) {
+          list = [];
+          this.trailGrid.set(key, list);
+        }
+        list.push({ trail: tr, x: px, z: pz });
+      }
+    }
+  }
+
+  private getGrabName(): string {
+    if (this.style === 'ski') {
+      return ['MUTE GRAB', 'SAFETY GRAB', 'JAPAN GRAB', 'TAIL GRAB'][this.grabVariant];
+    }
+    return ['INDY GRAB', 'METHOD AIR', 'STALEFISH GRAB', 'TAIL GRAB'][this.grabVariant];
+  }
+
+  private resetTrickAirState(): void {
+    this.airFlipPitch = 0;
+    this.airSpinYaw = 0;
+    this.airTotalSpinDeg = 0;
+    this.airTotalFlipDeg = 0;
+    this.airGrabTime = 0;
+    this.grabbing = false;
+    this.grabVariant = 0;
+  }
+
+  private awardTrick(title: string, subtitle: string, basePts: number, failed = false): void {
+    if (failed) {
+      this.comboMultiplier = 1;
+      this.comboDecayTimer = 0;
+      this.lastBanner = { id: this.bannerSeq++, title, subtitle, points: 0, failed: true };
+      this.bannerTimer = 2.6;
+      return;
+    }
+    const pts = Math.round(basePts * this.comboMultiplier);
+    this.totalScore += pts;
+    this.comboMultiplier = Math.min(5, this.comboMultiplier + 1);
+    this.comboDecayTimer = 8.0;
+    this.lastBanner = { id: this.bannerSeq++, title, subtitle, points: pts, failed: false };
+    this.bannerTimer = 3.0;
+  }
+
+  private isNearLiftTerminal(x: number, z: number, minDist = 14.5): boolean {
+    const r2 = minDist * minDist;
+    for (let i = 0; i < this.liftTerminals.length; i++) {
+      const dx = x - this.liftTerminals[i].x;
+      const dz = z - this.liftTerminals[i].z;
+      if (dx * dx + dz * dz < r2) return true;
+    }
+    return false;
+  }
+
+  public spawnOnTrail(trail: TrailData, progress = 0.02): void {
+    this.activeTrail = trail;
+    this.onJumpInrun = null;
+    this.jumpFlightHill = null;
+    this.jumpFlightDistM = 0;
+
+    // If this is an Olympic Ski Jump (K95 / K70 / K37 / K18), spawn RIGHT AT THE TOP START GATE of the elevated steel in-run tower!
+    const jumpHill = progress <= 0.10 ? this.skiJumps?.getHillForTrail(trail.id) ?? null : null;
+    if (jumpHill) {
+      this.onJumpInrun = jumpHill;
+      this.pos.set(jumpHill.startX, jumpHill.startY, jumpHill.startZ);
+      this.headingRad = Math.atan2(-jumpHill.fx, -jumpHill.fz);
+      this.vel.set(jumpHill.fx * 6.5, jumpHill.steepTan * -6.5, jumpHill.fz * 6.5);
+      this.edgeAngle = 0;
+      this.airborne = false;
+      this.airTime = 0;
+      this.landingImpact = 0;
+      this.grinding = false;
+      this.activeRail = null;
+      this.buttering = 0;
+      this.butterSpinYaw = 0;
+      this.butterSpinActive = false;
+      this.ollieCharge = 0;
+      this.wipedOut = false;
+      this.wipeoutTime = 0;
+      this.resetTrickAirState();
+      this.startElevationM = jumpHill.startY + this.terrain.meta.baseElev;
+      this.totalDistanceM = 0;
+      this.cruiseIndex = 0;
+      this.cruisePhase = 0;
+      return;
+    }
+
+    const pts = trail.points;
+    let idx = Math.min(pts.length - 2, Math.max(0, Math.floor(progress * (pts.length - 1))));
+    // Skip any flat/uphill summit plaza point OR building/lift-terminal footprint (including downrange terminal directly ahead on summit traverses like 1号道!)
+    if (progress <= 0.08) {
+      while (
+        idx < pts.length - 5 &&
+        (pts[idx + 1][1] >= pts[idx][1] - 0.12 ||
+          this.collisions.isBlocked(pts[idx][0], pts[idx][2], 3.2) ||
+          this.isNearLiftTerminal(pts[idx][0], pts[idx][2], 16.0) ||
+          this.isNearLiftTerminal(pts[idx + 2][0], pts[idx + 2][2], 16.0) ||
+          (trail.name === '1号道' && idx < 6))
+      ) {
+        idx++;
+      }
+    }
+    const p0 = pts[idx];
+    // Smooth 2-segment downhill look-ahead (~20m) so rider faces dead-straight down the true trail centerline!
+    const lookIdx = Math.min(pts.length - 1, idx + (pts.length > 6 ? 2 : 1));
+    const pLook = pts[lookIdx];
+
+    this.pos.set(p0[0], this.terrain.getHeight(p0[0], p0[2]), p0[2]);
+    const dx = pLook[0] - p0[0];
+    const dz = pLook[2] - p0[2];
+    this.headingRad = Math.atan2(-dx, -dz);
+
+    const fwdX = -Math.sin(this.headingRad);
+    const fwdZ = -Math.cos(this.headingRad);
+    this.vel.set(fwdX * 6.0, 0, fwdZ * 6.0);
+    this.edgeAngle = 0;
+    this.airborne = false;
+    this.airTime = 0;
+    this.landingImpact = 0;
+    this.grinding = false;
+    this.activeRail = null;
+    this.buttering = 0;
+    this.butterSpinYaw = 0;
+    this.butterSpinActive = false;
+    this.ollieCharge = 0;
+    this.wipedOut = false;
+    this.wipeoutTime = 0;
+    this.resetTrickAirState();
+
+    this.startElevationM = this.terrain.getElevationMeters(this.pos.x, this.pos.z);
+    this.totalDistanceM = 0;
+    this.cruiseIndex = idx;
+    this.cruisePhase = 0;
+  }
+
+  /** Steep-Style Helicopter Drop-In: spawn anywhere on Jiangjunshan facing cleanly down the natural fall line! */
+  public spawnAtWorldPoint(x: number, z: number): void {
+    const bound = this.terrain.meta.worldSize * 0.45;
+    const cx = THREE.MathUtils.clamp(x, -bound, bound);
+    const cz = THREE.MathUtils.clamp(z, -bound, bound);
+    const cy = this.terrain.getHeight(cx, cz);
+    const n = this.terrain.getNormal(cx, cz, this.normalTmp, 4.0);
+    // Steepest downhill vector lies along (n.x, n.z)
+    const fallLen = Math.hypot(n.x, n.z);
+    const dx = fallLen > 0.02 ? n.x / fallLen : -1;
+    const dz = fallLen > 0.02 ? n.z / fallLen : 0;
+
+    this.activeTrail = null;
+    this.onJumpInrun = null;
+    this.jumpFlightHill = null;
+    this.jumpFlightDistM = 0;
+    this.autoCruise = false;
+    this.pos.set(cx, cy, cz);
+    this.headingRad = Math.atan2(-dx, -dz);
+    const fwdX = -Math.sin(this.headingRad);
+    const fwdZ = -Math.cos(this.headingRad);
+    this.vel.set(fwdX * 5.0, 0, fwdZ * 5.0);
+    this.edgeAngle = 0;
+    this.airborne = false;
+    this.airTime = 0;
+    this.landingImpact = 0;
+    this.grinding = false;
+    this.activeRail = null;
+    this.buttering = 0;
+    this.butterSpinYaw = 0;
+    this.butterSpinActive = false;
+    this.ollieCharge = 0;
+    this.wipedOut = false;
+    this.wipeoutTime = 0;
+    this.resetTrickAirState();
+    this.startElevationM = this.terrain.getElevationMeters(cx, cz);
+    this.totalDistanceM = 0;
+  }
+
+  public step(dt: number, input: ControlInput): SkiTelemetry {
+    const safeDt = Math.min(dt, 0.05);
+    this.landingImpact = Math.max(0, this.landingImpact - safeDt * 3.8);
+    this.railCooldown = Math.max(0, this.railCooldown - safeDt);
+    this.butterCooldown = Math.max(0, this.butterCooldown - safeDt);
+
+    if (this.bannerTimer > 0) {
+      this.bannerTimer -= safeDt;
+      if (this.bannerTimer <= 0) this.lastBanner = null;
+    }
+    if (this.comboDecayTimer > 0) {
+      this.comboDecayTimer -= safeDt;
+      if (this.comboDecayTimer <= 0) this.comboMultiplier = 1;
+    }
+
+    // Handle brief dramatic Wipeout Tumble & smooth auto-recovery!
+    if (this.wipedOut) {
+      this.wipeoutTime += safeDt;
+      this.vel.x *= Math.exp(-3.2 * safeDt);
+      this.vel.z *= Math.exp(-3.2 * safeDt);
+      this.pos.x += this.vel.x * safeDt;
+      this.pos.z += this.vel.z * safeDt;
+      this.pos.y = this.terrain.getHeight(this.pos.x, this.pos.z);
+      if (this.wipeoutTime > 1.25) {
+        this.wipedOut = false;
+        this.wipeoutTime = 0;
+        const fwdX = -Math.sin(this.headingRad);
+        const fwdZ = -Math.cos(this.headingRad);
+        this.vel.set(fwdX * 5.0, 0, fwdZ * 5.0);
+      }
+      return this.buildTelemetry(0, false, false, false);
+    }
+
+    // Determine effective controls (supports keyboard + continuous analog mobile virtual joystick!)
+    const keySteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const analogS = input.analogSteer ?? 0;
+    let steer = Math.abs(analogS) > 0.01 ? THREE.MathUtils.clamp(analogS, -1, 1) : keySteer;
+    const analogT = input.analogThrottle ?? 0;
+    let tucking = (input.tuck || analogT > 0.38) && !this.airborne;
+    let braking = !this.airborne ? Math.max(input.brake ? 1.0 : 0.0, analogT < -0.25 ? Math.min(1, (-analogT - 0.25) / 0.75) : 0) : 0.0;
+
+    if (Math.abs(steer) > 0.05 || braking > 0.1 || input.jump || input.trick) {
+      this.autoCruise = false;
+    }
+
+    if (this.autoCruise && this.activeTrail && this.activeTrail.points.length > 2) {
+      this.cruisePhase += safeDt * 1.65;
+      const pts = this.activeTrail.points;
+      let nearestIdx = this.cruiseIndex;
+      let nearestDist = Infinity;
+      const searchStart = Math.max(0, this.cruiseIndex - 2);
+      for (let i = searchStart; i < pts.length; i++) {
+        const d = Math.hypot(pts[i][0] - this.pos.x, pts[i][2] - this.pos.z);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestIdx = i;
+        }
+      }
+      this.cruiseIndex = Math.max(this.cruiseIndex, nearestIdx);
+
+      const lookIdx = Math.min(pts.length - 1, this.cruiseIndex + 2);
+      const target = pts[lookIdx];
+      const prev = pts[Math.max(0, lookIdx - 1)];
+      const segDx = target[0] - prev[0];
+      const segDz = target[2] - prev[2];
+      const segLen = Math.max(0.1, Math.hypot(segDx, segDz));
+      const sideX = -segDz / segLen;
+      const sideZ = segDx / segLen;
+
+      // First check pure centerline heading error so tight switchback hairpins hug the safe center apex!
+      const centerHeading = Math.atan2(-(target[0] - this.pos.x), -(target[2] - this.pos.z));
+      let centerDiff = centerHeading - this.headingRad;
+      while (centerDiff > Math.PI) centerDiff -= Math.PI * 2;
+      while (centerDiff < -Math.PI) centerDiff += Math.PI * 2;
+
+      const straightFactor = THREE.MathUtils.clamp(1.0 - Math.abs(centerDiff) * 2.6, 0, 1);
+      const baseWeaveAmp = this.activeTrail.name.includes('PARK') ? 1.5 : Math.min(7.5, this.activeTrail.width * 0.18);
+      const weave = Math.sin(this.cruisePhase) * baseWeaveAmp * straightFactor;
+      const tx = target[0] + sideX * weave;
+      const tz = target[2] + sideZ * weave;
+
+      const desiredHeading = Math.atan2(-(tx - this.pos.x), -(tz - this.pos.z));
+      let diff = desiredHeading - this.headingRad;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      steer = THREE.MathUtils.clamp(diff * 3.4, -1, 1);
+
+      const curSpeed = Math.hypot(this.vel.x, this.vel.z);
+      if (Math.abs(centerDiff) > 0.42 && curSpeed > 14) braking = 0.45;
+      else if (curSpeed > 23) braking = 0.2;
+      if (curSpeed < 13 && Math.abs(centerDiff) < 0.35) tucking = true;
+
+      if (
+        this.cruiseIndex >= pts.length - 2 ||
+        Math.hypot(pts[pts.length - 1][0] - this.pos.x, pts[pts.length - 1][2] - this.pos.z) < 28
+      ) {
+        this.spawnOnTrail(this.activeTrail, 0.02);
+      }
+    }
+
+    const groundH = this.terrain.getHeight(this.pos.x, this.pos.z);
+    const normal = this.terrain.getNormal(this.pos.x, this.pos.z, this.normalTmp);
+    const pisteMask = this.terrain.samplePisteMask(this.pos.x, this.pos.z);
+    const onPiste = pisteMask > 0.12;
+    const isSki = this.style === 'ski';
+    const isFreestyle = this.technique === 'freestyle';
+
+    // 0. ELEVATED OLYMPIC SKI-JUMP IN-RUN CHUTE PHYSICS (K95 / K70 / K37 / K18)
+    if (this.onJumpInrun) {
+      const h = this.onJumpInrun;
+      const dx = this.pos.x - h.lipX;
+      const dz = this.pos.z - h.lipZ;
+      const s = dx * h.fx + dz * h.fz; // -inrunLen .. 0 (lip)
+      const lat = dx * h.rx + dz * h.rz;
+
+      const curSpeed = Math.max(6.0, Math.hypot(this.vel.x, this.vel.z));
+      const slopeTan = Math.abs(this.skiJumps!.evalInrunSlope(h, Math.min(0, s)));
+      const slopeSin = slopeTan / Math.sqrt(1 + slopeTan * slopeTan);
+      // Fast low-friction porcelain ice tracks accelerate cleanly to real FIS takeoff speed (~95 km/h on K95!)
+      const tuckBoost = input.tuck || this.autoCruise ? 1.18 : 1.0;
+      const accel = (10.5 * slopeSin * tuckBoost - (input.brake ? 7.5 : 0.25)) * safeDt;
+      const nextSpeed = THREE.MathUtils.clamp(curSpeed + accel, 5.5, h.targetSpeedMs * (input.tuck ? 1.06 : 0.98));
+
+      // Keep skis smoothly centered inside the dual porcelain ice grooves (subtle steering allowed inside chute)
+      const nextS = s + nextSpeed * safeDt;
+      const nextLat = THREE.MathUtils.clamp(lat * Math.exp(-3.5 * safeDt) - steer * 1.2 * safeDt, -h.deckHalfW + 0.55, h.deckHalfW - 0.55);
+
+      this.headingRad = Math.atan2(-h.fx, -h.fz);
+      this.edgeAngle = THREE.MathUtils.lerp(this.edgeAngle, 0, safeDt * 10);
+      this.pos.x = h.lipX + h.fx * nextS + h.rx * nextLat;
+      this.pos.z = h.lipZ + h.fz * nextS + h.rz * nextLat;
+
+      if (nextS >= 0.0) {
+        // LAUNCH OFF THE CANTILEVERED TAKE-OFF TABLE INTO OLYMPIC SKI-JUMPING FLIGHT!
+        const popBonus = input.jump || this.prevJumpHeld || this.autoCruise ? 2.45 : 0.45;
+        const launchVy = nextSpeed * h.lipTan + popBonus;
+        this.pos.y = h.lipY + 0.05;
+        this.vel.set(h.fx * nextSpeed, launchVy, h.fz * nextSpeed);
+        this.onJumpInrun = null;
+        this.jumpFlightHill = h;
+        this.jumpFlightDistM = 0;
+        this.airborne = true;
+        this.airTime = 0;
+        this.airStartY = this.pos.y;
+        this.resetTrickAirState();
+        this.prevJumpHeld = input.jump;
+        return this.buildTelemetry(0, true, false, false);
+      }
+
+      const deckY = this.skiJumps!.evalInrunY(h, nextS);
+      const slopeDyDs = this.skiJumps!.evalInrunSlope(h, nextS);
+      this.pos.y = deckY;
+      this.vel.set(h.fx * nextSpeed, nextSpeed * slopeDyDs, h.fz * nextSpeed);
+      this.totalDistanceM += nextSpeed * safeDt;
+      this.prevJumpHeld = input.jump;
+      return this.buildTelemetry(input.brake ? 0.5 : 0, true, false, false);
+    }
+
+    // 1. RAIL GRINDING PHYSICS (Slopestyle Park Rails & Funboxes!)
+    if (this.grinding && this.activeRail) {
+      const r = this.activeRail;
+      const grindSpeed = Math.max(11.5, Math.hypot(this.vel.x, this.vel.z));
+      this.vel.x = r.dirX * grindSpeed;
+      this.vel.z = r.dirZ * grindSpeed;
+      this.pos.x += this.vel.x * safeDt;
+      this.pos.z += this.vel.z * safeDt;
+
+      const abx = r.bx - r.ax;
+      const abz = r.bz - r.az;
+      const t = ((this.pos.x - r.ax) * abx + (this.pos.z - r.az) * abz) / (abx * abx + abz * abz);
+      this.grindTime += safeDt;
+      this.headingRad = Math.atan2(-r.dirX, -r.dirZ);
+      this.edgeAngle = THREE.MathUtils.lerp(this.edgeAngle, -steer * 0.4, safeDt * 8);
+
+      if (t >= 0.99 || t <= 0.01 || input.jump) {
+        // Pop cleanly off the end of the rail!
+        const pts = Math.round(450 + this.grindTime * 550);
+        this.awardTrick(r.name, `${this.grindTime.toFixed(1)}S CLEAN SLIDE`, pts);
+        this.grinding = false;
+        this.activeRail = null;
+        this.railCooldown = 0.55;
+        this.airborne = true;
+        this.airTime = 0;
+        this.airStartY = this.pos.y;
+        this.vel.y = input.jump ? 3.8 : 1.6;
+        this.grindTime = 0;
+      } else {
+        this.pos.x = r.ax + abx * t;
+        this.pos.z = r.az + abz * t;
+        this.pos.y = r.ay + (r.by - r.ay) * t;
+      }
+      this.prevJumpHeld = input.jump;
+      return this.buildTelemetry(0, false, false, !onPiste);
+    }
+
+    // 2. GROUND BUTTERING (平花 Nose/Tail Press + 360° Ground Spin!)
+    if (!this.airborne) {
+      const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
+      if ((input.trick || (isFreestyle && this.butterSpinActive)) && horizSpeed > 5.0) {
+        this.buttering = THREE.MathUtils.lerp(this.buttering, 1.0, safeDt * 10);
+        if (!this.butterSpinActive && this.butterCooldown <= 0 && (isFreestyle || input.trick)) {
+          this.butterSpinActive = true;
+          this.butterSpinYaw = 0;
+        }
+      } else {
+        this.buttering = THREE.MathUtils.lerp(this.buttering, 0.0, safeDt * 8);
+      }
+
+      if (this.butterSpinActive) {
+        const spinRate = isFreestyle ? 7.6 : 6.2;
+        this.butterSpinYaw += spinRate * safeDt;
+        if (this.butterSpinYaw >= Math.PI * 2) {
+          this.butterSpinYaw = 0;
+          this.butterSpinActive = false;
+          this.butterCooldown = 0.6;
+          this.awardTrick(
+            isSki ? '双板平花 BUTTER 360°' : '单板压板 NOSE BUTTER 360°',
+            'SMOOTH GROUND FREESTYLE',
+            650
+          );
+        }
+      }
+    } else {
+      this.buttering = 0;
+      this.butterSpinYaw = 0;
+      this.butterSpinActive = false;
+    }
+
+    // 3. STEERING, CARVING & AERIAL FLIP/SPIN ROTATIONS
+    const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
+    // Progressive, non-twitchy alpine carving turn rate (prevents abrupt A/D snapping & camera dizziness!)
+    const turnRate = (isSki ? 1.42 : 1.28) * (isFreestyle ? 1.12 : 1.0);
+    const baseSnowFriction = isSki
+      ? (onPiste ? 0.022 : 0.048)
+      : (onPiste ? 0.026 : 0.030); // snowboard glides smoothly through backcountry powder!
+    const aeroDrag = tucking ? 0.00055 : 0.00112;
+
+    const targetEdge = -steer;
+    const edgeLerpSpeed = steer !== 0 ? (isSki ? 4.6 : 4.0) : (isSki ? 5.6 : 4.8);
+    this.edgeAngle = THREE.MathUtils.lerp(this.edgeAngle, targetEdge, Math.min(1, safeDt * edgeLerpSpeed));
+
+    if (!this.airborne) {
+      // Drive heading progressively from smooth edgeAngle (real ski/board edge-bite physics — zero abrupt A/D whip!)
+      const steerEffectiveness = 0.52 + Math.min(0.56, horizSpeed / 20.0);
+      this.headingRad += -this.edgeAngle * turnRate * steerEffectiveness * safeDt;
+    } else if (this.jumpFlightHill) {
+      // OLYMPIC SKI-JUMPING AERODYNAMIC V-GLIDE POSTURE:
+      // Holding W leans cleanly forward into a real V-style ski-jumping glide (NOT an upside-down frontflip!),
+      // while A/D provides gentle mid-air lateral flight trim toward the center of the K95 landing hill.
+      const targetGlidePitch = input.tuck ? 0.34 : 0.22;
+      this.airFlipPitch = THREE.MathUtils.lerp(this.airFlipPitch, targetGlidePitch, Math.min(1, safeDt * 6.5));
+      this.airSpinYaw = THREE.MathUtils.lerp(this.airSpinYaw, 0, Math.min(1, safeDt * 6.5));
+      if (steer !== 0) {
+        const jh = this.jumpFlightHill;
+        this.vel.x -= jh.rx * steer * 2.2 * safeDt;
+        this.vel.z -= jh.rz * steer * 2.2 * safeDt;
+      }
+      if (input.trick) {
+        this.grabbing = true;
+        this.grabVariant = 0;
+        this.airGrabTime += safeDt;
+      } else {
+        this.grabbing = false;
+      }
+    } else {
+      // AAA DECOUPLED AERIAL TRICK CONTROLS (ZERO accidental W-tuck frontflip wipeouts!):
+      // - Plain W / S in air = Upright Aero-Tuck Dive / Spread-Eagle Air Control (100% stable!)
+      // - Shift + W/S  OR  Z / X = Deliberate Frontflip / Backflip!
+      // - A / D = 180/360/540 Horizontal Spin, Q (+ A/D/S) = 4 Pro Grab Styles!
+      const spinSpeed = isFreestyle ? 7.6 : 6.4;
+      const flipSpeed = isFreestyle ? 7.8 : 6.8;
+      const wantFrontflip = Boolean((input.shiftMod && input.tuck) || input.flipFwd);
+      const wantBackflip = Boolean((input.shiftMod && input.brake) || input.flipBack);
+
+      if (this.autoCruise && this.airTime > 0.12) {
+        this.grabbing = true;
+        this.grabVariant = (Math.floor(this.totalDistanceM / 120) % 4) as 0 | 1 | 2 | 3;
+        this.airGrabTime += safeDt;
+      } else {
+        if (steer !== 0) {
+          const dSpin = steer * spinSpeed * safeDt;
+          this.airSpinYaw += dSpin;
+          this.airTotalSpinDeg += Math.abs(THREE.MathUtils.radToDeg(dSpin));
+        }
+        if (wantFrontflip) {
+          const dFlip = flipSpeed * safeDt;
+          this.airFlipPitch += dFlip;
+          this.airTotalFlipDeg += THREE.MathUtils.radToDeg(dFlip);
+        } else if (wantBackflip && !input.trick) {
+          const dFlip = -flipSpeed * safeDt;
+          this.airFlipPitch += dFlip;
+          this.airTotalFlipDeg += THREE.MathUtils.radToDeg(Math.abs(dFlip));
+        } else if (this.airTotalFlipDeg <= 35) {
+          // Holding plain W or S in air gives a sleek upright aero-tuck / stomp-prep posture without flipping!
+          const aeroPitch = input.tuck ? 0.14 : input.brake ? -0.10 : 0.0;
+          this.airFlipPitch = THREE.MathUtils.lerp(this.airFlipPitch, aeroPitch, Math.min(1, safeDt * 8.5));
+        }
+        if (input.trick) {
+          if (!this.grabbing) {
+            // Lock in distinct pro grab style based on directional tweak held when initiating Q!
+            if (input.left) this.grabVariant = 1;       // METHOD AIR / SAFETY GRAB
+            else if (input.right) this.grabVariant = 2; // STALEFISH / JAPAN GRAB
+            else if (input.brake) this.grabVariant = 3; // TAIL GRAB (boned out!)
+            else this.grabVariant = 0;                  // INDY / MUTE GRAB
+          }
+          this.grabbing = true;
+          this.airGrabTime += safeDt;
+        } else {
+          this.grabbing = false;
+        }
+      }
+    }
+
+    const fwd = new THREE.Vector3(-Math.sin(this.headingRad), 0, -Math.cos(this.headingRad));
+    const right = new THREE.Vector3(Math.cos(this.headingRad), 0, -Math.sin(this.headingRad));
+
+    // Realistic Grounded Ollie Pop (~0.35m quick hop, ~0.85m full charged ollie on flat snow — no moon jumps!)
+    let triggerJumpPower = 0;
+    if (!this.airborne) {
+      if (input.jump) {
+        this.ollieCharge = Math.min(1.0, this.ollieCharge + safeDt * 3.4);
+      } else if (this.prevJumpHeld && this.ollieCharge > 0.02) {
+        triggerJumpPower = (isFreestyle ? 3.2 : 2.75) + this.ollieCharge * (isFreestyle ? 1.85 : 1.45);
+        this.ollieCharge = 0;
+      } else {
+        this.ollieCharge = Math.max(0, this.ollieCharge - safeDt * 6);
+      }
+    } else {
+      this.ollieCharge = 0;
+    }
+    this.prevJumpHeld = input.jump;
+
+    if (!this.airborne) {
+      // Gravity projected cleanly along slope plane
+      const gVec = new THREE.Vector3(0, -this.gravity, 0);
+      const gDotN = gVec.dot(normal);
+      const slopeAccel = gVec.clone().addScaledVector(normal, -gDotN);
+      this.vel.addScaledVector(slopeAccel, safeDt);
+
+      if (tucking && horizSpeed < (isSki ? 14.5 : 11.5)) {
+        this.vel.addScaledVector(fwd, (isSki ? 5.8 : 3.8) * safeDt);
+      }
+
+      const vFwd = this.vel.x * fwd.x + this.vel.z * fwd.z;
+      const vLat = this.vel.x * right.x + this.vel.z * right.z;
+
+      const edgeGrip = braking > 0.1 ? 2.0 : isFreestyle ? 4.6 : isSki ? 7.6 : 6.0;
+      const newLat = vLat * Math.exp(-edgeGrip * safeDt);
+      const carveBoost = Math.abs(vLat - newLat) * (braking > 0.1 ? 0.0 : isFreestyle ? 0.18 : 0.30);
+
+      let newFwd = vFwd + carveBoost;
+      const speedNow = Math.hypot(newFwd, newLat);
+      const carveDrag = Math.abs(this.edgeAngle) * (this.technique === 'carve' ? 0.024 : 0.036);
+      const brakeDecel = braking * (isSki ? 14.0 : 16.5);
+      const decel = (baseSnowFriction + carveDrag) * this.gravity + aeroDrag * speedNow * speedNow + brakeDecel;
+
+      if (newFwd > 0) newFwd = Math.max(0, newFwd - decel * safeDt);
+      else newFwd = Math.min(0, newFwd + decel * safeDt);
+
+      const maxSpeed = tucking ? (isSki ? 32.0 : 29.0) : (isSki ? 26.5 : 24.5);
+      if (newFwd > maxSpeed) newFwd = THREE.MathUtils.lerp(newFwd, maxSpeed, safeDt * 2.5);
+
+      this.vel.x = fwd.x * newFwd + right.x * newLat;
+      this.vel.z = fwd.z * newFwd + right.z * newLat;
+
+      const nextX = this.pos.x + this.vel.x * safeDt;
+      const nextZ = this.pos.z + this.vel.z * safeDt;
+      const nextGroundH = this.terrain.getHeight(nextX, nextZ);
+      const terrainSlopeVy = (nextGroundH - groundH) / Math.max(0.001, safeDt);
+      this.lastSlopeChangeRate = (terrainSlopeVy - this.prevGroundSlopeVy) / Math.max(0.01, safeDt);
+      this.prevGroundSlopeVy = terrainSlopeVy;
+
+      // Check True World-Space Tabletop Kicker / Backcountry Lip launch!
+      const lipInfo = this.park.queryLipLaunch(this.pos.x, this.pos.z);
+
+      if (triggerJumpPower > 0) {
+        this.airborne = true;
+        this.airTime = 0;
+        this.airStartY = this.pos.y;
+        this.resetTrickAirState();
+        if (lipInfo.onLip) {
+          // Controlled realistic Big Air pop off kicker lip (~3.2m-5.8m peak height above deck, lands cleanly on landing!)
+          const rampUpVy = Math.max(1.2, terrainSlopeVy);
+          this.vel.y = THREE.MathUtils.clamp(rampUpVy + triggerJumpPower * 0.72, 3.6, 7.6);
+        } else {
+          // Realistic slope ollie: follow downhill slope tangent + crisp perpendicular pop!
+          this.vel.y = terrainSlopeVy * 0.55 + triggerJumpPower;
+        }
+      } else if (lipInfo.onLip && horizSpeed > 8.5) {
+        // Crossing the crest of a kicker lip without pressing Space -> smooth natural tabletop arc!
+        const aheadLip = this.park.queryLipLaunch(this.pos.x + fwd.x * 1.4, this.pos.z + fwd.z * 1.4);
+        if (!aheadLip.onLip) {
+          this.airborne = true;
+          this.airTime = 0;
+          this.airStartY = this.pos.y;
+          this.resetTrickAirState();
+          this.vel.y = THREE.MathUtils.clamp(Math.max(0.8, terrainSlopeVy) + horizSpeed * 0.16, 2.4, 5.4);
+        } else {
+          this.vel.y = terrainSlopeVy;
+        }
+      } else if (this.vel.y - terrainSlopeVy > 4.2 && horizSpeed > 15.5) {
+        this.airborne = true;
+        this.airTime = 0;
+        this.airStartY = this.pos.y;
+        this.resetTrickAirState();
+      } else {
+        this.vel.y = terrainSlopeVy;
+      }
+    } else {
+      // Ballistic Airborne Arc (+ Aerodynamic V-Style Lift during Olympic Ski-Jump Flights!)
+      this.airTime += safeDt;
+      const effGravity = this.jumpFlightHill ? 7.6 : this.gravity;
+      this.vel.y -= effGravity * safeDt;
+      const airDrag = this.jumpFlightHill ? 0.015 : 0.05;
+      this.vel.x = this.vel.x * Math.exp(-airDrag * safeDt) + this.weatherWindX * 0.08 * safeDt;
+      this.vel.z = this.vel.z * Math.exp(-airDrag * safeDt) + this.weatherWindZ * 0.08 * safeDt;
+      if (this.jumpFlightHill) {
+        const jh = this.jumpFlightHill;
+        this.jumpFlightDistM = Math.max(0, (this.pos.x - jh.lipX) * jh.fx + (this.pos.z - jh.lipZ) * jh.fz);
+      }
+
+      // Smart Time-to-Impact Stomp Assist: when player releases flip keys, smoothly tuck-and-extend upright for a clean stomp!
+      const activelyFlipping = Boolean((input.shiftMod && (input.tuck || input.brake)) || input.flipFwd || input.flipBack);
+      if (!activelyFlipping && !this.jumpFlightHill && this.airTotalFlipDeg > 35) {
+        const nearestTurn = Math.round(this.airFlipPitch / (Math.PI * 2)) * (Math.PI * 2);
+        const hAbove = Math.max(0, this.pos.y - groundH);
+        const tti = this.vel.y < -0.5 ? hAbove / (-this.vel.y) : 1.5;
+        if (Math.abs(nearestTurn - this.airFlipPitch) < 1.35) {
+          const alignRate = tti < 0.42 ? 14.5 : 7.8;
+          this.airFlipPitch = THREE.MathUtils.lerp(this.airFlipPitch, nearestTurn, Math.min(1, safeDt * alignRate));
+        }
+      }
+
+      // Check Magnetic Slopestyle Rail / Funbox Grind Catch!
+      if (this.railCooldown <= 0 && this.airTime > 0.08) {
+        const catchRail = this.park.checkRailGrind(this.pos, this.vel.y);
+        if (catchRail) {
+          this.grinding = true;
+          this.activeRail = catchRail.rail;
+          this.grindTime = 0;
+          this.airborne = false;
+          this.pos.set(catchRail.snapX, catchRail.snapY, catchRail.snapZ);
+          this.vel.y = 0;
+          this.resetTrickAirState();
+          return this.buildTelemetry(0, false, false, !onPiste);
+        }
+      }
+    }
+
+    // Integrate motion
+    const prevX = this.pos.x;
+    const prevZ = this.pos.z;
+    this.pos.addScaledVector(this.vel, safeDt);
+
+    const bound = this.terrain.meta.worldSize * 0.47;
+    this.pos.x = THREE.MathUtils.clamp(this.pos.x, -bound, bound);
+    this.pos.z = THREE.MathUtils.clamp(this.pos.z, -bound, bound);
+
+    // Resolve Spatial Collisions (zero ghosting through trees, pylons, cannons, B-net fences, OR other skiers!)
+    const preGroundH = this.terrain.getHeight(this.pos.x, this.pos.z);
+    const airH = Math.max(0, this.pos.y - preGroundH);
+    const colRes = this.collisions.resolve(this.pos, this.vel, 0.55, airH);
+    if (colRes.hitSolid && colRes.impactSpeed > 17.5 && !this.autoCruise) {
+      // High-speed direct tree/pylon crash -> Steep wipeout!
+      this.wipedOut = true;
+      this.wipeoutTime = 0;
+      this.airborne = false;
+      this.resetTrickAirState();
+      this.awardTrick('碰撞摔倒 WIPEOUT', '高速撞击障碍物', 0, true);
+    }
+
+    // Real Skier-to-Skier & Summit/Trailhead Prep Zone Collisions!
+    if (this.crowdCollider && !this.wipedOut) {
+      const skCol = this.crowdCollider(this.pos, this.vel, airH);
+      if (skCol.collided) {
+        if (skCol.impactSpeed >= 12.2 && !this.autoCruise) {
+          this.wipedOut = true;
+          this.wipeoutTime = 0;
+          this.airborne = false;
+          this.landingImpact = 0.88;
+          this.resetTrickAirState();
+          this.awardTrick(
+            skCol.isPrepSkier ? '准备区撞击 WIPEOUT' : '雪友碰撞摔倒 WIPEOUT',
+            skCol.isPrepSkier ? '高速冲入出发/山顶准备区' : '雪道客流密集 · 未及时避让',
+            0,
+            true
+          );
+        } else if (skCol.impactSpeed >= 2.2) {
+          this.landingImpact = Math.max(this.landingImpact, 0.45);
+          this.lastBanner = {
+            id: this.bannerSeq++,
+            title: skCol.isPrepSkier ? '准备区擦碰 PREP ZONE' : '雪道擦碰避让 WATCH OUT',
+            subtitle: skCol.isPrepSkier ? '减速通过山顶/道口准备区' : '客流密集 · 注意控制车距',
+            points: 0,
+            failed: true,
+          };
+          this.bannerTimer = 2.0;
+        }
+      }
+    }
+
+    // Subtle fresh heavy-snow drag on ground
+    if (!this.airborne && this.weatherPowderDrag > 0.001) {
+      const dragMul = Math.exp(-this.weatherPowderDrag * safeDt);
+      this.vel.x *= dragMul;
+      this.vel.z *= dragMul;
+    }
+
+    const newGroundH = this.terrain.getHeight(this.pos.x, this.pos.z);
+    this.airHeight = Math.max(0, this.pos.y - newGroundH);
+    if (this.airborne) {
+      if (this.pos.y <= newGroundH) {
+        this.pos.y = newGroundH;
+        this.airborne = false;
+        this.landingImpact = Math.min(1.0, this.airTime * 0.85);
+
+        // Evaluate Landing Quality & Award Trick Score (only wipe out if genuinely landing inverted > 79°!)
+        const normFlip = ((this.airFlipPitch % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const flipErr = Math.min(normFlip, Math.PI * 2 - normFlip);
+        const badLanding = flipErr > 1.38 && this.airTotalFlipDeg > 135;
+        const perfectStomp = flipErr < 0.36 && this.airTotalFlipDeg >= 260;
+
+        if (this.jumpFlightHill) {
+          const jh = this.jumpFlightHill;
+          const distM = Math.round(
+            Math.max(0, (this.pos.x - jh.lipX) * jh.fx + (this.pos.z - jh.lipZ) * jh.fz) * 10
+          ) / 10;
+          this.lastJumpLandingDistM = distM;
+          const beatK = distM >= jh.kPoint;
+          const beatHS = distM >= jh.hillSize;
+          const pts = Math.round(distM * 28 + (beatK ? 600 : 0) + (beatHS ? 800 : 0));
+          const badge = beatHS
+            ? `超越 HS${jh.hillSize} 场地纪录！`
+            : beatK
+            ? `超越 K${jh.kPoint} 构造点！`
+            : `目标 K${jh.kPoint} 构造点 · 滞空 ${this.airTime.toFixed(1)}S`;
+          this.awardTrick(`K${jh.kPoint} 跳台着陆 · ${distM.toFixed(1)}M`, badge, pts);
+          this.jumpFlightHill = null;
+          this.jumpFlightDistM = 0;
+        } else if (badLanding && !this.autoCruise) {
+          this.wipedOut = true;
+          this.wipeoutTime = 0;
+          this.carveChain = 0;
+          this.awardTrick('落地失误 WIPEOUT', '未及时松开空翻键回正', 0, true);
+        } else if (this.airTime > 0.42 || this.airTotalSpinDeg > 130 || this.airTotalFlipDeg > 240 || this.airGrabTime > 0.15) {
+          const flips = Math.round(this.airTotalFlipDeg / 360);
+          const spins = Math.round(this.airTotalSpinDeg / 180) * 180;
+          const parts: string[] = [];
+          let pts = Math.round(this.airTime * 300);
+
+          if (flips >= 1) {
+            const fName = this.airFlipPitch > 0 ? '前空翻 FRONTFLIP' : '后空翻 BACKFLIP';
+            parts.push(flips > 1 ? `${flips}× ${fName}` : fName);
+            pts += flips * 1200;
+          }
+          if (spins >= 180) {
+            parts.push(`${spins}° SPIN`);
+            pts += spins * 2.5;
+          }
+          if (this.airGrabTime > 0.12) {
+            parts.push(`${this.getGrabName()} 抓板`);
+            pts += Math.round(450 + this.airGrabTime * 550);
+          }
+          if (perfectStomp) {
+            parts.push('PERFECT STOMP');
+            pts += 300;
+          }
+          if (parts.length === 0) {
+            parts.push(!onPiste ? '野雪飞跃 BACKCOUNTRY AIR' : 'BIG AIR 腾空');
+          }
+          if (!onPiste) pts = Math.round(pts * 1.35); // Backcountry powder bonus!
+          this.awardTrick(parts.join(' + '), `滞空 ${this.airTime.toFixed(1)}S · 落差 ${Math.max(1, Math.round(this.airStartY - this.pos.y))}M`, pts);
+        }
+
+        // Smoothly absorb landed spin into heading
+        this.headingRad += this.airSpinYaw;
+        this.resetTrickAirState();
+        this.airTime = 0;
+      }
+    } else {
+      this.pos.y = newGroundH;
+      // Rhythmic Pure-Alpine S-Turn Carving Flow System ("完美换刃 PERFECT CARVE ×N")!
+      if (!this.grinding && !this.wipedOut && onPiste && horizSpeed > 11.8 && braking < 0.08 && Math.abs(this.edgeAngle) > 0.46) {
+        const sign = this.edgeAngle > 0 ? 1 : -1;
+        this.carveDecaySec = 2.8;
+        if (sign === this.carveActiveSign) {
+          this.carveHoldSec += safeDt;
+        } else {
+          if (this.carveHoldSec >= 0.46) {
+            this.carveChain++;
+            if (this.carveChain >= 2) {
+              const pts = 150 + Math.min(8, this.carveChain) * 65;
+              this.awardTrick(
+                `完美换刃 PERFECT CARVE ×${this.carveChain}`,
+                `立刃 ${Math.round(Math.abs(this.edgeAngle) * 52)}° · 节奏刻滑心流`,
+                pts
+              );
+            }
+          }
+          this.carveActiveSign = sign;
+          this.carveHoldSec = safeDt;
+        }
+      } else {
+        this.carveDecaySec -= safeDt;
+        if (this.carveDecaySec <= 0) {
+          this.carveChain = 0;
+          this.carveHoldSec = 0;
+          this.carveActiveSign = 0;
+        }
+      }
+    }
+
+    this.totalDistanceM += Math.hypot(this.pos.x - prevX, this.pos.z - prevZ);
+    return this.buildTelemetry(braking, tucking, false, !onPiste);
+  }
+
+  private buildTelemetry(braking: number, tucking: boolean, _unused: boolean, offPiste: boolean): SkiTelemetry {
+    const normal = this.terrain.getNormal(this.pos.x, this.pos.z, this.normalTmp);
+    const slopeDeg = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(normal.y, -1, 1)));
+
+    // O(1) spatial-grid trail lookup (eliminates per-frame O(32 * N) brute-force scan!)
+    let nearestTrail = this.activeTrail;
+    let bestDist = 95;
+    const gcx = Math.floor(this.pos.x / this.trailGridCell);
+    const gcz = Math.floor(this.pos.z / this.trailGridCell);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const list = this.trailGrid.get(`${gcx + dx},${gcz + dz}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          const d = Math.hypot(item.x - this.pos.x, item.z - this.pos.z);
+          if (d < bestDist) {
+            bestDist = d;
+            nearestTrail = item.trail;
+          }
+        }
+      }
+    }
+
+    const speedMs = Math.hypot(this.vel.x, this.vel.z);
+    const elevM = this.pos.y + this.terrain.meta.baseElev;
+    const headingDeg = ((THREE.MathUtils.radToDeg(-this.headingRad) % 360) + 360) % 360;
+    const inPark = Boolean(
+      nearestTrail && (nearestTrail.name.includes('PARK') || nearestTrail.name.includes('公园') || nearestTrail.pisteType === 'ski_jump')
+    );
+    const onGroomedTrailCorridor = Boolean(
+      nearestTrail && nearestTrail.grooming !== 'backcountry' && bestDist < Math.max(24, nearestTrail.width * 0.65)
+    );
+    const inBackcountry =
+      !inPark &&
+      !onGroomedTrailCorridor &&
+      (Boolean(nearestTrail && nearestTrail.grooming === 'backcountry' && bestDist < 85) || (offPiste && bestDist > 34));
+
+    // Live in-progress aerial/grind/butter trick readout
+    let liveTrickText = '';
+    let liveTrickPoints = 0;
+    if (this.grinding && this.activeRail) {
+      liveTrickText = `${this.activeRail.name} · ${this.grindTime.toFixed(1)}S`;
+      liveTrickPoints = Math.round(450 + this.grindTime * 550);
+    } else if (this.onJumpInrun) {
+      liveTrickText = `K${this.onJumpInrun.kPoint} 高架助滑道 · [SPACE] 起跳`;
+      liveTrickPoints = 0;
+    } else if (this.jumpFlightHill && this.airborne) {
+      liveTrickText = `K${this.jumpFlightHill.kPoint} 空中滑翔 · ${this.jumpFlightDistM.toFixed(1)}M`;
+      liveTrickPoints = Math.round(this.jumpFlightDistM * 28);
+    } else if (this.airborne && this.airTime > 0.15) {
+      const tags: string[] = [];
+      if (this.airTotalFlipDeg > 110) tags.push(this.airFlipPitch > 0 ? 'FRONTFLIP' : 'BACKFLIP');
+      if (this.airTotalSpinDeg > 100) tags.push(`${Math.round(this.airTotalSpinDeg / 90) * 90}°`);
+      if (this.grabbing) tags.push(this.getGrabName());
+      liveTrickText = tags.length > 0 ? tags.join(' + ') : `AIR ${this.airTime.toFixed(1)}S`;
+      liveTrickPoints = Math.round(this.airTime * 300 + this.airTotalSpinDeg * 2 + this.airTotalFlipDeg * 3.2 + this.airGrabTime * 500);
+    } else if (this.buttering > 0.4) {
+      liveTrickText = this.style === 'ski' ? 'BUTTER PRESS 平花' : 'NOSE BUTTER 压板';
+      liveTrickPoints = 350;
+    }
+
+    return {
+      speedKmh: Math.round(speedMs * 3.6),
+      elevationM: Math.round(elevM),
+      slopeDeg: Math.round(slopeDeg * 10) / 10,
+      verticalDroppedM: Math.max(0, Math.round(this.startElevationM - elevM)),
+      distanceM: Math.round(this.totalDistanceM),
+      edgeAngleDeg: Math.round(Math.abs(this.edgeAngle) * 52),
+      airborne: this.airborne,
+      airTimeSec: Math.round(this.airTime * 10) / 10,
+      grinding: this.grinding,
+      buttering: this.buttering > 0.35,
+      wipedOut: this.wipedOut,
+      inBackcountry,
+      inPark,
+      ollieCharge: this.ollieCharge,
+      liveTrickText,
+      liveTrickPoints,
+      totalScore: this.totalScore,
+      comboMultiplier: this.comboMultiplier,
+      lastBanner: this.lastBanner,
+      currentTrailName: bestDist < 85 && nearestTrail ? nearestTrail.name : '将军山野雪区 BACKCOUNTRY',
+      currentTrailDiff: bestDist < 85 && nearestTrail ? nearestTrail.difficulty : 'expert',
+      headingDeg: Math.round(headingDeg),
+      posX: this.pos.x,
+      posZ: this.pos.z,
+      carvingIntensity: Math.abs(this.edgeAngle) * Math.min(1, speedMs / 16),
+      brakingIntensity: braking * Math.min(1, speedMs / 8),
+      tucking,
+      airFlipDeg: this.airborne && this.airTotalFlipDeg > 35
+        ? Math.round((((THREE.MathUtils.radToDeg(this.airFlipPitch) % 360) + 360) % 360))
+        : 0,
+      stompReady: (() => {
+        if (!this.airborne || this.airTotalFlipDeg <= 35) return true;
+        const nf = ((this.airFlipPitch % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        return Math.min(nf, Math.PI * 2 - nf) < 0.95;
+      })(),
+      carveChain: this.carveChain,
+    };
+  }
+}

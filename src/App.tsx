@@ -1,0 +1,1266 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Play,
+  Eye,
+  CableCar,
+  X,
+  Flame,
+  Trophy,
+  CloudSnow,
+  Wind,
+  Users,
+  Shirt,
+  Camera,
+  Music,
+  Droplets,
+  Globe,
+} from 'lucide-react';
+import { SkiEngine, type PreviewPointInfo, type ScreenPin } from './engine/SkiEngine';
+import {
+  CHALLENGES,
+  type ChallengeDef,
+  type ChallengeId,
+  type ChallengeStatus,
+} from './engine/ChallengeSystem';
+import { OUTFIT_PRESETS } from './engine/WardrobeSystem';
+import { AlpineAudio, BGM_TRACKS, type BgmTrackId } from './engine/AlpineAudio';
+import type {
+  CameraMode,
+  ChinaAtlasData,
+  CrowdLevel,
+  CrowdRecommendationReport,
+  LiftRideStatus,
+  LiveWeatherInfo,
+  NearbyLiftInfo,
+  OutfitId,
+  ResortData,
+  ResortRegistryItem,
+  RideStyle,
+  SimMode,
+  SkiTelemetry,
+  TechniqueMode,
+  TimeOfDay,
+  TrailData,
+  WeatherMode,
+} from './types';
+import { DIFFICULTY_INFO } from './types';
+import { TopBar } from './components/TopBar';
+import { TrailSidebar } from './components/TrailSidebar';
+import { PreviewControls } from './components/PreviewControls';
+import { SkiHUD } from './components/SkiHUD';
+import { Minimap } from './components/Minimap';
+import { China3DMapHub } from './components/China3DMapHub';
+import { LandscapeGuard, useDeviceViewport } from './components/LandscapeGuard';
+import { MobileTouchControls } from './components/MobileTouchControls';
+import { assetUrl } from './utils/assetUrl';
+
+const INITIAL_TELEMETRY: SkiTelemetry = {
+  speedKmh: 0,
+  elevationM: 1310,
+  slopeDeg: 12,
+  verticalDroppedM: 0,
+  distanceM: 0,
+  edgeAngleDeg: 0,
+  airborne: false,
+  airTimeSec: 0,
+  grinding: false,
+  buttering: false,
+  wipedOut: false,
+  inBackcountry: false,
+  inPark: false,
+  ollieCharge: 0,
+  liveTrickText: '',
+  liveTrickPoints: 0,
+  totalScore: 0,
+  comboMultiplier: 1,
+  lastBanner: null,
+  currentTrailName: '金光大道',
+  currentTrailDiff: 'intermediate',
+  headingDeg: 315,
+  posX: 1265,
+  posZ: 185,
+  carvingIntensity: 0,
+  brakingIntensity: 0,
+  tucking: false,
+  airFlipDeg: 0,
+  stompReady: true,
+  carveChain: 0,
+};
+
+const INITIAL_PREVIEW: PreviewPointInfo = {
+  elevationM: 1305,
+  slopeDeg: 14.5,
+  remainingLengthM: 2300,
+  remainingDropM: 390,
+  progress: 0.04,
+};
+
+function defaultResortTimeOfDay(resortId: string): TimeOfDay {
+  if (resortId === 'jiangjunshan' || resortId === 'sayram' || resortId === 'qinggeli') {
+    return 'sunset';
+  }
+  return 'noon';
+}
+
+export function App() {
+  const canvasHostRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<SkiEngine | null>(null);
+  const sharedAudioRef = useRef<AlpineAudio | null>(null);
+  const viewport = useDeviceViewport();
+  const [touchControlsOverride, setTouchControlsOverride] = useState<boolean | null>(null);
+  const touchControlsActive =
+    touchControlsOverride !== null
+      ? touchControlsOverride
+      : viewport.isTouchDevice;
+
+  const [atlas, setAtlas] = useState<ChinaAtlasData | null>(null);
+  const [atlasLoading, setAtlasLoading] = useState(true);
+  const [screen, setScreen] = useState<'atlas' | 'resort'>('atlas');
+  const [activeResortMeta, setActiveResortMeta] = useState<ResortRegistryItem | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [resort, setResort] = useState<ResortData | null>(null);
+  const [challengeDefs, setChallengeDefs] = useState<ChallengeDef[]>(CHALLENGES);
+  const [mode, setMode] = useState<SimMode>('overview');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('sunset');
+  const [rideStyle, setRideStyle] = useState<RideStyle>('ski');
+  const [outfitId, setOutfitId] = useState<OutfitId>('crimson_pro');
+  const [wardrobeOpen, setWardrobeOpen] = useState(false);
+  const [technique, setTechnique] = useState<TechniqueMode>('carve');
+  const [crowdLevel, setCrowdLevel] = useState<CrowdLevel>('auto');
+  const [weatherMode, setWeatherMode] = useState<WeatherMode>('live');
+  const [weatherInfo, setWeatherInfo] = useState<LiveWeatherInfo | null>(null);
+  const [crowdReport, setCrowdReport] = useState<CrowdRecommendationReport | null>(null);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('third');
+  const [heatmap, setHeatmap] = useState(false);
+  const [goggleRim, setGoggleRim] = useState(false);
+  const [bgmTrackId, setBgmTrackId] = useState<BgmTrackId>('sunset_dreams');
+  const [muted, setMuted] = useState(false);
+  const [autoCruise, setAutoCruise] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [nearbyLift, setNearbyLift] = useState<NearbyLiftInfo | null>(null);
+  const [liftRide, setLiftRide] = useState<LiftRideStatus | null>(null);
+  const [challengeStatus, setChallengeStatus] = useState<ChallengeStatus | null>(null);
+
+  const [selectedTrail, setSelectedTrail] = useState<TrailData | null>(null);
+  const [telemetry, setTelemetry] = useState<SkiTelemetry>(INITIAL_TELEMETRY);
+  const [previewInfo, setPreviewInfo] = useState<PreviewPointInfo>(INITIAL_PREVIEW);
+  const [focalMm, setFocalMm] = useState<24 | 35 | 50>(35);
+  const [pins, setPins] = useState<ScreenPin[]>([]);
+
+  const getSharedAudio = useCallback((): AlpineAudio => {
+    if (!sharedAudioRef.current) {
+      const audio = new AlpineAudio();
+      audio.onTrackChange = (tid) => setBgmTrackId(tid);
+      sharedAudioRef.current = audio;
+    }
+    return sharedAudioRef.current;
+  }, []);
+
+  // Dispose shared audio only on full app unmount
+  useEffect(() => {
+    return () => {
+      sharedAudioRef.current?.dispose();
+      sharedAudioRef.current = null;
+    };
+  }, []);
+
+  // Load 3D China Ski Atlas Data on startup
+  useEffect(() => {
+    let cancelled = false;
+    fetch(assetUrl('/data/china_atlas.json'))
+      .then((r) => r.json() as Promise<ChinaAtlasData>)
+      .then((data) => {
+        if (cancelled) return;
+        setAtlas(data);
+        setAtlasLoading(false);
+        // Optional URL query deep-link support (?resort=jikepulin) for direct testing/bookmarks
+        const params = new URLSearchParams(window.location.search);
+        const qResort = params.get('resort');
+        if (qResort) {
+          const matched = data.activeResorts.find((r) => r.id === qResort);
+          if (matched) {
+            setActiveResortMeta(matched);
+            setTimeOfDay(defaultResortTimeOfDay(matched.id));
+            setScreen('resort');
+          }
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load China 3D Ski Atlas:', err);
+        setAtlasLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Global [N] shortcut on the 3D China Atlas screen for seamless BGM switching
+  useEffect(() => {
+    if (screen !== 'atlas') return;
+    const onAtlasKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.code === 'KeyN' && !e.repeat) {
+        const audio = getSharedAudio();
+        audio.unlock();
+        audio.cycleBgmTrack();
+      }
+    };
+    window.addEventListener('keydown', onAtlasKey);
+    return () => window.removeEventListener('keydown', onAtlasKey);
+  }, [screen, getSharedAudio]);
+
+  // Mount & initialize 3D SkiEngine whenever user enters a specific ski resort
+  useEffect(() => {
+    if (screen !== 'resort' || !activeResortMeta || !canvasHostRef.current) return;
+
+    setLoading(true);
+    setResort(null);
+    setMode('overview');
+    setDrawerOpen(false);
+    setWardrobeOpen(false);
+    setNearbyLift(null);
+    setLiftRide(null);
+    setChallengeStatus(null);
+    setPins([]);
+
+    const sharedAudio = getSharedAudio();
+    sharedAudio.onTrackChange = (tid) => setBgmTrackId(tid);
+
+    const engine = new SkiEngine(
+      canvasHostRef.current,
+      {
+        onLoaded: (data) => {
+          setResort(data);
+          setChallengeDefs(engine.challenges.getDefinitions());
+          const def =
+            data.trails.find((t) => t.name === '金光大道') ||
+            data.trails.find((t) => t.featured) ||
+            data.trails[0];
+          setSelectedTrail(def);
+          setLoading(false);
+        },
+        onTelemetry: (t) => setTelemetry(t),
+        onPinsUpdate: (p) => setPins(p),
+        onTrailClicked: (t) => setSelectedTrail(t),
+        onPreviewUpdate: (info) => setPreviewInfo(info),
+        onAutoCruiseChange: (active) => setAutoCruise(active),
+        onTechniqueChange: (tech) => setTechnique(tech),
+        onRideStyleChange: (style) => setRideStyle(style),
+        onCameraModeChange: (cm) => setCameraMode(cm),
+        onOutfitChange: (oid) => setOutfitId(oid),
+        onChallengeUpdate: (st) => setChallengeStatus(st),
+        onNearbyLiftChange: (lf) => setNearbyLift(lf),
+        onLiftRideUpdate: (st) => setLiftRide(st.active ? st : null),
+        onWeatherUpdate: (wx) => setWeatherInfo(wx),
+        onCrowdReportUpdate: (rep) => setCrowdReport(rep),
+        onBgmTrackChange: (tid) => setBgmTrackId(tid),
+        onModeAutoChange: (nextM) => {
+          setMode(nextM);
+          setDrawerOpen(false);
+        },
+        onDropInTriggered: () => {
+          setMode('ski');
+          setDrawerOpen(false);
+        },
+      },
+      {
+        resortMeta: activeResortMeta,
+        sharedAudio,
+        initialRideStyle: rideStyle,
+        initialOutfit: outfitId,
+        initialTimeOfDay: defaultResortTimeOfDay(activeResortMeta.id),
+        initialWeatherMode: weatherMode,
+        initialCrowdLevel: crowdLevel,
+        initialHeatmap: heatmap,
+      }
+    );
+    engineRef.current = engine;
+    document.title = `${activeResortMeta.name} · 中国 3D 实景滑雪模拟`;
+
+    engine.init().catch((err) => {
+      console.error(`Failed to initialize ${activeResortMeta.name}:`, err);
+      setLoading(false);
+    });
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        setDrawerOpen((v) => !v);
+      } else if (e.code === 'KeyM') {
+        setMode('overview');
+        engine.enterOverviewMode();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      engine.dispose();
+      engineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, activeResortMeta?.id]);
+
+  // Authoritative sync: guarantees TopBar Ski/Board button & Outfit NEVER drift out of sync with live 3D rig
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    if (eng.getRideStyle() !== rideStyle) {
+      eng.setRideStyle(rideStyle);
+    }
+  }, [rideStyle, loading]);
+
+  const handleEnterResort = useCallback(
+    (item: ResortRegistryItem) => {
+      const audio = getSharedAudio();
+      audio.unlock();
+      setActiveResortMeta(item);
+      setTimeOfDay(defaultResortTimeOfDay(item.id));
+      setScreen('resort');
+    },
+    [getSharedAudio]
+  );
+
+  const handleReturnToAtlas = useCallback(() => {
+    document.title = '中国 3D 实景滑雪场模拟器 · 新疆全境点亮 | China 3D Alpine Ski Simulator';
+    setScreen('atlas');
+  }, []);
+
+  const handleGlobalCycleBgm = useCallback(() => {
+    const audio = getSharedAudio();
+    audio.unlock();
+    const next = audio.cycleBgmTrack();
+    setBgmTrackId(next);
+  }, [getSharedAudio]);
+
+  const handleGlobalToggleMute = useCallback(() => {
+    const audio = getSharedAudio();
+    const next = !muted;
+    setMuted(next);
+    audio.setMuted(next);
+  }, [getSharedAudio, muted]);
+
+  const quickDropTrails = useMemo(() => {
+    if (!resort) return [];
+    const picked: TrailData[] = [];
+    const pushUnique = (tr?: TrailData) => {
+      if (tr && !picked.some((p) => p.id === tr.id) && picked.length < 8) {
+        picked.push(tr);
+      }
+    };
+    resort.trails.filter((t) => t.featured).forEach(pushUnique);
+    resort.trails.filter((t) => t.pisteType === 'ski_jump' || t.pisteType === 'snow_park').forEach(pushUnique);
+    resort.trails.filter((t) => t.grooming === 'backcountry').forEach(pushUnique);
+    resort.trails.forEach(pushUnique);
+    return picked;
+  }, [resort]);
+
+  const handleModeChange = (nextMode: SimMode) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    setMode(nextMode);
+    setDrawerOpen(false);
+    if (nextMode === 'overview') {
+      eng.enterOverviewMode();
+    } else if (nextMode === 'preview') {
+      const target = selectedTrail || resort?.trails[0];
+      if (target) eng.enterPreviewMode(target, 0.04);
+    } else if (nextMode === 'gondola') {
+      eng.enterGondolaMode(0);
+    } else if (nextMode === 'ski') {
+      const target = selectedTrail || resort?.trails[0];
+      if (target) eng.startSkiing(target, undefined, false);
+    }
+  };
+
+  const handleSelectTrail = (t: TrailData) => {
+    setSelectedTrail(t);
+    engineRef.current?.selectTrail(t, true);
+  };
+
+  const handlePreviewTrail = (t: TrailData) => {
+    setSelectedTrail(t);
+    setMode('preview');
+    setDrawerOpen(false);
+    engineRef.current?.enterPreviewMode(t, 0.04);
+  };
+
+  const handleSkiTrail = (t: TrailData, cruise = false) => {
+    setSelectedTrail(t);
+    setMode('ski');
+    setDrawerOpen(false);
+    engineRef.current?.stopChallenge();
+    engineRef.current?.startSkiing(t, 0.02, cruise);
+  };
+
+  const handleStartChallenge = (id: ChallengeId) => {
+    setMode('ski');
+    setDrawerOpen(false);
+    engineRef.current?.startChallenge(id);
+  };
+
+  const handleRideLift = (liftId?: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    setMode('gondola');
+    setDrawerOpen(false);
+    if (liftId) {
+      eng.boardLift(liftId);
+    } else {
+      eng.enterGondolaMode();
+    }
+  };
+
+  // ============================================================================
+  // SCREEN 1: 3D CHINA SKI ATLAS MAIN HUB (全国 3D 滑雪场总览 · 新疆全境点亮)
+  // ============================================================================
+  if (screen === 'atlas') {
+    if (atlasLoading || !atlas) {
+      return (
+        <div className="fixed inset-0 z-50 bg-[#060a10] flex flex-col items-center justify-center gap-4">
+          <div className="w-10 h-[3px] bg-[#e63b2e]" />
+          <div className="text-center space-y-1.5">
+            <h1 className="text-xl font-bold tracking-[0.22em] text-white uppercase">
+              中国 3D 滑雪场数字版图
+            </h1>
+            <p className="text-[10px] font-mono text-white/50 tracking-[0.28em] uppercase">
+              INITIALIZING 34 PROVINCES · XINJIANG 10 RESORTS · SATELLITE DEM ATLAS
+            </p>
+          </div>
+          <div className="w-48 h-[2px] bg-white/10 overflow-hidden mt-2">
+            <div className="w-2/3 h-full bg-white animate-pulse" />
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <>
+        <China3DMapHub
+          atlas={atlas}
+          initialResortId={activeResortMeta?.id ?? 'jiangjunshan'}
+          compact={viewport.isCompactLandscape}
+          bgmTrackId={bgmTrackId}
+          muted={muted}
+          onSelectAndEnterResort={handleEnterResort}
+          onCycleBgm={handleGlobalCycleBgm}
+          onToggleMute={handleGlobalToggleMute}
+        />
+        <LandscapeGuard viewport={viewport} />
+      </>
+    );
+  }
+
+  // ============================================================================
+  // SCREEN 2: ACTIVE 3D REAL-TERRAIN SKI RESORT SIMULATOR
+  // ============================================================================
+  const enShort = (activeResortMeta?.en ?? 'JIANGJUNSHAN').split(' ')[0].toUpperCase();
+  const resortTitle = activeResortMeta
+    ? `${activeResortMeta.shortName} · ${enShort}`
+    : '将军山 · JIANGJUNSHAN';
+  const resortSub = activeResortMeta
+    ? `${activeResortMeta.prefecture} ${activeResortMeta.lat.toFixed(2)}°N · ${activeResortMeta.peakElevation}M`
+    : 'ALTAY 47.83°N · 1325M';
+  const minimapLabel = activeResortMeta
+    ? `${enShort} · ${activeResortMeta.peakElevation}M`
+    : 'ALTAY · 1325M';
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#080a0e]">
+      {/* 3D WebGL Viewport */}
+      <div ref={canvasHostRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Minimalist Topographic 3D Landmark Callouts (Overview Mode Only) */}
+      {!loading && mode === 'overview' && (
+        <div className="fixed inset-0 pointer-events-none z-10 overflow-hidden">
+          {pins.map(
+            (pin) =>
+              pin.visible && (
+                <div
+                  key={pin.id}
+                  style={{ transform: `translate(${pin.x}px, ${pin.y}px)` }}
+                  className="absolute -translate-x-1/2 -translate-y-full flex flex-col items-center"
+                >
+                  <div
+                    style={{ backgroundColor: 'rgba(10, 12, 16, 0.90)' }}
+                    className="backdrop-blur-sm border border-white/30 shadow-lg px-2.5 py-1 text-[10px] font-semibold tracking-wider whitespace-nowrap flex items-center gap-1.5 text-white"
+                  >
+                    {pin.kind === 'summit_lodge' && <span className="w-1.5 h-1.5 bg-[#e63b2e]" />}
+                    <span>{pin.name}</span>
+                    <span className="font-mono text-white/65">{pin.sub}</span>
+                  </div>
+                  <div className="w-px h-5 bg-[#0a0c10]/80 border-l border-white/75" />
+                  <div className="w-1.5 h-1.5 bg-[#e63b2e] border border-white rotate-45 -mt-0.5" />
+                </div>
+              )
+          )}
+        </div>
+      )}
+
+      {/* Minimalist AAA Top Navigation */}
+      {!loading && (
+        <TopBar
+          resortTitle={resortTitle}
+          resortSub={resortSub}
+          compact={viewport.isCompactLandscape}
+          mode={mode}
+          rideStyle={rideStyle}
+          outfitId={outfitId}
+          wardrobeOpen={wardrobeOpen}
+          bgmTrackId={bgmTrackId}
+          muted={muted}
+          drawerOpen={drawerOpen}
+          onOpenAtlas={handleReturnToAtlas}
+          onModeChange={handleModeChange}
+          onRideStyleChange={(s) => {
+            setRideStyle(s);
+            engineRef.current?.setRideStyle(s);
+          }}
+          onToggleWardrobe={() => {
+            setWardrobeOpen((v) => !v);
+            setDrawerOpen(false);
+          }}
+          onCycleBgm={handleGlobalCycleBgm}
+          onToggleMute={handleGlobalToggleMute}
+          onToggleDrawer={() => {
+            setDrawerOpen((v) => !v);
+            setWardrobeOpen(false);
+          }}
+          onCycleGondola={() => handleRideLift()}
+        />
+      )}
+
+      {/* Sleek Designer Ski Wardrobe & Gear Customizer Popover (6 Curated Loose Alpine Kits + 1-Click Front Filmer Showcase!) */}
+      {!loading && wardrobeOpen && (
+        <div className="fixed top-16 right-5 z-40 w-[336px] game-panel p-4 space-y-3 pointer-events-auto shadow-2xl">
+          <div className="flex items-center justify-between border-b border-white/10 pb-2">
+            <div className="flex items-center gap-2">
+              <Shirt className="w-3.5 h-3.5 text-[#e63b2e]" />
+              <span className="text-[11px] font-bold tracking-[0.16em] text-white uppercase">
+                角色潮牌穿搭系统
+              </span>
+              <span className="text-[9px] font-mono text-white/45">[O] 换装</span>
+            </div>
+            <button onClick={() => setWardrobeOpen(false)} className="text-white/50 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            {OUTFIT_PRESETS.map((o) => {
+              const active = outfitId === o.id;
+              return (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => {
+                    setOutfitId(o.id);
+                    engineRef.current?.setOutfit(o.id, true);
+                  }}
+                  className={`p-2 text-left border transition flex flex-col gap-1 ${
+                    active
+                      ? 'bg-white text-[#0a0c10] border-white'
+                      : 'bg-white/[0.04] text-white border-white/12 hover:border-white/35'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-bold tracking-wider truncate">{o.name}</span>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <span
+                        className="w-2.5 h-2.5 border border-black/25"
+                        style={{ backgroundColor: o.swatchPrimary }}
+                      />
+                      <span
+                        className="w-2.5 h-2.5 border border-black/25"
+                        style={{ backgroundColor: o.swatchSecondary }}
+                      />
+                      <span
+                        className="w-2.5 h-2.5 rounded-full border border-black/25"
+                        style={{ backgroundColor: o.swatchGoggle }}
+                      />
+                    </div>
+                  </div>
+                  <div className={`text-[8px] font-mono tracking-wider truncate ${active ? 'text-[#0a0c10]/70' : 'text-white/45'}`}>
+                    {o.brandTag}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="text-[10px] text-white/70 bg-white/[0.04] border border-white/10 px-2.5 py-2 leading-relaxed">
+            {OUTFIT_PRESETS.find((o) => o.id === outfitId)?.desc}
+          </div>
+
+          <div className="flex items-center gap-1.5 pt-0.5">
+            {mode !== 'ski' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = selectedTrail || resort?.trails[0];
+                  if (target) {
+                    setWardrobeOpen(false);
+                    setMode('ski');
+                    setCameraMode('filmer');
+                    engineRef.current?.setCameraMode('filmer');
+                    engineRef.current?.startSkiing(target, 0.02, true);
+                  }
+                }}
+                className="w-full game-cta py-2 text-[11px] font-bold tracking-wider flex items-center justify-center gap-1.5"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                开启滑行跟拍欣赏新穿搭
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextCam = cameraMode === 'filmer' ? 'third' : 'filmer';
+                  setCameraMode(nextCam);
+                  engineRef.current?.setCameraMode(nextCam);
+                }}
+                className="w-full game-btn py-1.5 text-[11px] font-semibold tracking-wider flex items-center justify-center gap-1.5"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                {cameraMode === 'filmer' ? '切回后方追随机位 [V]' : '切换侧前跟拍机位看正脸雪镜 [V]'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Compact Live Resort Weather (Temp + %RH Humidity + Snow Quality) + Daily Crowd Strip (Overview Mode Top-Center) */}
+      {!loading && mode === 'overview' && weatherInfo && crowdReport && (
+        <button
+          onClick={() => setDrawerOpen(true)}
+          title="点击调整实时气象、湿度与客流场景"
+          className="fixed top-[62px] left-1/2 -translate-x-1/2 z-20 game-surface px-3.5 py-1.5 flex items-center gap-3 pointer-events-auto hover:bg-white/[0.08] transition whitespace-nowrap"
+        >
+          <span className="flex items-center gap-1.5 text-[10px] font-mono text-white/90">
+            <CloudSnow className="w-3.5 h-3.5 text-white/75" />
+            <span>{weatherInfo.tempC}°C</span>
+            <span className="text-white/70">{weatherInfo.conditionLabel}</span>
+            <span className="text-white/35">|</span>
+            <Droplets className="w-3 h-3 text-sky-300/80" />
+            <span>{weatherInfo.humidityPct}%RH</span>
+            <span className="text-sky-200/85">{weatherInfo.snowQualityLabel}</span>
+            <span className="text-white/35">|</span>
+            <Wind className="w-3 h-3 text-white/60" />
+            <span>{weatherInfo.windKmh}KM/H</span>
+          </span>
+          <span className="text-white/25">|</span>
+          <span className="flex items-center gap-1.5 text-[10px] font-mono text-white/90">
+            <Users className="w-3.5 h-3.5 text-white/70" />
+            <span>日约 {crowdReport.dailyTotalVisitors.toLocaleString()}人</span>
+          </span>
+          <span className="text-white/25">|</span>
+          <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold">
+            <span className="text-white/60">推荐值</span>
+            <span className="text-white">{crowdReport.recommendationScore}</span>
+            <span
+              className={`px-1.5 py-0.5 text-[9px] font-bold tracking-wider ${
+                crowdReport.recommendationTier === 'avoid'
+                  ? 'bg-[#e63b2e] text-white'
+                  : crowdReport.recommendationTier === 'caution'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-white text-[#0a0c10]'
+              }`}
+            >
+              {crowdReport.recommendationLabel}
+            </span>
+          </span>
+        </button>
+      )}
+
+      {/* Live Resort Telemetry & Go/No-Go Recommendation Panel (Ski Mode Top-Left) */}
+      {!loading && mode === 'ski' && weatherInfo && crowdReport && (
+        <div
+          onClick={() => setDrawerOpen(true)}
+          title="点击切换天气或客流场景"
+          style={{ left: viewport.isCompactLandscape ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px' }}
+          className={`fixed ${viewport.isCompactLandscape ? 'top-12 w-[198px] px-2 py-1.5 space-y-1' : 'top-[68px] w-[278px] px-3 py-2.5 space-y-2'} z-20 game-surface pointer-events-auto cursor-pointer hover:border-white/25 transition shadow-lg`}
+        >
+          {/* Row 1: Real Resort Weather + Humidity + Pressure */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+              <span className="flex items-center gap-1.5 text-white font-semibold truncate">
+                <CloudSnow className="w-3.5 h-3.5 text-white/75 shrink-0" />
+                <span>{weatherInfo.tempC}°C</span>
+                <span className="truncate">{weatherInfo.conditionLabel}</span>
+              </span>
+              <span className="text-white/55 shrink-0">
+                风{weatherInfo.windKmh} · 雪{weatherInfo.snowDepthCm}CM
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[9px] font-mono text-white/65">
+              <span>湿度 {weatherInfo.humidityPct}%RH · {weatherInfo.pressureHpa}hPa</span>
+              <span className="text-sky-200/85">{weatherInfo.snowQualityLabel}</span>
+            </div>
+          </div>
+
+          {/* Row 2: Daily Visitor Flow & Spatial Distribution */}
+          <div className="border-t border-white/10 pt-1.5 space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-mono">
+              <span className="text-white/65 flex items-center gap-1">
+                <Users className="w-3 h-3" />
+                日客流约 <strong className="text-white">{crowdReport.dailyTotalVisitors.toLocaleString()}</strong>
+              </span>
+              <span className="text-white/65">排队 ~{crowdReport.liftWaitMinutes}分</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 text-[9px] font-mono text-white/75 bg-white/[0.04] px-1.5 py-1">
+              <span>道上 {crowdReport.activeOnSlopes.toLocaleString()}</span>
+              <span>山顶/准备 {crowdReport.prepAndSummit.toLocaleString()}</span>
+              <span>索道 {crowdReport.inLiftQueues.toLocaleString()}</span>
+            </div>
+          </div>
+
+          {/* Row 3: Go/No-Go Recommendation Index (0–100) */}
+          <div className="border-t border-white/10 pt-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-baseline gap-1.5 font-mono">
+                <span className="text-[9px] text-white/55 tracking-wider uppercase">出行推荐值</span>
+                <span className="text-sm font-black text-white tabular-nums">{crowdReport.recommendationScore}</span>
+                <span className="text-[9px] text-white/45">/100</span>
+              </div>
+              <span
+                className={`px-2 py-0.5 text-[10px] font-bold tracking-wider ${
+                  crowdReport.recommendationTier === 'avoid'
+                    ? 'bg-[#e63b2e] text-white'
+                    : crowdReport.recommendationTier === 'caution'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-white text-[#0a0c10]'
+                }`}
+              >
+                {crowdReport.recommendationLabel}
+              </span>
+            </div>
+            <div className="w-full h-[2px] bg-white/15 mt-1 overflow-hidden">
+              <div
+                className="h-full transition-all duration-300"
+                style={{
+                  width: `${crowdReport.recommendationScore}%`,
+                  backgroundColor: crowdReport.recommendationTier === 'avoid' ? '#e63b2e' : '#ffffff',
+                }}
+              />
+            </div>
+            <div className="mt-1 text-[9px] text-white/60 leading-snug">{crowdReport.recommendationReason}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Slide-out Tactical Game Settings Drawer */}
+      {!loading && drawerOpen && resort && (
+        <div className="fixed top-16 right-5 z-40 w-[312px] max-h-[calc(100vh-84px)] overflow-y-auto game-panel p-4 space-y-4 pointer-events-auto">
+          <div className="flex items-center justify-between border-b border-white/10 pb-2">
+            <span className="text-[11px] font-bold tracking-[0.16em] text-white uppercase">
+              环境与装备设置
+            </span>
+            <button onClick={() => setDrawerOpen(false)} className="text-white/50 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleReturnToAtlas}
+            className="w-full game-btn py-2 px-3 text-[11px] font-bold tracking-wider flex items-center justify-center gap-2 border-white/25 hover:border-[#e63b2e] hover:bg-[#e63b2e]/15"
+          >
+            <Globe className="w-3.5 h-3.5 text-[#e63b2e]" />
+            <span>返回 3D 全国滑雪场版图 · 切换雪场</span>
+          </button>
+
+          {/* Time of Day */}
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-mono tracking-widest text-white/50 uppercase">时段与真实太阳高度角</div>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { id: 'morning', label: '清晨' },
+                  { id: 'noon', label: '正午' },
+                  { id: 'sunset', label: '落日' },
+                  { id: 'night', label: '夜场' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => {
+                    setTimeOfDay(t.id);
+                    engineRef.current?.setTimeOfDay(t.id);
+                  }}
+                  className={`py-1.5 text-[11px] font-semibold transition ${
+                    timeOfDay === t.id ? 'game-btn-active' : 'game-btn'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Multi-Resort Live Weather Simulation (Open-Meteo Temp + %RH + hPa) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-mono tracking-widest text-white/50 uppercase">
+              <span>{activeResortMeta?.shortName ?? '雪场'}实况气象</span>
+              {weatherInfo && <span className="text-white/70">{weatherInfo.updatedLabel}</span>}
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              {(
+                [
+                  { id: 'live', label: '实时' },
+                  { id: 'clear', label: '晴朗' },
+                  { id: 'light_snow', label: '小雪' },
+                  { id: 'heavy_snow', label: '大雪' },
+                  { id: 'windy', label: '强风' },
+                ] as const
+              ).map((w) => (
+                <button
+                  key={w.id}
+                  onClick={() => {
+                    setWeatherMode(w.id);
+                    engineRef.current?.setWeatherMode(w.id);
+                  }}
+                  className={`py-1.5 text-[10px] font-semibold transition ${
+                    weatherMode === w.id ? 'game-btn-active' : 'game-btn'
+                  }`}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
+            {weatherInfo && (
+              <div className="bg-white/[0.04] border border-white/10 px-2.5 py-1.5 text-[9.5px] font-mono text-white/75 flex items-center justify-between">
+                <span>
+                  {weatherInfo.tempC}°C · {weatherInfo.humidityPct}%RH · {weatherInfo.pressureHpa}hPa
+                </span>
+                <span className="text-sky-200/90">{weatherInfo.snowQualityLabel}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Realistic Daily Crowd Flow Scenario */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-mono tracking-widest text-white/50 uppercase">
+              <span>雪场日客流模拟</span>
+              {crowdReport && (
+                <span className="text-white/80">约 {crowdReport.dailyTotalVisitors.toLocaleString()} 人/日</span>
+              )}
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              {(
+                [
+                  { id: 'auto', label: '今日' },
+                  { id: 'empty', label: '包场' },
+                  { id: 'normal', label: '平日' },
+                  { id: 'peak', label: '旺季' },
+                  { id: 'holiday', label: '春节' },
+                ] as const
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => {
+                    setCrowdLevel(c.id);
+                    engineRef.current?.setCrowdLevel(c.id);
+                  }}
+                  className={`py-1.5 text-[10px] font-semibold transition ${
+                    crowdLevel === c.id ? 'game-btn-active' : 'game-btn'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            {crowdReport && (
+              <div className="bg-white/[0.04] border border-white/10 p-2 space-y-1 text-[10px] font-mono">
+                <div className="flex items-center justify-between">
+                  <span className="text-white/60">出行推荐指数</span>
+                  <span className="flex items-center gap-1.5">
+                    <strong className="text-white">{crowdReport.recommendationScore}/100</strong>
+                    <span
+                      className={`px-1.5 py-0.5 text-[9px] font-bold ${
+                        crowdReport.recommendationTier === 'avoid'
+                          ? 'bg-[#e63b2e] text-white'
+                          : crowdReport.recommendationTier === 'caution'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-white text-[#0a0c10]'
+                      }`}
+                    >
+                      {crowdReport.recommendationLabel}
+                    </span>
+                  </span>
+                </div>
+                <div className="text-[9px] text-white/55">
+                  雪道 {crowdReport.activeOnSlopes.toLocaleString()} · 山顶/准备 {crowdReport.prepAndSummit.toLocaleString()} · 索道 {crowdReport.inLiftQueues.toLocaleString()} · 大厅 {crowdReport.inBaseLodge.toLocaleString()}
+                </div>
+                <div className="text-[9px] text-white/75 leading-relaxed">{crowdReport.recommendationReason}</div>
+              </div>
+            )}
+          </div>
+
+          {/* Slope Heatmap & Optional First-Person Goggle Rim */}
+          <div className="space-y-2 pt-1 border-t border-white/10">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-white/80 flex items-center gap-1.5">
+                <Flame className="w-3.5 h-3.5 text-[#e63b2e]" />
+                真实坡度热力图层
+              </span>
+              <button
+                onClick={() => {
+                  const next = !heatmap;
+                  setHeatmap(next);
+                  engineRef.current?.setHeatmap(next);
+                }}
+                className={`px-3 py-1 text-[10px] font-mono font-bold transition ${
+                  heatmap ? 'bg-[#e63b2e] text-white' : 'game-btn'
+                }`}
+              >
+                {heatmap ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-white/80">第一人称雪镜边框</span>
+              <button
+                onClick={() => setGoggleRim((v) => !v)}
+                className={`px-3 py-1 text-[10px] font-mono font-bold transition ${
+                  goggleRim ? 'bg-white text-[#0a0c10]' : 'game-btn'
+                }`}
+              >
+                {goggleRim ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-white/80">移动端虚拟摇杆触控</span>
+              <button
+                onClick={() => setTouchControlsOverride(!touchControlsActive)}
+                className={`px-3 py-1 text-[10px] font-mono font-bold transition ${
+                  touchControlsActive ? 'bg-[#e63b2e] text-white' : 'game-btn'
+                }`}
+              >
+                {touchControlsActive ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          </div>
+
+          {/* Ski Resort BGM Radio */}
+          <div className="space-y-1.5 pt-1 border-t border-white/10">
+            <div className="text-[10px] font-mono tracking-widest text-white/50 uppercase flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <Music className="w-3 h-3 text-[#e63b2e]" />
+                雪场音乐电台 [N]
+              </span>
+              <span className="text-[9px] text-white/40">保留雪板摩擦声</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {BGM_TRACKS.map((tr) => {
+                const active = bgmTrackId === tr.id;
+                return (
+                  <button
+                    key={tr.id}
+                    onClick={() => {
+                      const audio = getSharedAudio();
+                      audio.unlock();
+                      audio.setBgmTrack(tr.id);
+                      setBgmTrackId(tr.id);
+                    }}
+                    className={`px-2 py-1.5 text-[11px] text-left truncate transition ${
+                      active ? 'bg-white text-[#0a0c10] font-bold' : 'game-btn text-white/80'
+                    }`}
+                    title={tr.subtitle}
+                  >
+                    ♪ {tr.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3 Native Alpine Trail Challenges */}
+          <div className="space-y-1.5 pt-1 border-t border-white/10">
+            <div className="text-[10px] font-mono tracking-widest text-white/50 uppercase flex items-center gap-1.5">
+              <Trophy className="w-3 h-3 text-[#e63b2e]" />
+              {activeResortMeta?.shortName ?? '雪场'}实景挑战赛
+            </div>
+            <div className="space-y-1">
+              {challengeDefs.map((ch) => (
+                <button
+                  key={ch.id}
+                  onClick={() => handleStartChallenge(ch.id)}
+                  className="w-full game-btn px-2.5 py-1.5 text-left flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-white truncate">{ch.title}</div>
+                    <div className="text-[9px] text-white/50 truncate">{ch.desc}</div>
+                  </div>
+                  <span className="text-[9px] font-mono text-white/75 shrink-0">
+                    {engineRef.current?.challenges.getBestLabel(ch) ?? '未挑战'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Dynamic Quick Drop-in Runs */}
+          <div className="space-y-1.5 pt-1 border-t border-white/10">
+            <div className="text-[10px] font-mono tracking-widest text-white/50 uppercase">
+              精选雪道一键空降
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {quickDropTrails.map((tr) => {
+                const di = DIFFICULTY_INFO[tr.difficulty] ?? DIFFICULTY_INFO.intermediate;
+                return (
+                  <button
+                    key={tr.id}
+                    onClick={() => handleSkiTrail(tr, false)}
+                    className="game-btn px-2 py-1.5 text-[11px] flex items-center gap-1.5 text-left truncate"
+                  >
+                    <span className="w-1.5 h-1.5 rotate-45 shrink-0" style={{ backgroundColor: di.color }} />
+                    <span className="truncate">{tr.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Overview Mode: Left Tactical Trail Roster + Bottom Minimal Action Bar */}
+      {!loading && resort && mode === 'overview' && (
+        <>
+          <TrailSidebar
+            trails={resort.trails}
+            lifts={resort.lifts}
+            selectedTrail={selectedTrail}
+            compact={viewport.isCompactLandscape}
+            onSelectTrail={handleSelectTrail}
+            onPreviewTrail={handlePreviewTrail}
+            onSkiTrail={handleSkiTrail}
+            onRideLift={(liftId) => handleRideLift(liftId)}
+          />
+
+          {selectedTrail && (
+            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 game-panel px-4 py-2.5 flex items-center gap-4 pointer-events-auto">
+              <div className="text-xs flex items-center gap-2.5">
+                <span
+                  className="w-2 h-2 rotate-45"
+                  style={{ backgroundColor: (DIFFICULTY_INFO[selectedTrail.difficulty] ?? DIFFICULTY_INFO.intermediate).color }}
+                />
+                <span className="font-bold tracking-wider text-white">{selectedTrail.name}</span>
+                <span className="font-mono text-[11px] text-white/55">
+                  {selectedTrail.length}M · DROP {selectedTrail.verticalDrop}M · MAX {selectedTrail.maxSlope}°
+                </span>
+              </div>
+              <button
+                onClick={() => handlePreviewTrail(selectedTrail)}
+                className="game-btn px-3 py-1.5 text-[11px] font-semibold flex items-center gap-1.5"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                实地视角
+              </button>
+              <button
+                onClick={() => handleSkiTrail(selectedTrail, false)}
+                className="game-cta px-4 py-1.5 text-[11px] font-bold tracking-wider flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                开始滑降
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Sightline Preview Mode */}
+      {!loading && mode === 'preview' && selectedTrail && (
+        <PreviewControls
+          trail={selectedTrail}
+          info={previewInfo}
+          focalMm={focalMm}
+          onProgressChange={(p) => engineRef.current?.setPreviewProgress(p)}
+          onFocalChange={(mm) => {
+            setFocalMm(mm);
+            engineRef.current?.setPreviewFocalMm(mm);
+          }}
+          onStartSkiHere={(cruise) => {
+            setMode('ski');
+            engineRef.current?.startSkiing(selectedTrail, previewInfo.progress, cruise);
+          }}
+          onBackOverview={() => handleModeChange('overview')}
+        />
+      )}
+
+      {/* Authentic Live Lift Ride Simulation HUD */}
+      {!loading && mode === 'gondola' && liftRide && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 game-panel px-5 py-3 flex flex-col gap-2.5 min-w-[560px] max-w-[92vw] pointer-events-auto">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <span className="w-2 h-2 bg-[#e63b2e] animate-pulse shrink-0" />
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold tracking-wider text-white">{liftRide.name}</span>
+                  <span className="px-1.5 py-0.5 bg-white/10 text-[9px] font-mono text-white/80">
+                    {liftRide.categoryLabel}
+                  </span>
+                </div>
+                <div className="text-[10px] font-mono text-white/60 mt-0.5 flex items-center gap-2">
+                  <span>
+                    实时 {liftRide.currentSpeedMs.toFixed(liftRide.nominalSpeedMs < 1 ? 2 : 1)} M/S
+                    {liftRide.nominalSpeedMs > liftRide.currentSpeedMs + 0.4 ? ' (进出站减速)' : ''}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    海拔 {liftRide.elevationM}M / {liftRide.topElev}M
+                  </span>
+                  <span>·</span>
+                  <span>
+                    预计剩余{' '}
+                    {Math.floor(liftRide.remainingSec / 60) > 0
+                      ? `${Math.floor(liftRide.remainingSec / 60)}分${(liftRide.remainingSec % 60).toString().padStart(2, '0')}秒`
+                      : `${liftRide.remainingSec}秒`}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <div className="flex items-center border border-white/12 bg-black/30">
+                {([1, 2, 4, 8] as const).map((sc) => (
+                  <button
+                    key={sc}
+                    onClick={() => engineRef.current?.setLiftTimeScale(sc)}
+                    title={sc === 1 ? '1× 真实物理速度' : `${sc}× 加速上山`}
+                    className={`px-2 py-1 text-[10px] font-mono font-bold transition ${
+                      liftRide.timeScale === sc ? 'bg-white text-[#0a0c10]' : 'text-white/60 hover:text-white'
+                    }`}
+                  >
+                    {sc}×
+                  </button>
+                ))}
+              </div>
+              <button
+                onClick={() => engineRef.current?.setLiftCamView(liftRide.camView === 'inside' ? 'outside' : 'inside')}
+                className="game-btn px-2.5 py-1.5 text-[10px] font-semibold flex items-center gap-1"
+              >
+                <Eye className="w-3 h-3" />
+                {liftRide.camView === 'inside' ? '外部跟拍 [V]' : '座舱视角 [V]'}
+              </button>
+              <button
+                onClick={() => handleRideLift()}
+                className="game-btn px-2.5 py-1.5 text-[10px] font-semibold flex items-center gap-1"
+              >
+                <CableCar className="w-3 h-3" />
+                换索道
+              </button>
+              <button
+                onClick={() => engineRef.current?.dismountLiftAtSummit()}
+                className="game-cta px-3.5 py-1.5 text-[11px] font-bold tracking-wider flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                山顶下车开滑
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <span className="text-[9px] font-mono text-white/50">{liftRide.baseElev}M 起点站</span>
+            <div className="flex-1 h-[3px] bg-white/15 overflow-hidden">
+              <div
+                className="h-full bg-[#e63b2e] transition-all duration-100"
+                style={{ width: `${Math.max(1, liftRide.progress * 100)}%` }}
+              />
+            </div>
+            <span className="text-[9px] font-mono text-white/80 tabular-nums">
+              {Math.round(liftRide.progress * 100)}% · {liftRide.topElev}M 山顶站
+            </span>
+            <span className="text-[9px] font-mono text-white/40 ml-1">拖动画面360°观景</span>
+          </div>
+        </div>
+      )}
+
+      {/* Optional Minimalist Ski Goggle Optical Rim Overlay (First-Person POV only) */}
+      {!loading && mode === 'ski' && cameraMode === 'first' && goggleRim && (
+        <div
+          className="fixed inset-0 pointer-events-none z-10"
+          style={{
+            boxShadow: 'inset 0 0 95px 38px rgba(8, 12, 20, 0.72)',
+            borderRadius: '44px',
+          }}
+        />
+      )}
+
+      {/* Minimalist Steep-Style Ski HUD */}
+      {!loading && resort && mode === 'ski' && (
+        <SkiHUD
+          telemetry={telemetry}
+          cameraMode={cameraMode}
+          rideStyle={rideStyle}
+          technique={technique}
+          autoCruise={autoCruise}
+          touchControlsActive={touchControlsActive}
+          compact={viewport.isCompactLandscape}
+          challenge={challengeStatus}
+          nearbyLift={nearbyLift}
+          onCameraModeChange={(cm) => {
+            setCameraMode(cm);
+            engineRef.current?.setCameraMode(cm);
+          }}
+          onTechniqueChange={(tech) => {
+            setTechnique(tech);
+            engineRef.current?.setTechnique(tech);
+          }}
+          onToggleAutoCruise={() => engineRef.current?.setAutoCruise(!autoCruise)}
+          onRespawn={() => engineRef.current?.respawnCurrentRun()}
+          onStopChallenge={() => engineRef.current?.stopChallenge()}
+          onBoardLift={(liftId) => handleRideLift(liftId)}
+        />
+      )}
+
+      {/* Dual-Thumb Mobile & Tablet Landscape Virtual Joystick + Action Buttons */}
+      {!loading && resort && mode === 'ski' && touchControlsActive && (
+        <MobileTouchControls
+          compact={viewport.isCompactLandscape}
+          airborne={telemetry.airborne}
+          ollieCharge={telemetry.ollieCharge}
+          onVirtualInput={(partial) => engineRef.current?.setVirtualInput(partial)}
+        />
+      )}
+
+      {/* Dynamic Topographic Minimap (Hidden in Ski mode on touch devices so top-right speedometer stays spacious!) */}
+      {!loading && resort && !drawerOpen && mode !== 'gondola' && !(mode === 'ski' && touchControlsActive) && (
+        <Minimap
+          trails={resort.trails}
+          selectedTrailId={selectedTrail?.id ?? null}
+          locationLabel={minimapLabel}
+          playerX={telemetry.posX}
+          playerZ={telemetry.posZ}
+          headingDeg={telemetry.headingDeg}
+          showPlayer={mode === 'ski'}
+          onDropIn={(wx, wz) => engineRef.current?.dropInAtWorldPoint(wx, wz)}
+        />
+      )}
+
+      {/* Mandatory Landscape Orientation Guard for Phones & Tablets */}
+      <LandscapeGuard viewport={viewport} />
+
+      {/* Minimal AAA Game Loading Screen */}
+      {loading && (
+        <div className="fixed inset-0 z-50 bg-[#080a0e] flex flex-col items-center justify-center gap-4">
+          <div className="w-10 h-[3px] bg-[#e63b2e]" />
+          <div className="text-center space-y-1.5">
+            <h1 className="text-xl font-bold tracking-[0.22em] text-white uppercase">
+              {activeResortMeta ? `${activeResortMeta.prefecture} · ${activeResortMeta.shortName}` : '阿勒泰 · 将军山'}
+            </h1>
+            <p className="text-[10px] font-mono text-white/50 tracking-[0.28em] uppercase">
+              {activeResortMeta
+                ? `LOADING SATELLITE DEM · ${activeResortMeta.totalTrails} RUNS · ${activeResortMeta.totalLifts} LIFTS · PEAK ${activeResortMeta.peakElevation}M`
+                : 'LOADING REAL DEM · 32 RUNS · 15 LIFTS · RIGGED ATHLETE'}
+            </p>
+          </div>
+          <div className="w-48 h-[2px] bg-white/10 overflow-hidden mt-2">
+            <div className="w-2/3 h-full bg-white animate-pulse" />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

@@ -1017,8 +1017,13 @@ export class TerrainField {
             // Bright crisp floodlit piste + gentle warm spill on shoulder; off-piste stays deep dark midnight blue!
             gl_FragColor.rgb += stadiumCol * (pisteLit * 0.44 + bermSpill * 0.14) * stadiumOn;
           }
-          // Guard HDR output against any NaN/Inf corrupting UnrealBloomPass mip tiles!
-          gl_FragColor.rgb = clamp(gl_FragColor.rgb, vec3(0.0), vec3(6.0));
+          // True IEEE-754 finite sanitizer (unlike clamp(NaN), negation of finite range catches NaN & +-Inf on ALL Metal/ANGLE GPUs!)
+          vec3 rawRgb = gl_FragColor.rgb;
+          gl_FragColor.rgb = vec3(
+            (rawRgb.r >= 0.0 && rawRgb.r < 6.0) ? rawRgb.r : (rawRgb.r >= 6.0 ? 6.0 : 0.0),
+            (rawRgb.g >= 0.0 && rawRgb.g < 6.0) ? rawRgb.g : (rawRgb.g >= 6.0 ? 6.0 : 0.0),
+            (rawRgb.b >= 0.0 && rawRgb.b < 6.0) ? rawRgb.b : (rawRgb.b >= 6.0 ? 6.0 : 0.0)
+          );
           #include <dithering_fragment>`
         );
     };

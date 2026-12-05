@@ -185,6 +185,7 @@ export class SkiCharacterRig {
     });
     const m = new THREE.Mesh(geo, mat);
     m.position.y = 0.03;
+    m.userData.noAO = true;
     return m;
   }
 

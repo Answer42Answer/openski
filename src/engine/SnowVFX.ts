@@ -92,14 +92,19 @@ export class SnowVFX {
           if (d > 0.5) discard;
           float soft = pow(max(1.0 - d * 2.0, 0.0001), 2.1);
 
-          // Directional Mie forward-scattering: backlit sunset plumes glow translucent amber-gold at translucent edges!
-          vec3 viewDir = normalize(vWorldPos - cameraPosition);
-          float mie = pow(max(dot(viewDir, normalize(uSunDir)), 0.0001), 3.0) * (1.0 - uNightFactor * 0.85);
+          // Directional Mie forward-scattering (100% NaN-safe across all ANGLE/Metal/WebGL2 GPUs!)
+          vec3 toFrag = vWorldPos - cameraPosition;
+          float dCam = length(toFrag);
+          if (dCam < 0.35) discard;
+          vec3 viewDir = toFrag / dCam;
+          float sunLen = length(uSunDir);
+          vec3 sunN = sunLen > 0.001 ? (uSunDir / sunLen) : vec3(0.0, 1.0, 0.0);
+          float mie = pow(max(dot(viewDir, sunN), 0.0001), 3.0) * (1.0 - uNightFactor * 0.85);
           float edgeTrans = smoothstep(0.08, 0.46, d);
           vec3 shadedBase = mix(vec3(0.76, 0.84, 0.95), uColor, 0.68);
           vec3 backlitGold = mix(uColor, uSunColor * 1.22, 0.72);
-          vec3 finalCol = mix(shadedBase, backlitGold, clamp(mie * (0.45 + 0.55 * edgeTrans), 0.0, 1.0));
-          gl_FragColor = vec4(finalCol, soft * vAlpha);
+          vec3 finalCol = clamp(mix(shadedBase, backlitGold, clamp(mie * (0.45 + 0.55 * edgeTrans), 0.0, 1.0)), vec3(0.0), vec3(4.0));
+          gl_FragColor = vec4(finalCol, clamp(soft * vAlpha, 0.0, 1.0));
         }
       `,
       transparent: true,
@@ -126,13 +131,23 @@ export class SnowVFX {
     const mkRibbon = () => {
       const geo = new THREE.BufferGeometry();
       const arr = new Float32Array(TRACK_SEGMENTS * 2 * 3);
+      // Explicit unit upward normals so PBR MeshStandardMaterial NEVER falls back to FLAT_SHADED
+      // dFdx/dFdy cross-product normals (which produce NaN on degenerate zero-width air-gap ribbon triangles -> black bloom box!)
+      const norms = new Float32Array(TRACK_SEGMENTS * 2 * 3);
+      for (let i = 0; i < TRACK_SEGMENTS * 2; i++) {
+        norms[i * 3] = 0;
+        norms[i * 3 + 1] = 1;
+        norms[i * 3 + 2] = 0;
+      }
       const indices: number[] = [];
       for (let i = 0; i < TRACK_SEGMENTS - 1; i++) {
         const a = i * 2;
         indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
       }
       geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(norms, 3));
       geo.setIndex(indices);
+      geo.setDrawRange(0, 0);
       const mesh = new THREE.Mesh(geo, trackMat);
       mesh.frustumCulled = false;
       mesh.userData.noAO = true;
@@ -214,6 +229,8 @@ export class SnowVFX {
     this.wasOffSnow = true;
     this.leftTrackPos.fill(0);
     this.rightTrackPos.fill(0);
+    this.leftTrackMesh.geometry.setDrawRange(0, 0);
+    this.rightTrackMesh.geometry.setDrawRange(0, 0);
     (this.leftTrackMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.rightTrackMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     this.lastTrackPos.set(99999, 0, 99999);
@@ -372,6 +389,9 @@ export class SnowVFX {
             this.rightTrackPos[idx + 5] = tp.pos.z;
           }
         }
+        const activeDrawIndices = Math.max(0, (n - 1) * 6);
+        this.leftTrackMesh.geometry.setDrawRange(0, activeDrawIndices);
+        this.rightTrackMesh.geometry.setDrawRange(0, activeDrawIndices);
         (this.leftTrackMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
         (this.rightTrackMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
       }

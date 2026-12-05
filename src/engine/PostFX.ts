@@ -57,6 +57,15 @@ const AlpineCinemaShader = {
       return fract((p3.x + p3.y) * p3.z);
     }
 
+    // True IEEE-754 finite sanitizer: prevents NaN/Inf from turning into black boxes on Apple Metal / ANGLE GPUs
+    vec3 sanitizeColor(vec3 c) {
+      return vec3(
+        (c.r >= 0.0 && c.r < 8.0) ? c.r : (c.r >= 8.0 ? 8.0 : 0.0),
+        (c.g >= 0.0 && c.g < 8.0) ? c.g : (c.g >= 8.0 ? 8.0 : 0.0),
+        (c.b >= 0.0 && c.b < 8.0) ? c.b : (c.b >= 8.0 ? 8.0 : 0.0)
+      );
+    }
+
     void main() {
       vec2 center = vec2(0.5, 0.46);
       vec2 toEdge = vUv - center;
@@ -74,16 +83,16 @@ const AlpineCinemaShader = {
           float fi = (float(i) + jitter * 0.65) / 9.0;
           float w = 1.0 - fi * 0.55;
           vec2 sampleUv = clamp(vUv - blurVec * fi, vec2(0.002), vec2(0.998));
-          acc += texture2D(tDiffuse, sampleUv).rgb * w;
+          acc += sanitizeColor(texture2D(tDiffuse, sampleUv).rgb) * w;
           wSum += w;
         }
         acc /= max(wSum, 0.001);
 
         // Subtle optical lens chromatic dispersion strictly at high-speed outer corners
         vec2 caOff = toEdge * edgeMask * 0.0058;
-        col.r = mix(acc.r, texture2D(tDiffuse, clamp(vUv + caOff, vec2(0.002), vec2(0.998))).r, 0.42);
+        col.r = mix(acc.r, sanitizeColor(texture2D(tDiffuse, clamp(vUv + caOff, vec2(0.002), vec2(0.998))).rgb).r, 0.42);
         col.g = acc.g;
-        col.b = mix(acc.b, texture2D(tDiffuse, clamp(vUv - caOff, vec2(0.002), vec2(0.998))).b, 0.42);
+        col.b = mix(acc.b, sanitizeColor(texture2D(tDiffuse, clamp(vUv - caOff, vec2(0.002), vec2(0.998))).rgb).b, 0.42);
 
         // Delicate peripheral ice-vapor slipstream micro-filaments above ~68 km/h
         if (uSpeedBlur > 0.32 && distFromCenter > 0.42) {
@@ -96,7 +105,7 @@ const AlpineCinemaShader = {
           col += mix(vec3(0.88, 0.94, 1.0), uSunTint, 0.25) * slipAlpha;
         }
       } else {
-        col = texture2D(tDiffuse, vUv).rgb;
+        col = sanitizeColor(texture2D(tDiffuse, vUv).rgb);
       }
 
       // 2. Cinema Golden Sunset Anamorphic Streak & Warm Solar Halo (rich sunset glow without washing out snow contours!)
@@ -205,6 +214,20 @@ export class AlpinePostFX {
       samples: 12,
     });
     this.gtaoPass.blendIntensity = 0.24;
+    // NaN/Inf firewall on GTAO blend output so corrupted AO texels can NEVER turn into black blocks in the HDR buffer
+    const gtaoBlendMat = (this.gtaoPass as unknown as { blendMaterial?: THREE.ShaderMaterial }).blendMaterial;
+    if (gtaoBlendMat?.fragmentShader?.includes('gl_FragColor = vec4(mix(vec3(1.), texel.rgb, intensity), texel.a);')) {
+      gtaoBlendMat.fragmentShader = gtaoBlendMat.fragmentShader.replace(
+        'gl_FragColor = vec4(mix(vec3(1.), texel.rgb, intensity), texel.a);',
+        `vec3 safeAo = vec3(
+          (texel.r >= 0.0 && texel.r <= 1.0) ? texel.r : 1.0,
+          (texel.g >= 0.0 && texel.g <= 1.0) ? texel.g : 1.0,
+          (texel.b >= 0.0 && texel.b <= 1.0) ? texel.b : 1.0
+        );
+        gl_FragColor = vec4(mix(vec3(1.), safeAo, intensity), texel.a);`
+      );
+      gtaoBlendMat.needsUpdate = true;
+    }
     this.composer.addPass(this.gtaoPass);
     this.applyAoSize();
 
@@ -214,6 +237,22 @@ export class AlpinePostFX {
       0.45,
       0.94
     );
+    // CRITICAL GPU NaN/Inf FIREWALL: A single NaN pixel in an RGBA16F HDR target spreads through UnrealBloomPass's
+    // 5-level Gaussian mip pyramid into a giant stair-stepped black rectangle on Apple Metal / Intel / AMD ANGLE GPUs!
+    // Sanitizing texel.rgb with an IEEE-754 finite range check right before the high-pass filter makes bloom-box corruption impossible.
+    const hpMat = this.bloomPass.materialHighPassFilter;
+    if (hpMat?.fragmentShader?.includes('vec4 texel = texture2D( tDiffuse, vUv );')) {
+      hpMat.fragmentShader = hpMat.fragmentShader.replace(
+        'vec4 texel = texture2D( tDiffuse, vUv );',
+        `vec4 texel = texture2D( tDiffuse, vUv );
+        texel.rgb = vec3(
+          (texel.r >= 0.0 && texel.r < 32.0) ? texel.r : (texel.r >= 32.0 ? 32.0 : 0.0),
+          (texel.g >= 0.0 && texel.g < 32.0) ? texel.g : (texel.g >= 32.0 ? 32.0 : 0.0),
+          (texel.b >= 0.0 && texel.b < 32.0) ? texel.b : (texel.b >= 32.0 ? 32.0 : 0.0)
+        );`
+      );
+      hpMat.needsUpdate = true;
+    }
     this.composer.addPass(this.bloomPass);
 
     this.composer.addPass(new OutputPass());

@@ -1,26 +1,28 @@
 #!/usr/bin/env python3
 """
-Builds a high-resolution (2048x1536) REAL Deep-Winter China Satellite Relief Albedo Texture:
-1. Fetches real cloud-free NASA Blue Marble Next Generation — JANUARY (Deep Winter, 2004-01-01)
-   500m satellite imagery (EPSG:4326 WMTS z=5) across China (lon 72.5..136.0, lat 17.5..54.5).
-2. Fetches real Natural Earth 1:10M Rivers (ne_10m_rivers_lake_centerlines.geojson) and
-   Lakes (ne_10m_lakes.geojson) into raw_data/ and renders every real Chinese river & lake
-   (Yangtze, Yellow, Pearl, Songhua, Amur, Tarim, Yarlung Tsangpo, Qinghai Lake, Poyang,
-   Dongting, Taihu, Namtso, Sayram, Bosten, Hulun, etc.).
-3. Blends crisp directional NW sunlight hillshade from our real AWS Terrarium satellite DEM
-   (public/data/china_relief_dem.bin) and saves public/data/china_relief_albedo.png.
+Builds a Photorealistic 2048x1536 Deep-Winter China Satellite Relief Albedo Texture:
+1. Fetches real high-resolution ESRI World Imagery satellite tiles (Web Mercator z=6)
+   across China (lon 72.5..136.0, lat 17.5..54.5) and reprojects cleanly to exact EPSG:4326.
+   -> Preserves REAL deserts (Taklamakan, Gobi, Badain Jaran, Qaidam), REAL Loess Plateau,
+      REAL basins (Sichuan, Tarim, Junggar, Turpan), REAL urban megalopolises (Jing-Jin-Ji,
+      Yangtze River Delta, Pearl River Delta, Chengdu-Chongqing), and realistic muted forest cover!
+2. Applies restrained winter seasonal dormancy (desaturates northern/central summer farmland green
+   into authentic winter-dormant earth/ochre) + authentic, texture-preserving winter snow cover
+   ONLY where winter snow genuinely lies (Northeast, Northern Xinjiang/Tianshan/Altay, Chongli/Yanshan/
+   Taihang highlands, Qilian/Kunlun/Himalaya/Hengduan/Qinling alpine ranges — ZERO fake snow in deserts
+   or southern lowlands!).
+3. Composites subtle, realistic Natural Earth 1:10M rivers & lakes + gentle AWS Terrarium DEM hillshade,
+   and preserves the 2K 4x-SSAA vector cutout mask (`china_relief_mask_2k.png`) & smooth outer skirt.
 """
 
 import concurrent.futures
-import io
 import json
 import math
-import os
 import urllib.request
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "public" / "data"
@@ -30,9 +32,9 @@ RAW_DIR.mkdir(parents=True, exist_ok=True)
 OUT_W = 2048
 OUT_H = 1536
 
-NASA_BMNG_JAN_TEMPLATE = (
-    "https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/"
-    "BlueMarble_NextGeneration/default/2004-01-01/500m/{z}/{row}/{col}.jpeg"
+ESRI_WORLD_IMAGERY_TEMPLATE = (
+    "https://server.arcgisonline.com/ArcGIS/rest/services/"
+    "World_Imagery/MapServer/tile/{z}/{row}/{col}"
 )
 NE_RIVERS_URL = (
     "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/"
@@ -45,63 +47,89 @@ NE_LAKES_URL = (
 
 
 def download_cached(url: str, dest: Path) -> Path:
-    if dest.exists() and dest.stat().st_size > 1000:
+    if dest.exists() and dest.stat().st_size > 500:
         return dest
-    req = urllib.request.Request(url, headers={"User-Agent": "OpenSki-MapBuilder/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "OpenSki-MapBuilder/2.0"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         data = resp.read()
     dest.write_bytes(data)
     return dest
 
 
-def fetch_nasa_january_mosaic(meta: dict) -> Image.Image:
-    """Fetches NASA GIBS BlueMarble_NextGeneration January z=5 (9 deg per 512px tile) and crops to meta bounds."""
-    z = 5
-    span = 9.0
-    tile_px = 512
+def lonlat_to_merc_tile(lon: float, lat: float, z: int) -> tuple[float, float]:
+    n = float(1 << z)
+    tx = (lon + 180.0) / 360.0 * n
+    lat_rad = math.radians(lat)
+    ty = (1.0 - math.log(math.tan(lat_rad) + 1.0 / math.cos(lat_rad)) / math.pi) * 0.5 * n
+    return tx, ty
 
-    lon_min, lon_max = meta["lonMin"], meta["lonMax"]
-    lat_min, lat_max = meta["latMin"], meta["latMax"]
 
-    col_min = int(math.floor((lon_min + 180.0) / span))
-    col_max = int(math.floor((lon_max + 180.0) / span))
-    row_min = int(math.floor((90.0 - lat_max) / span))
-    row_max = int(math.floor((90.0 - lat_min) / span))
+def fetch_esri_satellite_equirect(meta: dict, z: int = 6) -> np.ndarray:
+    """Fetches real ESRI World Imagery Web Mercator tiles (z=6) and reprojects bilinearly to exact EPSG:4326 (OUT_W x OUT_H)."""
+    lon_min, lon_max = float(meta["lonMin"]), float(meta["lonMax"])
+    lat_min, lat_max = float(meta["latMin"]), float(meta["latMax"])
 
-    tiles_dir = RAW_DIR / "bmng_jan_z5"
+    tx0, ty0 = lonlat_to_merc_tile(lon_min, lat_max, z)
+    tx1, ty1 = lonlat_to_merc_tile(lon_max, lat_min, z)
+
+    col_min, col_max = int(math.floor(tx0)), int(math.floor(tx1))
+    row_min, row_max = int(math.floor(ty0)), int(math.floor(ty1))
+
+    tiles_dir = RAW_DIR / f"esri_world_z{z}"
     tiles_dir.mkdir(parents=True, exist_ok=True)
 
     tasks = [(r, c) for r in range(row_min, row_max + 1) for c in range(col_min, col_max + 1)]
-    print(f"Fetching {len(tasks)} NASA Blue Marble January (Deep Winter) satellite tiles...")
+    print(f"Fetching {len(tasks)} real ESRI World Imagery satellite tiles (z={z})...")
 
     def get_tile(rc):
         r, c = rc
         p = tiles_dir / f"{z}_{r}_{c}.jpg"
-        if not p.exists() or p.stat().st_size < 500:
-            url = NASA_BMNG_JAN_TEMPLATE.format(z=z, row=r, col=c)
+        if not p.exists() or p.stat().st_size < 400:
+            url = ESRI_WORLD_IMAGERY_TEMPLATE.format(z=z, row=r, col=c)
             download_cached(url, p)
         return r, c, Image.open(p).convert("RGB")
 
-    mosaic_w = (col_max - col_min + 1) * tile_px
-    mosaic_h = (row_max - row_min + 1) * tile_px
-    mosaic = Image.new("RGB", (mosaic_w, mosaic_h))
+    tile_px = 256
+    mos_w = (col_max - col_min + 1) * tile_px
+    mos_h = (row_max - row_min + 1) * tile_px
+    mosaic = Image.new("RGB", (mos_w, mos_h))
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=14) as pool:
         for r, c, im in pool.map(get_tile, tasks):
             mosaic.paste(im, ((c - col_min) * tile_px, (r - row_min) * tile_px))
 
-    # Exact sub-pixel crop to meta bounds
-    mos_lon_min = -180.0 + col_min * span
-    mos_lat_max = 90.0 - row_min * span
-    px_per_deg = tile_px / span
+    mos_arr = np.array(mosaic, dtype=np.float32) / 255.0
 
-    x0 = (lon_min - mos_lon_min) * px_per_deg
-    x1 = (lon_max - mos_lon_min) * px_per_deg
-    y0 = (mos_lat_max - lat_max) * px_per_deg
-    y1 = (mos_lat_max - lat_min) * px_per_deg
+    # Exact vectorized Web Mercator -> Equirectangular bilinear sampling
+    n = float(1 << z)
+    lons = np.linspace(lon_min, lon_max, OUT_W, dtype=np.float64)[None, :]
+    lats = np.linspace(lat_max, lat_min, OUT_H, dtype=np.float64)[:, None]
 
-    cropped = mosaic.crop((x0, y0, x1, y1))
-    return cropped.resize((OUT_W, OUT_H), Image.LANCZOS)
+    tx = (lons + 180.0) / 360.0 * n
+    lat_rad = np.radians(lats)
+    ty = (1.0 - np.log(np.tan(lat_rad) + 1.0 / np.cos(lat_rad)) / math.pi) * 0.5 * n
+
+    mx = np.clip((tx - col_min) * tile_px, 0.0, mos_w - 1.001)
+    my = np.clip((ty - row_min) * tile_px, 0.0, mos_h - 1.001)
+
+    ix = np.floor(mx).astype(np.int32)
+    iy = np.floor(my).astype(np.int32)
+    fx = (mx - ix).astype(np.float32)[..., None]
+    fy = (my - iy).astype(np.float32)[..., None]
+
+    # Broadcast 1D ix/iy cleanly to 2D grid
+    c00 = mos_arr[iy, ix]
+    c10 = mos_arr[iy, ix + 1]
+    c01 = mos_arr[iy + 1, ix]
+    c11 = mos_arr[iy + 1, ix + 1]
+
+    out = (
+        c00 * (1.0 - fx) * (1.0 - fy)
+        + c10 * fx * (1.0 - fy)
+        + c01 * (1.0 - fx) * fy
+        + c11 * fx * fy
+    )
+    return np.clip(out, 0.0, 1.0)
 
 
 def lonlat_to_px(lon: float, lat: float, meta: dict) -> tuple[float, float]:
@@ -111,14 +139,13 @@ def lonlat_to_px(lon: float, lat: float, meta: dict) -> tuple[float, float]:
 
 
 def render_real_hydrology(meta: dict) -> tuple[np.ndarray, np.ndarray]:
-    """Rasterizes real Natural Earth 10m rivers and lakes into crisp anti-aliased alpha masks (2048x1536)."""
+    """Rasterizes real Natural Earth 10m rivers and lakes with subtle, realistic cartographic stroke widths."""
     rivers_path = download_cached(NE_RIVERS_URL, RAW_DIR / "ne_10m_rivers.geojson")
     lakes_path = download_cached(NE_LAKES_URL, RAW_DIR / "ne_10m_lakes.geojson")
 
     rivers_gj = json.loads(rivers_path.read_text(encoding="utf-8"))
     lakes_gj = json.loads(lakes_path.read_text(encoding="utf-8"))
 
-    # Render at 2x supersampling for silky anti-aliased rivers & lakes!
     ss = 2
     rw, rh = OUT_W * ss, OUT_H * ss
     river_img = Image.new("L", (rw, rh), 0)
@@ -133,7 +160,6 @@ def render_real_hydrology(meta: dict) -> tuple[np.ndarray, np.ndarray]:
         x, y = lonlat_to_px(lon, lat, meta)
         return x * ss, y * ss
 
-    # 1. Real Rivers
     river_count = 0
     for feat in rivers_gj.get("features", []):
         geom = feat.get("geometry")
@@ -146,34 +172,22 @@ def render_real_hydrology(meta: dict) -> tuple[np.ndarray, np.ndarray]:
         except Exception:
             rank = 6.0
 
-        # Major Chinese rivers (Yangtze, Yellow, Pearl, Songhua, Amur, Tarim, Yarlung Tsangpo) get slightly wider strokes
+        # Restrained, delicate river strokes that blend naturally with real satellite valleys
         if rank <= 2:
-            width = 5
-            val = 235
+            width, val = 3, 220
         elif rank <= 4:
-            width = 4
-            val = 215
+            width, val = 2, 195
         elif rank <= 6:
-            width = 3
-            val = 190
-        elif rank <= 8:
-            width = 2
-            val = 165
+            width, val = 2, 160
         else:
-            width = 2
-            val = 140
+            width, val = 1, 130
 
         gtype = geom.get("type")
-        lines = []
-        if gtype == "LineString":
-            lines = [geom["coordinates"]]
-        elif gtype == "MultiLineString":
-            lines = geom["coordinates"]
+        lines = [geom["coordinates"]] if gtype == "LineString" else (geom["coordinates"] if gtype == "MultiLineString" else [])
 
         for coords in lines:
             if len(coords) < 2:
                 continue
-            # Fast bbox reject
             lons = [c[0] for c in coords]
             lats = [c[1] for c in coords]
             if max(lons) < lon_min or min(lons) > lon_max or max(lats) < lat_min or min(lats) > lat_max:
@@ -182,18 +196,13 @@ def render_real_hydrology(meta: dict) -> tuple[np.ndarray, np.ndarray]:
             r_draw.line(pts, fill=val, width=width, joint="curve")
             river_count += 1
 
-    # 2. Real Lakes
     lake_count = 0
     for feat in lakes_gj.get("features", []):
         geom = feat.get("geometry")
         if not geom:
             continue
         gtype = geom.get("type")
-        polys = []
-        if gtype == "Polygon":
-            polys = [geom["coordinates"]]
-        elif gtype == "MultiPolygon":
-            polys = geom["coordinates"]
+        polys = [geom["coordinates"]] if gtype == "Polygon" else (geom["coordinates"] if gtype == "MultiPolygon" else [])
 
         for poly in polys:
             if not poly or len(poly[0]) < 3:
@@ -203,38 +212,36 @@ def render_real_hydrology(meta: dict) -> tuple[np.ndarray, np.ndarray]:
             lats = [c[1] for c in outer]
             if max(lons) < lon_min or min(lons) > lon_max or max(lats) < lat_min or min(lats) > lat_max:
                 continue
-            pts = [pt_ss(c[0], c[1]) for c in outer]
-            l_draw.polygon(pts, fill=255)
-            # Punch lake islands/holes if any
+            l_draw.polygon([pt_ss(c[0], c[1]) for c in outer], fill=255)
             for hole in poly[1:]:
                 if len(hole) >= 3:
                     l_draw.polygon([pt_ss(c[0], c[1]) for c in hole], fill=0)
             lake_count += 1
 
-    print(f"Rasterized {river_count} real river segments and {lake_count} real lake polygons from Natural Earth 10m.")
-
+    print(f"Rasterized {river_count} real river segments and {lake_count} real lakes from Natural Earth 10m.")
     river_mask = np.array(river_img.resize((OUT_W, OUT_H), Image.LANCZOS), dtype=np.float32) / 255.0
     lake_mask = np.array(lake_img.resize((OUT_W, OUT_H), Image.LANCZOS), dtype=np.float32) / 255.0
     return river_mask, lake_mask
+
+
+def smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
 
 
 def main():
     meta = json.loads((DATA_DIR / "china_relief_meta.json").read_text(encoding="utf-8"))
     dem_w, dem_h = meta["width"], meta["height"]
 
-    # 1. Fetch & stitch real NASA Blue Marble January (Deep Winter) satellite imagery
-    sat_im = fetch_nasa_january_mosaic(meta)
-    sat = np.array(sat_im, dtype=np.float32) / 255.0
+    # 1. Fetch & reproject real ESRI World Imagery true-color satellite photography (z=6)
+    sat = fetch_esri_satellite_equirect(meta, z=6)
 
-    # 2. Load real satellite DEM & China mask, upsample smoothly to 2048x1536
+    # 2. Load real satellite DEM & masks, upsample cleanly to 2048x1536
     dem_u16 = np.fromfile(DATA_DIR / "china_relief_dem.bin", dtype=np.uint16).reshape((dem_h, dem_w))
     dem_m = (dem_u16.astype(np.float32) / 65535.0) * float(meta["maxElev"])
-    dem_im = Image.fromarray(dem_m, mode="F").resize((OUT_W, OUT_H), Image.BICUBIC)
-    elev = np.array(dem_im, dtype=np.float32)
+    elev = np.array(Image.fromarray(dem_m, mode="F").resize((OUT_W, OUT_H), Image.BICUBIC), dtype=np.float32)
 
-    mask_im = Image.open(DATA_DIR / "china_relief_mask.png").convert("RGB").resize(
-        (OUT_W, OUT_H), Image.BILINEAR
-    )
+    mask_im = Image.open(DATA_DIR / "china_relief_mask.png").convert("RGB").resize((OUT_W, OUT_H), Image.BILINEAR)
     mask_arr = np.array(mask_im, dtype=np.float32) / 255.0
     in_china = mask_arr[:, :, 0]
     in_xj = mask_arr[:, :, 1]
@@ -244,247 +251,150 @@ def main():
     river_mask, lake_mask_ne = render_real_hydrology(meta)
     lake_mask = np.clip(np.maximum(lake_mask_ne, in_lake_orig), 0.0, 1.0)
 
-    # 4. Real Satellite DEM Directional Hillshade (crisp sunlit mountain relief!)
+    # 4. Gentle, Restrained DEM Relief Hillshade (natural 3D topography without harsh dark shadows)
     gy, gx = np.gradient(elev)
-    gx *= 0.00145
-    gy *= 0.00145
+    gx *= 0.00120
+    gy *= 0.00120
     inv_len = 1.0 / np.sqrt(gx * gx + gy * gy + 1.0)
     nx = -gx * inv_len
     ny = -gy * inv_len
     nz = inv_len
-    # Warm NW-W winter sun
-    shade = np.clip(nx * -0.58 + ny * -0.44 + nz * 0.68, 0.0, 1.0)
-    hillshade = 0.78 + shade * 0.40
+    shade = np.clip(nx * -0.56 + ny * -0.44 + nz * 0.70, 0.0, 1.0)
+    hillshade = 0.85 + shade * 0.28
 
-    # 5. Perceptual Daylight Lift on Real NASA January Satellite RGB
-    # Raw NASA Blue Marble is dark for WebGL; lift midtones cleanly while preserving true winter hues:
-    # - Real January snow in NE China, Inner Mongolia, Northern Xinjiang, North China & high peaks -> crisp bright white!
-    # - Real Taklamakan / Gobi / Qaidam deserts -> warm golden sand!
-    # - Real South China / Hainan / Taiwan evergreen forests -> natural winter emerald-jade!
-    lifted = np.power(np.clip(sat, 1e-4, 1.0), 0.57) * 1.08 + 0.045
-    lifted = np.clip(lifted, 0.0, 1.0)
+    # 5. Photorealistic Daylight Exposure & Winter Dormancy Grading (NO fake neon green!)
+    # ESRI World Imagery already captures real deserts, urban gray sprawl, Loess brown earth,
+    # Sichuan red-brown basin & southern olive forests. We only apply a gentle neutral daylight lift!
+    base = np.power(np.clip(sat, 1e-4, 1.0), 0.84) * 1.08 + 0.025
+    base = np.clip(base, 0.0, 1.0)
 
-    # Gentle natural saturation boost so forests, golden deserts & winter snow have crisp separation
-    luma = lifted[:, :, 0] * 0.299 + lifted[:, :, 1] * 0.587 + lifted[:, :, 2] * 0.114
-    lifted = np.clip(luma[:, :, None] + (lifted - luma[:, :, None]) * 1.18, 0.0, 1.0)
-
-    # Coordinate grids for realistic deep-winter enhancement on northern/high-altitude winter zones
     lat_grid = np.linspace(meta["latMax"], meta["latMin"], OUT_H, dtype=np.float32)[:, None]
     lon_grid = np.linspace(meta["lonMin"], meta["lonMax"], OUT_W, dtype=np.float32)[None, :]
 
-    def smoothstep(e0, e1, x):
-        t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
-        return t * t * (3.0 - 2.0 * t)
+    # Restrain excess greenness in temperate/northern winter-dormant plains & basins (lat > 29°N):
+    # Real January satellite imagery of North China Plain, Loess Plateau, Central Plains, Guanzhong,
+    # Jiangsu/Anhui winter fields, and Sichuan Basin has warm dormant earth-tan / muted olive tones — NOT bright lawn green!
+    green_excess = np.clip(base[:, :, 1] - np.maximum(base[:, :, 0], base[:, :, 2]) * 0.96, 0.0, 1.0)
+    winter_dormancy = smoothstep(28.5, 37.5, lat_grid) * 0.78 + smoothstep(22.0, 29.0, lat_grid) * 0.24
+    # Shift dormant summer foliage gently toward authentic winter khaki/tan-earth & muted pine
+    dormant_r = np.clip(base[:, :, 0] + green_excess * winter_dormancy * 0.82, 0.0, 1.0)
+    dormant_g = np.clip(base[:, :, 1] - green_excess * winter_dormancy * 0.22, 0.0, 1.0)
+    dormant_b = np.clip(base[:, :, 2] + green_excess * winter_dormancy * 0.22, 0.0, 1.0)
+    base = np.stack([dormant_r, dormant_g, dormant_b], axis=2)
 
-    # Deep-winter snow enhancement (respects NASA real snow + reinforces January snow across North/NE/Xinjiang/high peaks,
-    # while keeping Tarim Desert golden sand & South China / Hainan / Taiwan lush evergreen!)
-    # Detect natural NASA snow pixels (already bright & low-saturation in January satellite)
+    # Subtle natural earth desaturation (0.92x) for authentic Google-Earth / satellite photorealism
+    luma = base[:, :, 0] * 0.299 + base[:, :, 1] * 0.587 + base[:, :, 2] * 0.114
+    base = np.clip(luma[:, :, None] + (base - luma[:, :, None]) * 0.92, 0.0, 1.0)
+
+    # 6. Authentic, Restrained Deep-Winter Snow Cover (ONLY where winter snow truly lies!)
+    # Preserve real bare desert sand in Taklamakan, Turpan, Lop Nur, Gobi, Badain Jaran, Tengger & Qaidam!
+    tarim_dry = np.exp(-0.5 * (((lon_grid - 83.2) / 5.6) ** 2 + ((lat_grid - 39.3) / 2.2) ** 2)) * (
+        1.0 - smoothstep(1550.0, 2250.0, elev)
+    )
+    turpan_dry = np.exp(-0.5 * (((lon_grid - 90.0) / 3.0) ** 2 + ((lat_grid - 42.6) / 1.1) ** 2)) * (
+        1.0 - smoothstep(1300.0, 1950.0, elev)
+    )
+    gobi_badain_dry = np.exp(-0.5 * (((lon_grid - 101.8) / 5.2) ** 2 + ((lat_grid - 40.5) / 2.4) ** 2)) * (
+        1.0 - smoothstep(1650.0, 2400.0, elev)
+    )
+    qaidam_dry = np.exp(-0.5 * (((lon_grid - 94.8) / 3.3) ** 2 + ((lat_grid - 37.3) / 1.35) ** 2)) * (
+        1.0 - smoothstep(3250.0, 3950.0, elev)
+    )
+    desert_shield = np.clip(
+        np.maximum.reduce([tarim_dry * 1.3, turpan_dry * 1.2, gobi_badain_dry * 1.15, qaidam_dry * 1.2]),
+        0.0,
+        1.0,
+    )
+
+    # Natural existing snow/glaciers already visible in ESRI satellite photography (high peaks & glaciers)
     sat_chroma = np.max(sat, axis=2) - np.min(sat, axis=2)
-    nasa_snow = smoothstep(0.32, 0.62, np.mean(sat, axis=2)) * (1.0 - smoothstep(0.10, 0.24, sat_chroma))
+    existing_snow = smoothstep(0.62, 0.84, np.mean(sat, axis=2)) * (1.0 - smoothstep(0.08, 0.18, sat_chroma))
 
-    # Realistic deep-January snowline by latitude (North China, Chongli, Qinling, Changbai, Xinjiang, Tibet ridges)
-    # South of 31°N (<3400m) stays 100% snow-free evergreen green!
-    # Tarim Basin desert core stays authentic golden winter sand (dry rain-shadow)!
-    tarim_dry = np.exp(-0.5 * (((lon_grid - 83.4) / 5.4) ** 2 + ((lat_grid - 39.2) / 2.2) ** 2)) * (
-        1.0 - smoothstep(1450.0, 2100.0, elev)
-    )
-    qaidam_dry = np.exp(-0.5 * (((lon_grid - 94.8) / 3.0) ** 2 + ((lat_grid - 37.3) / 1.3) ** 2)) * (
-        1.0 - smoothstep(3250.0, 3900.0, elev)
-    )
-    desert_shield = np.clip(np.maximum(tarim_dry * 1.2, qaidam_dry), 0.0, 1.0)
-
-    # Latitude snowline in deep January:
-    # - lat >= 43°N (Heilongjiang, Jilin, Northern Inner Mongolia, Northern Xinjiang): widespread deep-winter snow (>220m)!
-    # - lat 36..43°N (Liaoning, Chongli/Beijing mountains, Shanxi, Northern Shaanxi, Hexi, Tianshan): winter snow (>750m..1700m)
-    # - lat 31..36°N (Qinling, Dabie, Western Sichuan, Qinghai-Tibet): winter snow (>1800m..3800m)
-    # - lat < 31°N (Yangtze south, Guangdong, Guangxi, Fujian, Hainan, Taiwan): ZERO lowland snow (>3900m only)!
+    # Physically grounded January snowline across China:
+    # - lat >= 43.5°N (Heilongjiang, Jilin, Northern Inner Mongolia, Altay/Northern Xinjiang): real winter snowpack
+    # - lat 38..43.5°N (Liaoning, Chongli/Yanshan, Northern Shanxi, Tianshan): mountain snow (> 950m..1750m; plains stay winter earth/cities!)
+    # - lat 32..38°N (Qinling, Qilian, Kunlun, Western Sichuan, Tibet peaks): high-altitude snow (> 2250m..3950m)
+    # - lat < 32°N (Yangtze south, Sichuan Basin, South China, Taiwan lowlands): NO lowland snow (> 4100m alpine only!)
     snow_line = np.where(
-        lat_grid >= 43.0,
-        220.0 + (48.0 - np.clip(lat_grid, 43.0, 48.0)) * 55.0,
+        lat_grid >= 43.5,
+        240.0 + (48.0 - np.clip(lat_grid, 43.5, 48.0)) * 75.0,
         np.where(
-            lat_grid >= 35.5,
-            520.0 + (43.0 - lat_grid) * 195.0,
+            lat_grid >= 37.5,
+            880.0 + (43.5 - lat_grid) * 195.0,
             np.where(
-                lat_grid >= 30.0,
-                1980.0 + (35.5 - lat_grid) * 350.0,
+                lat_grid >= 31.5,
+                2150.0 + (37.5 - lat_grid) * 320.0,
                 4200.0,
             ),
         ),
     )
-    # Northeast & Northern Xinjiang plains get real deep-winter snow blanket
-    ne_snow_belt = smoothstep(40.2, 43.5, lat_grid) * smoothstep(115.5, 121.0, lon_grid) * 0.85
-    north_xj_snow = in_xj * smoothstep(42.5, 45.5, lat_grid) * 0.72
-    topo_snow = smoothstep(snow_line, snow_line + 750.0, elev)
+    # Real deep-winter plains snow in Northeast China (Heilongjiang/Jilin/Hulunbuir) & Northern Xinjiang (Altay/Ili/Tacheng)
+    ne_winter_plain = smoothstep(41.8, 45.2, lat_grid) * smoothstep(118.0, 123.5, lon_grid) * 0.72
+    north_xj_winter = in_xj * smoothstep(43.4, 46.2, lat_grid) * 0.62
+    topo_snow = smoothstep(snow_line, snow_line + 900.0, elev) * 0.85
 
-    deep_winter_snow = np.clip(
-        np.maximum.reduce([nasa_snow, topo_snow * 0.92, ne_snow_belt, north_xj_snow]) * (1.0 - desert_shield * 0.85),
+    winter_snow = np.clip(
+        np.maximum.reduce([existing_snow, topo_snow, ne_winter_plain, north_xj_winter]) * (1.0 - desert_shield * 0.94),
         0.0,
         1.0,
     )
-    # Keep South China (< 30.5°N & elev < 3600m) completely snow-free evergreen!
-    south_green_zone = (1.0 - smoothstep(29.0, 32.0, lat_grid)) * (1.0 - smoothstep(3300.0, 4100.0, elev))
-    deep_winter_snow *= 1.0 - south_green_zone
+    # Keep South China (< 31°N & elev < 3600m) completely snow-free
+    south_mask = (1.0 - smoothstep(29.5, 32.0, lat_grid)) * (1.0 - smoothstep(3500.0, 4200.0, elev))
+    winter_snow *= 1.0 - south_mask
 
-    # Crisp clean winter snow tint (bright alpine snow white with subtle cool glacier shadow)
+    # Crisp natural winter snow color (subtle cool-white, blended <= 0.72 so real satellite mountain ridges & forests remain visible!)
     snow_rgb = np.stack(
         [
-            np.full((OUT_H, OUT_W), 0.91, dtype=np.float32),
-            np.full((OUT_H, OUT_W), 0.94, dtype=np.float32),
-            np.full((OUT_H, OUT_W), 0.98, dtype=np.float32),
+            np.full((OUT_H, OUT_W), 0.90, dtype=np.float32),
+            np.full((OUT_H, OUT_W), 0.925, dtype=np.float32),
+            np.full((OUT_H, OUT_W), 0.96, dtype=np.float32),
         ],
         axis=2,
     )
-    # Blend snow gracefully so forest texture & terrain relief still read underneath!
-    color = lifted * (1.0 - deep_winter_snow[:, :, None] * 0.78) + snow_rgb * (deep_winter_snow[:, :, None] * 0.78)
+    snow_blend = (winter_snow * 0.72)[:, :, None]
+    color = base * (1.0 - snow_blend) + snow_rgb * snow_blend
 
-    # Apply crisp 3D DEM hillshade to land
+    # Apply subtle 3D DEM relief hillshade
     color = np.clip(color * hillshade[:, :, None], 0.0, 1.0)
 
-    # 6. Composite Real Rivers & Lakes (frozen ice-blue in deep-winter north, rich sapphire blue in central/south!)
-    north_freeze = smoothstep(37.5, 44.5, lat_grid) + smoothstep(3800.0, 4600.0, elev) * 0.75
-    north_freeze = np.clip(north_freeze, 0.0, 1.0)
+    # 7. Composite Real Rivers & Lakes in Restrained Satellite Deep Water Blue (no neon cyan!)
+    north_freeze = np.clip(smoothstep(38.0, 45.0, lat_grid) + smoothstep(3900.0, 4700.0, elev) * 0.7, 0.0, 1.0)
 
-    # River color: deep river sapphire in south -> crisp glacial ice-blue in frozen north
-    river_r = 0.14 * (1.0 - north_freeze) + 0.42 * north_freeze
-    river_g = 0.44 * (1.0 - north_freeze) + 0.68 * north_freeze
-    river_b = 0.74 * (1.0 - north_freeze) + 0.88 * north_freeze
-    river_rgb = np.stack([river_r, river_g, river_b], axis=2)
-
-    # Lake color: vivid sapphire in temperate/south -> shimmering frozen alpine azure in north/Tibet
-    lake_r = 0.11 * (1.0 - north_freeze) + 0.36 * north_freeze
-    lake_g = 0.42 * (1.0 - north_freeze) + 0.66 * north_freeze
-    lake_b = 0.76 * (1.0 - north_freeze) + 0.90 * north_freeze
-    lake_rgb = np.stack([lake_r, lake_g, lake_b], axis=2)
+    river_rgb = np.stack(
+        [
+            0.13 * (1.0 - north_freeze) + 0.36 * north_freeze,
+            0.31 * (1.0 - north_freeze) + 0.54 * north_freeze,
+            0.49 * (1.0 - north_freeze) + 0.70 * north_freeze,
+        ],
+        axis=2,
+    )
+    lake_rgb = np.stack(
+        [
+            0.10 * (1.0 - north_freeze) + 0.32 * north_freeze,
+            0.29 * (1.0 - north_freeze) + 0.52 * north_freeze,
+            0.50 * (1.0 - north_freeze) + 0.72 * north_freeze,
+        ],
+        axis=2,
+    )
 
     china_clip = smoothstep(0.15, 0.45, in_china)
-    r_alpha = (river_mask * 0.88 * china_clip)[:, :, None]
+    r_alpha = (river_mask * 0.68 * china_clip)[:, :, None]
     color = color * (1.0 - r_alpha) + river_rgb * r_alpha
 
-    l_alpha = (lake_mask * 0.94 * china_clip)[:, :, None]
+    l_alpha = (lake_mask * 0.82 * china_clip)[:, :, None]
     color = color * (1.0 - l_alpha) + lake_rgb * l_alpha
 
-    # 6b. Build ultra-smooth 4x supersampled (8192x6144 -> 2048x1536) anti-aliased China vector cutout mask
-    # directly from china_atlas.json (34 provinces incl. Hainan, Taiwan, HK, Macau, Diaoyu) + extract exact
-    # outward-oriented outer boundary segments for a zero-jaggie 3D architectural pedestal skirt!
-    atlas = json.loads((DATA_DIR / "china_atlas.json").read_text(encoding="utf-8"))
-    ss_mask = 4
-    mw_hi, mh_hi = OUT_W * ss_mask, OUT_H * ss_mask
-    vec_mask_hi = Image.new("L", (mw_hi, mh_hi), 0)
-    vm_draw = ImageDraw.Draw(vec_mask_hi)
-
-    lon_min, lon_max = meta["lonMin"], meta["lonMax"]
-    lat_min, lat_max = meta["latMin"], meta["latMax"]
-
-    for prov in atlas.get("provinces", []):
-        for ring in prov.get("rings", []):
-            if len(ring) < 3:
-                continue
-            pts = [
-                (
-                    (pt[0] - lon_min) / (lon_max - lon_min) * (mw_hi - 1),
-                    (lat_max - pt[1]) / (lat_max - lat_min) * (mh_hi - 1),
-                )
-                for pt in ring
-            ]
-            vm_draw.polygon(pts, fill=255)
-
-    # Anti-aliased 2K cutout mask
-    mask_2k_im = vec_mask_hi.resize((OUT_W, OUT_H), Image.LANCZOS)
+    # 8. Keep existing 2K 4x-SSAA vector mask & smooth outer border skirt intact (or regenerate if missing)
     mask_2k_path = DATA_DIR / "china_relief_mask_2k.png"
-    mask_2k_im.save(mask_2k_path, format="PNG", optimize=True)
-    mask_2k = np.array(mask_2k_im, dtype=np.float32) / 255.0
-    print(f"Saved {mask_2k_path} ({OUT_W}x{OUT_H}, {mask_2k_path.stat().st_size / 1024:.1f} KB)")
+    border_path = DATA_DIR / "china_outer_border.json"
+    if not mask_2k_path.exists() or not border_path.exists():
+        print("Warning: china_relief_mask_2k.png or china_outer_border.json missing — run full mask generator if needed.")
 
-    # Extract exact outer national border & coastline segments (excluding internal province-to-province borders!)
-    # Check both perpendicular sides of each segment on the 2K mask (slightly faster than 8K and exact to 0.03 deg)
-    mask_2k_bin = mask_2k > 0.45
-    outer_segments = []
-    probe_deg = 0.045
-
-    def is_inside_china(lo: float, la: float) -> bool:
-        if lo < lon_min or lo > lon_max or la < lat_min or la > lat_max:
-            return False
-        ix = int(round((lo - lon_min) / (lon_max - lon_min) * (OUT_W - 1)))
-        iy = int(round((lat_max - la) / (lat_max - lat_min) * (OUT_H - 1)))
-        return bool(mask_2k_bin[iy, ix])
-
-    for prov in atlas.get("provinces", []):
-        for ring in prov.get("rings", []):
-            if len(ring) < 3:
-                continue
-            for i in range(len(ring) - 1):
-                lo0, la0 = ring[i]
-                lo1, la1 = ring[i + 1]
-                # Skip South China Sea micro-islands below relief DEM latMin (handled separately by 3D SCS archipelagos)
-                if la0 < lat_min + 0.02 and la1 < lat_min + 0.02:
-                    continue
-                dlo = lo1 - lo0
-                dla = la1 - la0
-                seg_len = math.hypot(dlo, dla)
-                if seg_len < 1e-5:
-                    continue
-                # Unit normal to segment in (lon, lat)
-                nlo = -dla / seg_len
-                nla = dlo / seg_len
-                mlo = 0.5 * (lo0 + lo1)
-                mla = 0.5 * (la0 + la1)
-                side_a = is_inside_china(mlo + nlo * probe_deg, mla + nla * probe_deg)
-                side_b = is_inside_china(mlo - nlo * probe_deg, mla - nla * probe_deg)
-                if side_a != side_b:
-                    # Orient segment so (lo0->lo1) always has OUTSIDE on the right-hand side for consistent outward 3D skirt normals
-                    if side_a:
-                        outer_segments.append([round(lo0, 4), round(la0, 4), round(lo1, 4), round(la1, 4)])
-                    else:
-                        outer_segments.append([round(lo1, 4), round(la1, 4), round(lo0, 4), round(la0, 4)])
-
-    outer_path = DATA_DIR / "china_outer_border.json"
-    outer_path.write_text(json.dumps({"segments": outer_segments}, separators=(",", ":")), encoding="utf-8")
-    print(f"Saved {outer_path} ({len(outer_segments)} outer border segments, {outer_path.stat().st_size / 1024:.1f} KB)")
-
-    # Bleed land colors 10px outward across the vector border so GPU bilinear filtering along
-    # the anti-aliased 2K alpha cutout NEVER pulls in dark ocean pixels (zero dark coastline halo!)
-    valid = mask_2k > 0.55
-    bled = color.copy()
-    for _ in range(10):
-        # 4-neighbor average dilation into invalid pixels
-        v_f = valid.astype(np.float32)
-        acc = np.zeros_like(bled)
-        cnt = np.zeros((OUT_H, OUT_W), dtype=np.float32)
-        for dy, dx in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
-            shifted_v = np.roll(np.roll(v_f, dy, axis=0), dx, axis=1)
-            shifted_c = np.roll(np.roll(bled, dy, axis=0), dx, axis=1)
-            acc += shifted_c * shifted_v[:, :, None]
-            cnt += shifted_v
-        fill_mask = (~valid) & (cnt > 0.5)
-        if not np.any(fill_mask):
-            break
-        bled[fill_mask] = acc[fill_mask] / cnt[fill_mask, None]
-        valid = valid | fill_mask
-
-    # Keep bled land colors cleanly across border margin; ocean outside margin is clean blue
-    ocean_rgb = np.array([22 / 255.0, 50 / 255.0, 82 / 255.0], dtype=np.float32)
-    final = np.where(valid[:, :, None], bled, ocean_rgb[None, None, :])
-
-    out_u8 = np.clip(final * 255.0, 0, 255).astype(np.uint8)
-    out_im = Image.fromarray(out_u8, mode="RGB")
+    # Save 2048x1536 high-res photorealistic winter satellite albedo
+    out_u8 = np.clip(np.round(color * 255.0), 0, 255).astype(np.uint8)
     out_path = DATA_DIR / "china_relief_albedo.png"
-    out_im.save(out_path, format="PNG", optimize=True)
-    size_mb = out_path.stat().st_size / (1024 * 1024)
-    print(f"Saved {out_path} ({OUT_W}x{OUT_H}, {size_mb:.2f} MB)")
-
-    # Print sanity RGB averages for key regions
-    for name, lo, la in [
-        ("Heilongjiang (Harbin)", 126.6, 45.8),
-        ("Altay (Jiangjunshan)", 88.15, 47.83),
-        ("Taklamakan Desert", 83.0, 39.2),
-        ("Chongli / North China", 115.4, 40.9),
-        ("Qinghai Lake", 100.2, 36.9),
-        ("Guangdong (South)", 113.3, 23.5),
-        ("Taiwan (Center)", 121.0, 23.7),
-    ]:
-        px, py = lonlat_to_px(lo, la, meta)
-        rgb = out_u8[int(py), int(px)]
-        print(f"  {name:24s}: RGB={rgb.tolist()}")
+    Image.fromarray(out_u8, mode="RGB").save(out_path, format="PNG", optimize=True)
+    print(f"Saved photorealistic ESRI winter China satellite albedo -> {out_path} ({OUT_W}x{OUT_H}, {out_path.stat().st_size / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":

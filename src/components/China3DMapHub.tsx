@@ -289,7 +289,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobilePerf ? 1.25 : 2));
     renderer.setSize(host.clientWidth, host.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.20;
+    renderer.toneMappingExposure = 1.12;
     host.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -438,7 +438,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           im.crossOrigin = 'anonymous';
           im.onload = () => resolve(im);
           im.onerror = reject;
-          im.src = assetUrl('/data/china_relief_albedo.png');
+          im.src = assetUrl('/data/china_relief_albedo.png?v=esri2');
         }),
         new Promise<HTMLImageElement>((resolve, reject) => {
           const im = new Image();

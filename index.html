@@ -23,12 +23,45 @@
         rel="stylesheet"
       />
     </noscript>
-    <script type="module" crossorigin src="/openski/assets/index-Byj620Wo.js"></script>
-    <link rel="modulepreload" crossorigin href="/openski/assets/react-vendor-CO2Xl7pT.js">
+    <script type="module" crossorigin src="/openski/assets/index-CWLGJhkL.js"></script>
+    <link rel="modulepreload" crossorigin href="/openski/assets/react-vendor-DKo69y6-.js">
     <link rel="modulepreload" crossorigin href="/openski/assets/three-vendor-Ci-hJwTl.js">
-    <link rel="stylesheet" crossorigin href="/openski/assets/index-CU16QKvd.css">
+    <link rel="stylesheet" crossorigin href="/openski/assets/index-lH5znMHS.css">
   </head>
-  <body class="bg-[#070b12] text-white overflow-hidden select-none antialiased">
+  <body class="bg-[#06090f] text-white overflow-hidden select-none antialiased">
+    <style>
+      #portrait-boot-guard {
+        display: none;
+        position: fixed;
+        inset: -16px;
+        z-index: 9999;
+        background: #06090f;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 32px;
+      }
+      @media (orientation: portrait) and (max-width: 1024px) {
+        html:not(.app-mounted) #portrait-boot-guard {
+          display: flex;
+        }
+        html:not(.app-mounted) #root {
+          visibility: hidden;
+          pointer-events: none;
+        }
+      }
+    </style>
+    <div id="portrait-boot-guard" aria-hidden="true">
+      <div style="width:56px;height:56px;border-radius:12px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.03);display:flex;align-items:center;justify-content:center;margin-bottom:20px;">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(-90deg)">
+          <rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect>
+          <path d="M12 18h.01"></path>
+        </svg>
+      </div>
+      <div style="font-size:16px;font-weight:700;letter-spacing:0.22em;color:#ffffff;">横屏进入游戏</div>
+      <div style="margin-top:8px;font-size:12px;letter-spacing:0.08em;color:rgba(255,255,255,0.5);">请将手机或屏幕横置开始体验</div>
+    </div>
     <div id="root"></div>
   </body>
 </html>

@@ -1382,12 +1382,13 @@ export class SkiEngine {
       const steepLift = onJump ? 0 : THREE.MathUtils.smoothstep(telemetry.slopeDeg, 19, 36) * 0.40;
       const airPull = telemetry.airborne ? 1.15 : 0.0;
       const landThud = -this.physics.landingImpact * 0.28;
-      const baseDist = onJump ? 2.65 + speedNorm * 0.75 : 2.88 + speedNorm * 0.92 + airPull;
+      const crouchDip = -telemetry.ollieCharge * 0.22 * (1 - (telemetry.airborne ? 1 : 0));
+      const baseDist = onJump ? 2.65 + speedNorm * 0.75 : 2.88 + speedNorm * 0.92 + airPull - telemetry.ollieCharge * 0.18;
       const dist = THREE.MathUtils.lerp(baseDist, 2.75, showcaseBlend);
       const height =
         (onJump
           ? 1.42 + speedNorm * 0.14
-          : 1.44 + steepLift + speedNorm * 0.14 - (telemetry.airborne ? 0.14 : 0) + landThud) +
+          : 1.44 + steepLift + speedNorm * 0.14 - (telemetry.airborne ? 0.14 : 0) + landThud + crouchDip) +
         effOrbitPitch * 1.6;
 
       const cosY = Math.cos(effOrbitYaw);
@@ -1452,7 +1453,12 @@ export class SkiEngine {
       this.camRollSmooth = THREE.MathUtils.lerp(this.camRollSmooth, targetRoll, Math.min(1, dt * 3.8));
       this.camera.rotateZ(this.camRollSmooth);
 
-      const targetFov = 54 + speedNorm * 13 + (telemetry.tucking ? 4 : 0) + (telemetry.airborne ? 3 : 0);
+      const targetFov =
+        54 +
+        speedNorm * 13 +
+        (telemetry.tucking ? 4 : 0) +
+        (telemetry.airborne ? 4.5 : 0) -
+        telemetry.ollieCharge * 3.0;
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, THREE.MathUtils.lerp(targetFov, 50, showcaseBlend), dt * 5);
       this.camera.updateProjectionMatrix();
     }

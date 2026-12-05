@@ -659,7 +659,8 @@ export class SkiPhysics {
     let triggerJumpPower = 0;
     if (!this.airborne) {
       if (input.jump) {
-        this.ollieCharge = Math.min(1.0, this.ollieCharge + safeDt * 3.4);
+        // Weighty ~0.52s full crouch-and-coil charge (quick tap still triggers crisp small hop!)
+        this.ollieCharge = Math.min(1.0, this.ollieCharge + safeDt * 1.95);
       } else if (this.prevJumpHeld && this.ollieCharge > 0.02) {
         triggerJumpPower = (isFreestyle ? 3.2 : 2.75) + this.ollieCharge * (isFreestyle ? 1.85 : 1.45);
         this.ollieCharge = 0;

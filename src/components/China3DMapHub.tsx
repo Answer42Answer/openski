@@ -128,18 +128,20 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
   const [selectedLitId, setSelectedLitId] = useState<string>(initialResortId);
   const [selectedPlanned, setSelectedPlanned] = useState<PlannedResortItem | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [listLimit, setListLimit] = useState(100);
+  const [listLimit, setListLimit] = useState(() => (compact ? 16 : 24));
   const [zoomTier, setZoomTier] = useState<1 | 2 | 3>(1);
   const [pins, setPins] = useState<ProjectedPin[]>([]);
   const [liveWxMap, setLiveWxMap] = useState<Record<string, LiveWeatherInfo>>({});
 
   const camGoalPosRef = useRef(new THREE.Vector3(-2, 62, 58));
   const camGoalLookRef = useRef(new THREE.Vector3(-2, 0, 2));
-  const flyActiveRef = useRef(true);
+  const flyActiveRef = useRef(false);
   const venueFilterRef = useRef<VenueFilter>('all');
+  const selectedLitIdRef = useRef<string>(initialResortId);
   const selectedPlannedIdRef = useRef<string | null>(null);
-  const majorOutdoorObjsRef = useRef<THREE.Object3D[]>([]);
-  const localOutdoorObjsRef = useRef<THREE.Object3D[]>([]);
+  const tier1OutdoorObjsRef = useRef<THREE.Object3D[]>([]);
+  const tier2OutdoorObjsRef = useRef<THREE.Object3D[]>([]);
+  const tier3OutdoorObjsRef = useRef<THREE.Object3D[]>([]);
   const selectedPlannedRingRef = useRef<THREE.Mesh | null>(null);
   const plannedAnchorPosRef = useRef<Map<string, THREE.Vector3>>(new Map());
   const forcePinSyncRef = useRef<() => void>(() => {});
@@ -191,19 +193,16 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     });
   }, [outdoorResorts, searchQuery, venueFilter]);
 
-  // Sync instant 3D InstancedMesh layer visibility & selection highlight ring without rebuilding WebGL scene!
+  // Sync filter & active selection refs cleanly (3D layer visibility + opacity smoothly follows zoomTier + filter!)
   useEffect(() => {
     venueFilterRef.current = venueFilter;
-    const showMajor = venueFilter === 'all' || venueFilter === 'major';
-    const showLocal = venueFilter === 'all';
-    majorOutdoorObjsRef.current.forEach((o) => {
-      o.visible = showMajor;
-    });
-    localOutdoorObjsRef.current.forEach((o) => {
-      o.visible = showLocal;
-    });
     forcePinSyncRef.current();
   }, [venueFilter]);
+
+  useEffect(() => {
+    selectedLitIdRef.current = selectedLitId;
+    forcePinSyncRef.current();
+  }, [selectedLitId]);
 
   useEffect(() => {
     selectedPlannedIdRef.current = selectedPlanned?.id ?? null;
@@ -400,10 +399,12 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     scene.add(mapGroup);
 
     const beaconHitTargets: { mesh: THREE.Object3D; id: string; status: 'lit' | 'planned' }[] = [];
-    let majorHitInst: THREE.InstancedMesh | null = null;
-    let localHitInst: THREE.InstancedMesh | null = null;
-    const majorItems: PlannedResortItem[] = [];
-    const localItems: PlannedResortItem[] = [];
+    let tier1HitInst: THREE.InstancedMesh | null = null;
+    let tier2HitInst: THREE.InstancedMesh | null = null;
+    let tier3HitInst: THREE.InstancedMesh | null = null;
+    const tier1Items: PlannedResortItem[] = [];
+    const tier2Items: PlannedResortItem[] = [];
+    const tier3Items: PlannedResortItem[] = [];
     const pulseRings: THREE.Mesh[] = [];
     const pinWorldAnchors: {
       id: string;
@@ -416,10 +417,32 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     }[] = [];
     const plannedAnchorMap = new Map<string, THREE.Vector3>();
     plannedAnchorPosRef.current = plannedAnchorMap;
-    majorOutdoorObjsRef.current = [];
-    localOutdoorObjsRef.current = [];
+    tier1OutdoorObjsRef.current = [];
+    tier2OutdoorObjsRef.current = [];
+    tier3OutdoorObjsRef.current = [];
+
+    // Smooth progressive opacity controllers (layers glide in seamlessly instead of popping or freezing!)
+    const fadeMaterials: {
+      t1Dot?: THREE.MeshBasicMaterial;
+      t1Stem?: THREE.MeshBasicMaterial;
+      t2Dot?: THREE.MeshBasicMaterial;
+      t2Stem?: THREE.MeshBasicMaterial;
+      t3Dot?: THREE.MeshBasicMaterial;
+      t3Stem?: THREE.MeshBasicMaterial;
+    } = {};
+    let tier1Ready = false;
+    let tier2Ready = false;
+    let tier3Ready = false;
+    let curZoomTierLive: 1 | 2 | 3 = 1;
 
     let cancelled = false;
+    const deferredTimers: number[] = [];
+    const yieldFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const waitMs = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const id = window.setTimeout(resolve, ms);
+        deferredTimers.push(id);
+      });
 
     const buildRealSatelliteMap = async () => {
       // Use preloaded parallel bundle (512x384 DEM 384KB + 2K WebP satellite albedo 684KB + 2K vector mask 44KB)
@@ -526,10 +549,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         return 0.72 + norm * 4.55;
       };
 
-      // 1. Ultra-Smooth Continuous 3D Topographic Relief Mesh (448x336 desktop / 256x192 mobile)
+      // 1. Smooth Continuous 3D Topographic Relief Mesh (384x288 desktop / 192x144 mobile -> 2x faster mobile startup!)
       // Top surface stays smooth across the coastline & is clipped on GPU by the 2048x1536 anti-aliased vector mask!
-      const segX = mobilePerf ? 256 : 448;
-      const segY = mobilePerf ? 192 : 336;
+      const segX = mobilePerf ? 192 : 384;
+      const segY = mobilePerf ? 144 : 288;
       const cols = segX + 1;
       const rows = segY + 1;
       const positions = new Float32Array(cols * rows * 3);
@@ -671,7 +694,22 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       skirtMesh.renderOrder = 1;
       mapGroup.add(skirtMesh);
 
-      // 2. Batch ALL 34 Province Borders (incl. Taiwan, Hainan, South China Sea Islands) & 14 Xinjiang Prefectures
+      // STAGE 1 COMPLETE: Render the 3D satellite relief terrain immediately & dismiss the loading overlay!
+      // Subsequent layers (borders, Xinjiang active pillars, Tier 1 -> Tier 2 -> Tier 3) mount progressively across idle frames.
+      renderer.render(scene, camera);
+      onProgressRef.current?.({
+        percent: 100,
+        stage: '全国 3D 地形就绪，正在渐进展开雪场图层',
+        detail: `先呈现新疆 ${atlas.activeResorts.length} 大激活雪场与全国重点`,
+      });
+      requestAnimationFrame(() => {
+        if (!cancelled) onReadyRef.current?.();
+      });
+
+      await yieldFrame();
+      if (cancelled) return;
+
+      // STAGE 2: Borders (34 provinces + 14 Xinjiang prefectures + 10-dash line) & 10 Active Lit Xinjiang Beacons
       // into JUST 3 GPU LineSegments draw calls (down from ~450 separate THREE.Line draw calls -> 20x faster!)
       const xjBorderMat = new THREE.LineBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.95 });
       const xjPrefMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.34 });
@@ -775,10 +813,6 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       //    - Local / County Outdoor Resorts (Tier 3, ~566): Compact Slate-Ice Micro Pins
       const litPillarMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.90 });
       const litTipMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-      const majorDotMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.92 });
-      const majorStemMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.60 });
-      const localDotMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.72 });
-      const localStemMat = new THREE.MeshBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.42 });
       const selRingMat = new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
@@ -804,10 +838,6 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       disposables.push(
         litPillarMat,
         litTipMat,
-        majorDotMat,
-        majorStemMat,
-        localDotMat,
-        localStemMat,
         selRingMat,
         sharedPillarGeo,
         sharedTipGeo,
@@ -875,10 +905,32 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         });
       }
 
-      // Batch ALL 765+ Real Nationwide Unlit Outdoor Ski Resorts into 2 ultra-fast GPU InstancedMesh layers:
-      // Tier 1+2 (National Flagship + Major Regional) & Tier 3 (Local/County Outdoor Resorts)
-      const majorPositions: THREE.Vector3[] = [];
-      const localPositions: THREE.Vector3[] = [];
+      // STAGE 2 COMPLETE: Show Xinjiang 10 active resorts right away without waiting for 763 unlit pins!
+      forcePinSyncRef.current();
+      await waitMs(mobilePerf ? 180 : 110);
+      if (cancelled) return;
+
+      // STAGE 3: Progressive 3-Tier Nationwide Outdoor Ski Resorts (zero initial crowding, zero mobile frame stall!)
+      //   - Tier 1 (~38 National Flagships): fades in gently on national overview
+      //   - Tier 2 (~161 Regional Outdoor): stays hidden at overview -> smoothly fades in when zooming into a region!
+      //   - Tier 3 (~564 County/Local): built in Stage 4 idle frame -> smoothly fades in only at close-up zoom!
+      const t1DotMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.0 });
+      const t1StemMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.0 });
+      const t2DotMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.0 });
+      const t2StemMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.0 });
+      const t3DotMat = new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.0 });
+      const t3StemMat = new THREE.MeshBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.0 });
+      disposables.push(t1DotMat, t1StemMat, t2DotMat, t2StemMat, t3DotMat, t3StemMat);
+      fadeMaterials.t1Dot = t1DotMat;
+      fadeMaterials.t1Stem = t1StemMat;
+      fadeMaterials.t2Dot = t2DotMat;
+      fadeMaterials.t2Stem = t2StemMat;
+      fadeMaterials.t3Dot = t3DotMat;
+      fadeMaterials.t3Stem = t3StemMat;
+
+      const t1Positions: THREE.Vector3[] = [];
+      const t2Positions: THREE.Vector3[] = [];
+      const t3Positions: THREE.Vector3[] = [];
 
       for (const pr of atlas.plannedResorts) {
         if (pr.venueType === 'indoor') continue;
@@ -889,12 +941,15 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         const anchorPos = new THREE.Vector3(px, baseY + (tier === 1 ? 0.22 : tier === 2 ? 0.18 : 0.13), pz);
         plannedAnchorMap.set(pr.id, anchorPos);
 
-        if (tier <= 2) {
-          majorItems.push(pr);
-          majorPositions.push(new THREE.Vector3(px, baseY, pz));
+        if (tier === 1) {
+          tier1Items.push(pr);
+          t1Positions.push(new THREE.Vector3(px, baseY, pz));
+        } else if (tier === 2) {
+          tier2Items.push(pr);
+          t2Positions.push(new THREE.Vector3(px, baseY, pz));
         } else {
-          localItems.push(pr);
-          localPositions.push(new THREE.Vector3(px, baseY, pz));
+          tier3Items.push(pr);
+          t3Positions.push(new THREE.Vector3(px, baseY, pz));
         }
 
         pinWorldAnchors.push({
@@ -909,84 +964,112 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       }
 
       const dummy = new THREE.Object3D();
-      const showMajor = venueFilterRef.current === 'all' || venueFilterRef.current === 'major';
-      const showLocal = venueFilterRef.current === 'all';
 
-      if (majorItems.length > 0) {
-        const majDots = new THREE.InstancedMesh(sharedMajorDotGeo, majorDotMat, majorItems.length);
-        const majStems = new THREE.InstancedMesh(sharedMajorStemGeo, majorStemMat, majorItems.length);
-        const majHits = new THREE.InstancedMesh(sharedPlannedHitGeo, sharedHitMat, majorItems.length);
-        for (let i = 0; i < majorItems.length; i++) {
-          const p = majorPositions[i];
-          const isT1 = (majorItems[i].tier ?? 2) === 1;
-          dummy.position.set(p.x, p.y + (isT1 ? 0.21 : 0.16), p.z);
-          dummy.scale.setScalar(isT1 ? 1.32 : 1.0);
+      if (tier1Items.length > 0) {
+        const dots = new THREE.InstancedMesh(sharedMajorDotGeo, t1DotMat, tier1Items.length);
+        const stems = new THREE.InstancedMesh(sharedMajorStemGeo, t1StemMat, tier1Items.length);
+        const hits = new THREE.InstancedMesh(sharedPlannedHitGeo, sharedHitMat, tier1Items.length);
+        for (let i = 0; i < tier1Items.length; i++) {
+          const p = t1Positions[i];
+          dummy.position.set(p.x, p.y + 0.21, p.z);
+          dummy.scale.setScalar(1.28);
           dummy.updateMatrix();
-          majDots.setMatrixAt(i, dummy.matrix);
+          dots.setMatrixAt(i, dummy.matrix);
 
-          dummy.position.set(p.x, p.y + (isT1 ? 0.10 : 0.08), p.z);
-          dummy.scale.set(1, isT1 ? 1.25 : 1.0, 1);
+          dummy.position.set(p.x, p.y + 0.10, p.z);
+          dummy.scale.set(1, 1.22, 1);
           dummy.updateMatrix();
-          majStems.setMatrixAt(i, dummy.matrix);
+          stems.setMatrixAt(i, dummy.matrix);
 
           dummy.position.set(p.x, p.y + 0.38, p.z);
           dummy.scale.setScalar(1.05);
           dummy.updateMatrix();
-          majHits.setMatrixAt(i, dummy.matrix);
+          hits.setMatrixAt(i, dummy.matrix);
         }
-        majDots.instanceMatrix.needsUpdate = true;
-        majStems.instanceMatrix.needsUpdate = true;
-        majHits.instanceMatrix.needsUpdate = true;
-        majDots.visible = showMajor;
-        majStems.visible = showMajor;
-        majHits.visible = showMajor;
-        mapGroup.add(majDots, majStems, majHits);
-        majorHitInst = majHits;
-        majorOutdoorObjsRef.current = [majDots, majStems, majHits];
+        dots.instanceMatrix.needsUpdate = true;
+        stems.instanceMatrix.needsUpdate = true;
+        hits.instanceMatrix.needsUpdate = true;
+        mapGroup.add(dots, stems, hits);
+        tier1HitInst = hits;
+        tier1OutdoorObjsRef.current = [dots, stems, hits];
+        tier1Ready = true;
       }
 
-      if (localItems.length > 0) {
-        const locDots = new THREE.InstancedMesh(sharedLocalDotGeo, localDotMat, localItems.length);
-        const locStems = new THREE.InstancedMesh(sharedLocalStemGeo, localStemMat, localItems.length);
-        const locHits = new THREE.InstancedMesh(sharedPlannedHitGeo, sharedHitMat, localItems.length);
-        for (let i = 0; i < localItems.length; i++) {
-          const p = localPositions[i];
+      forcePinSyncRef.current();
+      await yieldFrame();
+      if (cancelled) return;
+
+      if (tier2Items.length > 0) {
+        const dots = new THREE.InstancedMesh(sharedMajorDotGeo, t2DotMat, tier2Items.length);
+        const stems = new THREE.InstancedMesh(sharedMajorStemGeo, t2StemMat, tier2Items.length);
+        const hits = new THREE.InstancedMesh(sharedPlannedHitGeo, sharedHitMat, tier2Items.length);
+        for (let i = 0; i < tier2Items.length; i++) {
+          const p = t2Positions[i];
+          dummy.position.set(p.x, p.y + 0.16, p.z);
+          dummy.scale.setScalar(0.95);
+          dummy.updateMatrix();
+          dots.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(p.x, p.y + 0.08, p.z);
+          dummy.scale.set(1, 0.95, 1);
+          dummy.updateMatrix();
+          stems.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(p.x, p.y + 0.35, p.z);
+          dummy.scale.setScalar(0.95);
+          dummy.updateMatrix();
+          hits.setMatrixAt(i, dummy.matrix);
+        }
+        dots.instanceMatrix.needsUpdate = true;
+        stems.instanceMatrix.needsUpdate = true;
+        hits.instanceMatrix.needsUpdate = true;
+        dots.visible = false;
+        stems.visible = false;
+        hits.visible = false;
+        mapGroup.add(dots, stems, hits);
+        tier2HitInst = hits;
+        tier2OutdoorObjsRef.current = [dots, stems, hits];
+        tier2Ready = true;
+      }
+
+      // STAGE 4: Deferred idle build of 564 local/county Tier 3 micro-pins (zero startup delay, shown only on close zoom!)
+      await waitMs(mobilePerf ? 420 : 240);
+      if (cancelled) return;
+
+      if (tier3Items.length > 0) {
+        const dots = new THREE.InstancedMesh(sharedLocalDotGeo, t3DotMat, tier3Items.length);
+        const stems = new THREE.InstancedMesh(sharedLocalStemGeo, t3StemMat, tier3Items.length);
+        const hits = new THREE.InstancedMesh(sharedPlannedHitGeo, sharedHitMat, tier3Items.length);
+        for (let i = 0; i < tier3Items.length; i++) {
+          const p = t3Positions[i];
           dummy.position.set(p.x, p.y + 0.12, p.z);
           dummy.scale.setScalar(1.0);
           dummy.updateMatrix();
-          locDots.setMatrixAt(i, dummy.matrix);
+          dots.setMatrixAt(i, dummy.matrix);
 
           dummy.position.set(p.x, p.y + 0.06, p.z);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
-          locStems.setMatrixAt(i, dummy.matrix);
+          stems.setMatrixAt(i, dummy.matrix);
 
           dummy.position.set(p.x, p.y + 0.32, p.z);
           dummy.scale.setScalar(0.88);
           dummy.updateMatrix();
-          locHits.setMatrixAt(i, dummy.matrix);
+          hits.setMatrixAt(i, dummy.matrix);
         }
-        locDots.instanceMatrix.needsUpdate = true;
-        locStems.instanceMatrix.needsUpdate = true;
-        locHits.instanceMatrix.needsUpdate = true;
-        locDots.visible = showLocal;
-        locStems.visible = showLocal;
-        locHits.visible = showLocal;
-        mapGroup.add(locDots, locStems, locHits);
-        localHitInst = locHits;
-        localOutdoorObjsRef.current = [locDots, locStems, locHits];
+        dots.instanceMatrix.needsUpdate = true;
+        stems.instanceMatrix.needsUpdate = true;
+        hits.instanceMatrix.needsUpdate = true;
+        dots.visible = false;
+        stems.visible = false;
+        hits.visible = false;
+        mapGroup.add(dots, stems, hits);
+        tier3HitInst = hits;
+        tier3OutdoorObjsRef.current = [dots, stems, hits];
+        tier3Ready = true;
       }
 
       forcePinSyncRef.current();
-      renderer.render(scene, camera);
-      onProgressRef.current?.({
-        percent: 100,
-        stage: '全国 3D 滑雪场版图就绪',
-        detail: `${atlas.activeResorts.length + outdoorResorts.length} 座室外雪场已定位`,
-      });
-      requestAnimationFrame(() => {
-        if (!cancelled) onReadyRef.current?.();
-      });
     };
 
     buildRealSatelliteMap().catch((err) => {
@@ -1041,16 +1124,22 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           return;
         }
       }
-      // 2. Raycast all 765+ unlit nationwide Outdoor InstancedMesh pins (prioritizing Major Tier 1+2 over Local Tier 3)!
+      // 2. Raycast visible progressive nationwide Outdoor InstancedMesh layers (Tier 1 -> Tier 2 -> Tier 3)!
       const instTargets: THREE.InstancedMesh[] = [];
-      if (majorHitInst && majorHitInst.visible) instTargets.push(majorHitInst);
-      if (localHitInst && localHitInst.visible) instTargets.push(localHitInst);
+      if (tier1HitInst && tier1HitInst.visible) instTargets.push(tier1HitInst);
+      if (tier2HitInst && tier2HitInst.visible) instTargets.push(tier2HitInst);
+      if (tier3HitInst && tier3HitInst.visible) instTargets.push(tier3HitInst);
       if (instTargets.length > 0) {
         const instHits = raycaster.intersectObjects(instTargets, false);
         if (instHits.length > 0 && instHits[0].instanceId !== undefined) {
           const hitObj = instHits[0].object;
           const idx = instHits[0].instanceId;
-          const pFound = hitObj === majorHitInst ? majorItems[idx] : localItems[idx];
+          const pFound =
+            hitObj === tier1HitInst
+              ? tier1Items[idx]
+              : hitObj === tier2HitInst
+              ? tier2Items[idx]
+              : tier3Items[idx];
           if (pFound) {
             setSelectedPlanned(pFound);
             flyToCoordinates(pFound.lon, pFound.lat, 18.0);
@@ -1075,6 +1164,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     let emitAcc = 0;
     let lastCamSig = '';
     let forcePinSync = true;
+    let prevVisibleUnlitIds = new Set<string>();
+    let prevEmittedPins: ProjectedPin[] = [];
     forcePinSyncRef.current = () => {
       forcePinSync = true;
     };
@@ -1172,41 +1263,84 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       });
       dust.rotation.y = elapsed * 0.015;
 
+      // Smoothly reveal progressive 3D resort dot layers by zoom tier + filter (zero jarring pop, zero overview clutter!)
+      const vfLive = venueFilterRef.current;
+      const showT1 = tier1Ready && (vfLive === 'all' || vfLive === 'major');
+      const showT2 = tier2Ready && (vfLive === 'all' || vfLive === 'major') && curZoomTierLive >= 2;
+      const showT3 = tier3Ready && vfLive === 'all' && curZoomTierLive >= 3;
+      const fadeStep = Math.min(1, dt * 6.5);
+
+      const syncLayerFade = (
+        objs: THREE.Object3D[],
+        dotMat: THREE.MeshBasicMaterial | undefined,
+        stemMat: THREE.MeshBasicMaterial | undefined,
+        wantVisible: boolean,
+        targetDotOp: number,
+        targetStemOp: number
+      ) => {
+        if (!dotMat || !stemMat || objs.length === 0) return;
+        const goalDot = wantVisible ? targetDotOp : 0;
+        const goalStem = wantVisible ? targetStemOp : 0;
+        dotMat.opacity += (goalDot - dotMat.opacity) * fadeStep;
+        stemMat.opacity += (goalStem - stemMat.opacity) * fadeStep;
+        const vis = dotMat.opacity > 0.025;
+        if (objs[0].visible !== vis) {
+          for (let i = 0; i < objs.length; i++) objs[i].visible = vis;
+        }
+      };
+
+      syncLayerFade(tier1OutdoorObjsRef.current, fadeMaterials.t1Dot, fadeMaterials.t1Stem, showT1, 0.90, 0.56);
+      syncLayerFade(tier2OutdoorObjsRef.current, fadeMaterials.t2Dot, fadeMaterials.t2Stem, showT2, 0.86, 0.52);
+      syncLayerFade(tier3OutdoorObjsRef.current, fadeMaterials.t3Dot, fadeMaterials.t3Stem, showT3, 0.72, 0.40);
+
       renderer.render(scene, camera);
 
       emitAcc += dt;
-      const pinInterval = mobilePerf ? 0.065 : 0.04;
+      const pinInterval = mobilePerf ? 0.085 : 0.055;
       if (emitAcc >= pinInterval) {
         emitAcc = 0;
         const w = host.clientWidth;
         const h = host.clientHeight;
         const e = camera.matrixWorldInverse.elements;
         const vf = venueFilterRef.current;
+        const selLitId = selectedLitIdRef.current;
         const selPlannedId = selectedPlannedIdRef.current;
-        const camSig = `${w}x${h}|${vf}|${selPlannedId ?? ''}|${e[0].toFixed(3)},${e[5].toFixed(3)},${e[10].toFixed(3)},${e[12].toFixed(2)},${e[13].toFixed(2)},${e[14].toFixed(2)}|${pinWorldAnchors.length}`;
+        const camSig = `${w}x${h}|${vf}|${selLitId}|${selPlannedId ?? ''}|${e[0].toFixed(3)},${e[5].toFixed(3)},${e[10].toFixed(3)},${e[12].toFixed(2)},${e[13].toFixed(2)},${e[14].toFixed(2)}|${pinWorldAnchors.length}`;
         if (!forcePinSync && camSig === lastCamSig) {
           return;
         }
         forcePinSync = false;
         lastCamSig = camSig;
-        const leftPad = w < 960 ? 220 : 305;
-        const rightPad = w < 960 ? 248 : 345;
+        const leftPad = w < 960 ? 222 : 312;
+        const rightPad = w < 960 ? 248 : 348;
         const topPad = h < 500 ? 48 : 68;
         const camDist = camera.position.distanceTo(controls.target);
-        // Progressive Zoom Label Disclosure:
-        //   Overview (camDist >= 54): Tier 1 national flagships + 10 lit Xinjiang resorts
-        //   Regional (27 <= camDist < 54): reveals Tier 2 major regional outdoor ski resorts
-        //   Local Close-up (camDist < 27): reveals Tier 3 local/county outdoor ski resorts!
-        const curZoomTier: 1 | 2 | 3 = camDist >= 54 ? 1 : camDist >= 27 ? 2 : 3;
+
+        // Zoom-Tier Hysteresis (deadband eliminates boundary flickering when pinching near 52 / 28!):
+        //   Tier 1 (Overview, camDist > 56): Xinjiang key flagships + ~38 Tier 1 national flagships
+        //   Tier 2 (Regional, 26..50): All 10 Xinjiang + ~199 Major regional outdoor ski resorts
+        //   Tier 3 (Close-up, camDist < 26): Full 773 outdoor resorts including county/local hills!
+        let nextZoomTier: 1 | 2 | 3 = curZoomTierLive;
+        if (curZoomTierLive === 1) {
+          if (camDist < 26) nextZoomTier = 3;
+          else if (camDist < 50) nextZoomTier = 2;
+        } else if (curZoomTierLive === 2) {
+          if (camDist < 26) nextZoomTier = 3;
+          else if (camDist > 56) nextZoomTier = 1;
+        } else {
+          if (camDist > 56) nextZoomTier = 1;
+          else if (camDist > 31) nextZoomTier = 2;
+        }
+        curZoomTierLive = nextZoomTier;
+        const curZoomTier = nextZoomTier;
         setZoomTier((prev) => (prev === curZoomTier ? prev : curZoomTier));
 
-        const cx = (leftPad + (w - rightPad)) * 0.5;
-        const cy = (topPad + (h - 38)) * 0.5;
-        const litPins: ProjectedPin[] = [];
+        const litCandidates: { pin: ProjectedPin; priority: number }[] = [];
         const unlitCandidates: { pin: ProjectedPin; priority: number }[] = [];
 
         for (const a of pinWorldAnchors) {
           const isLit = a.status === 'lit';
+          const isSelLit = isLit && !selPlannedId && a.id === selLitId;
           const isSelPlanned = !isLit && a.id === selPlannedId;
           if (!isLit) {
             if (vf === 'lit') continue;
@@ -1214,14 +1348,14 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             if (a.tier > curZoomTier && !isSelPlanned) continue;
           }
           projTmp.copy(a.pos).project(camera);
-          const sx = (projTmp.x * 0.5 + 0.5) * w;
-          const sy = (-projTmp.y * 0.5 + 0.5) * h;
+          const sx = Math.round((projTmp.x * 0.5 + 0.5) * w);
+          const sy = Math.round((-projTmp.y * 0.5 + 0.5) * h);
           const vis =
             projTmp.z < 1 &&
             sx > leftPad &&
             sx < w - rightPad &&
             sy > topPad &&
-            sy < h - 38;
+            sy < h - 42;
           if (!vis) continue;
 
           const item: ProjectedPin = {
@@ -1234,55 +1368,80 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             ax: sx,
             ay: sy,
             x: sx,
-            y: sy - (isLit ? 22 : isSelPlanned ? 18 : 13),
+            y: sy - (isLit ? 20 : isSelPlanned ? 18 : 12),
             visible: true,
           };
 
           if (isLit || isSelPlanned) {
-            litPins.push(item);
+            // Prioritize active selected resort + highest-elevation / flagship Xinjiang resorts cleanly!
+            const litPrio = isSelLit || isSelPlanned ? -1000 : -a.peakElev * 0.05;
+            litCandidates.push({ pin: item, priority: litPrio });
           } else {
-            const distFromCenter = Math.hypot((sx - cx) / Math.max(1, w), (sy - cy) / Math.max(1, h));
-            const priority = a.tier * 100 + distFromCenter * 40 - a.peakElev * 0.002;
+            // Deterministic importance priority + sticky bonus (-45) for already-visible labels -> ZERO flicker/swapping!
+            const stickyBonus = prevVisibleUnlitIds.has(a.id) ? -45 : 0;
+            const priority = a.tier * 100 - a.peakElev * 0.008 + stickyBonus;
             unlitCandidates.push({ pin: item, priority });
           }
         }
 
-        // 1. Multi-pass repulsion among always-visible lit Xinjiang + selected badges so they fan out crisply
-        for (let pass = 0; pass < 4; pass++) {
+        // 1. Progressive Xinjiang label density:
+        //    - Wide national overview (Tier 1): show clean well-spaced top Xinjiang flagships (4 mobile / 6 desktop)
+        //    - Regional/Close-up (Tier 2/3): show ALL 10 Xinjiang resorts!
+        litCandidates.sort((a, b) => a.priority - b.priority || a.pin.id.localeCompare(b.pin.id));
+        const litPins: ProjectedPin[] = [];
+        const maxOverviewLit = compact ? 4 : 6;
+        for (const lc of litCandidates) {
+          if (curZoomTier === 1 && litPins.length >= maxOverviewLit && lc.priority > -500) {
+            continue;
+          }
+          if (curZoomTier === 1 && lc.priority > -500) {
+            // At wide overview, skip overlapping Xinjiang badges so the northwest corner stays ultra-clean
+            let cramped = false;
+            for (const ex of litPins) {
+              if (Math.abs(lc.pin.x - ex.x) < (compact ? 82 : 96) && Math.abs(lc.pin.y - ex.y) < 22) {
+                cramped = true;
+                break;
+              }
+            }
+            if (cramped) continue;
+          }
+          litPins.push(lc.pin);
+        }
+
+        // Deterministic repulsion by sorted ID (tie-breaker uses stable index -> ZERO vibrating sign-flips!)
+        litPins.sort((a, b) => a.id.localeCompare(b.id));
+        for (let pass = 0; pass < 3; pass++) {
           for (let i = 0; i < litPins.length; i++) {
             for (let j = i + 1; j < litPins.length; j++) {
               const dx = litPins[j].x - litPins[i].x;
               const dy = litPins[j].y - litPins[i].y;
-              if (Math.abs(dx) < 92 && Math.abs(dy) < 24) {
-                const pushY = (24 - Math.abs(dy)) * 0.56;
-                const pushX = (92 - Math.abs(dx)) * 0.08;
-                if (dy >= 0) {
-                  litPins[i].y -= pushY;
-                  litPins[j].y += pushY;
-                } else {
-                  litPins[i].y += pushY;
-                  litPins[j].y -= pushY;
-                }
-                if (dx >= 0) {
-                  litPins[i].x -= pushX;
-                  litPins[j].x += pushX;
-                } else {
-                  litPins[i].x += pushX;
-                  litPins[j].x -= pushX;
-                }
+              if (Math.abs(dx) < 90 && Math.abs(dy) < 24) {
+                const pushY = (24 - Math.abs(dy)) * 0.52;
+                const pushX = (90 - Math.abs(dx)) * 0.06;
+                const dirY = Math.abs(dy) < 4 ? 1 : dy > 0 ? 1 : -1;
+                litPins[i].y -= pushY * dirY;
+                litPins[j].y += pushY * dirY;
+                const dirX = Math.abs(dx) < 4 ? 1 : dx > 0 ? 1 : -1;
+                litPins[i].x -= pushX * dirX;
+                litPins[j].x += pushX * dirX;
               }
             }
           }
         }
+        for (let i = 0; i < litPins.length; i++) {
+          litPins[i].x = Math.round(litPins[i].x);
+          litPins[i].y = Math.round(litPins[i].y);
+        }
 
-        // 2. Greedy screen-space collision culling for progressive unlit outdoor labels (zero label clutter at any zoom!)
-        unlitCandidates.sort((a, b) => a.priority - b.priority);
+        // 2. Greedy screen-space collision culling with sticky stability for unlit outdoor labels
+        unlitCandidates.sort((a, b) => a.priority - b.priority || a.pin.id.localeCompare(b.pin.id));
         const maxUnlitLabels = compact
-          ? curZoomTier === 1 ? 8 : curZoomTier === 2 ? 14 : 20
-          : curZoomTier === 1 ? 14 : curZoomTier === 2 ? 28 : 42;
-        const padX = curZoomTier === 3 ? 78 : 88;
-        const padY = curZoomTier === 3 ? 21 : 24;
+          ? curZoomTier === 1 ? 4 : curZoomTier === 2 ? 9 : 14
+          : curZoomTier === 1 ? 8 : curZoomTier === 2 ? 18 : 28;
+        const padX = curZoomTier === 1 ? 104 : curZoomTier === 2 ? 90 : 80;
+        const padY = curZoomTier === 1 ? 28 : curZoomTier === 2 ? 24 : 21;
         const nextPins: ProjectedPin[] = [...litPins];
+        const nextUnlitIds = new Set<string>();
         let addedUnlit = 0;
 
         for (const c of unlitCandidates) {
@@ -1296,18 +1455,44 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             }
           }
           if (!collides) {
+            p.x = Math.round(p.x);
+            p.y = Math.round(p.y);
             nextPins.push(p);
+            nextUnlitIds.add(p.id);
             addedUnlit++;
           }
         }
+        prevVisibleUnlitIds = nextUnlitIds;
 
-        setPins(nextPins);
+        // Skip React reconciliation when pin set & integer coordinates didn't materially move (eliminates micro-jitter!)
+        let unchanged = prevEmittedPins.length === nextPins.length;
+        if (unchanged) {
+          for (let i = 0; i < nextPins.length; i++) {
+            const a = prevEmittedPins[i];
+            const b = nextPins[i];
+            if (
+              a.id !== b.id ||
+              Math.abs(a.x - b.x) >= 2 ||
+              Math.abs(a.y - b.y) >= 2 ||
+              Math.abs(a.ax - b.ax) >= 2 ||
+              Math.abs(a.ay - b.ay) >= 2
+            ) {
+              unchanged = false;
+              break;
+            }
+          }
+        }
+        if (!unchanged) {
+          prevEmittedPins = nextPins;
+          setPins(nextPins);
+        }
       }
     };
     animate();
 
     return () => {
       cancelled = true;
+      deferredTimers.forEach((tid) => window.clearTimeout(tid));
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
       renderer.domElement.removeEventListener('pointerdown', stopAutoFly);
@@ -1393,13 +1578,13 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                   if (r) onSelectAndEnterResort(r);
                 }
               }}
-              style={{ transform: `translate(${p.x}px, ${p.y}px) translate(-50%, -100%)` }}
-              className={`absolute pointer-events-auto transition-all ${
+              style={{ transform: `translate3d(${p.x}px, ${p.y}px, 0) translate(-50%, -100%)` }}
+              className={`absolute pointer-events-auto will-change-transform transition-opacity duration-200 ${
                 isSelected
-                  ? 'z-30 scale-105'
+                  ? 'z-30'
                   : isLit
-                  ? 'z-20 hover:scale-105'
-                  : 'z-10 opacity-65 hover:opacity-95'
+                  ? 'z-20'
+                  : 'z-10 opacity-70 hover:opacity-100'
               }`}
             >
               <div
@@ -1407,15 +1592,19 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                   backgroundColor: isSelected
                     ? 'rgba(255, 255, 255, 0.96)'
                     : isLit
-                    ? 'rgba(9, 14, 24, 0.84)'
-                    : 'rgba(9, 13, 22, 0.68)',
+                    ? compact
+                      ? 'rgba(9, 14, 24, 0.92)'
+                      : 'rgba(9, 14, 24, 0.84)'
+                    : compact
+                    ? 'rgba(9, 13, 22, 0.82)'
+                    : 'rgba(9, 13, 22, 0.70)',
                 }}
-                className={`backdrop-blur-md px-2 py-[3px] text-[10px] font-semibold tracking-wider whitespace-nowrap flex items-center gap-1.5 shadow-md border ${
+                className={`${compact ? '' : 'backdrop-blur-md'} px-2 py-[3px] text-[10px] font-semibold tracking-wider whitespace-nowrap flex items-center gap-1.5 shadow-md border ${
                   isSelected
                     ? 'text-[#0a0c10] border-white'
                     : isLit
                     ? 'text-white border-white/25 hover:border-[#f43f5e]'
-                    : 'text-white/55 border-white/10'
+                    : 'text-white/65 border-white/12'
                 }`}
               >
                 <span
@@ -1881,10 +2070,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           </span>
           <span className="text-white/35">|</span>
           <span className="text-sky-200/90">
-            渐进标签：{zoomTier === 1 ? '全国总览 · 旗舰雪场' : zoomTier === 2 ? '区域视野 · 重点雪场' : '近景详图 · 全部展开'}
+            渐进图层：{zoomTier === 1 ? '全国总览 · 仅显重点旗舰' : zoomTier === 2 ? '区域展开 · 新疆全量+区域重点' : '近景详图 · 展开全国县域雪场'}
           </span>
           <span className="text-white/35">|</span>
-          <span>缩放渐进显标 · 点击任意点位查看</span>
+          <span>双指/滚轮缩放逐级展开 · 点击点位查看</span>
         </div>
       )}
     </div>

@@ -518,8 +518,8 @@ export class ResortBuilder {
       geo.setIndex(buf.idx);
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = !this.mobilePerf;
+      mesh.receiveShadow = !this.mobilePerf;
       this.group.add(mesh);
     }
 
@@ -556,7 +556,7 @@ export class ResortBuilder {
     if (cannonMatrices.length > 0) {
       for (const prim of cannonPrimitives) {
         const inst = new THREE.InstancedMesh(prim.geo, prim.mat, cannonMatrices.length);
-        inst.castShadow = true;
+        inst.castShadow = !this.mobilePerf;
         cannonMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
         inst.instanceMatrix.needsUpdate = true;
         this.group.add(inst);
@@ -1014,7 +1014,7 @@ export class ResortBuilder {
 
     const isJiangjunshan = resort.resort.name.includes('将军山');
     if (isJiangjunshan) {
-      this.jjLandmarks = new JiangjunshanLandmarks(this.terrain, this.collisions);
+      this.jjLandmarks = new JiangjunshanLandmarks(this.terrain, this.collisions, this.mobilePerf);
       const jjOccupied = this.jjLandmarks.build(
         resort,
         (x, z, pad) => !this.isPointNearTrailOrLift(x, z, resort.trails, resort.lifts, pad),
@@ -1382,7 +1382,7 @@ export class ResortBuilder {
     const padF = 650;
     const fSpanX = Math.max(1200, tMaxX - tMinX + padF * 2);
     const fSpanZ = Math.max(1200, tMaxZ - tMinZ + padF * 2);
-    const baseTreeBudget = this.mobilePerf ? 2400 : 5600;
+    const baseTreeBudget = this.mobilePerf ? 1680 : 5600;
     const targetTrees = Math.round(baseTreeBudget * Math.min(1.25, this.terrain.meta.forestDensity ?? 1.0));
 
     let attempts = 0;
@@ -1585,9 +1585,10 @@ export class ResortBuilder {
 
     validBuildings.forEach((b, i) => {
       const [cx, cy, cz, bw, bh, bd, ang] = b;
+      const hJitter = ((i * 19) % 17) * 0.035;
       dummy.position.set(cx, cy - 6.0, cz);
       dummy.rotation.set(0, -ang, 0);
-      dummy.scale.set(bw, bh + 6.0, bd);
+      dummy.scale.set(bw, bh + 6.0 + hJitter, bd);
       dummy.updateMatrix();
       inst.setMatrixAt(i, dummy.matrix);
 
@@ -1786,15 +1787,19 @@ export class ResortBuilder {
     }
   }
 
-  public update(dt: number, elapsed: number): void {
+  public update(dt: number, elapsed: number, runScheduledStep?: boolean, camPos?: THREE.Vector3): void {
     this.flagUniforms.uTime.value = elapsed;
 
-    // On mobile, batch-update lift cabins & cannon mist at 30 Hz (accumulating dt for identical smooth speed)
+    // On mobile, stagger lift cabins & cannon mist onto dedicated scheduler frames (accumulating dt for identical smooth speed)
     let stepDt = dt;
     if (this.mobilePerf) {
       this.mobileStepAcc += dt;
-      this.mobileFrameToggle = !this.mobileFrameToggle;
-      if (this.mobileFrameToggle) return;
+      if (runScheduledStep !== undefined) {
+        if (!runScheduledStep) return;
+      } else {
+        this.mobileFrameToggle = !this.mobileFrameToggle;
+        if (this.mobileFrameToggle) return;
+      }
       stepDt = this.mobileStepAcc;
       this.mobileStepAcc = 0;
     }
@@ -1814,7 +1819,7 @@ export class ResortBuilder {
     }
 
     if (this.jjLandmarks) {
-      this.jjLandmarks.update(stepDt);
+      this.jjLandmarks.update(stepDt, camPos);
     }
 
     // Batch-update all moving gondolas & chairlifts in 11 InstancedMesh draws total!

@@ -44,6 +44,8 @@ interface MixamoRig {
   restFootBodyQuatL: THREE.Quaternion;
   restFootBodyQuatR: THREE.Quaternion;
   skisGroup?: THREE.Object3D;
+  skiL?: THREE.Object3D;
+  skiR?: THREE.Object3D;
   boardGroup?: THREE.Object3D;
   poleL?: THREE.Object3D;
   poleR?: THREE.Object3D;
@@ -326,6 +328,8 @@ export class SkiCharacterRig {
       });
       stanceGroup.add(skisScene);
       rig.skisGroup = skisScene;
+      rig.skiL = skisScene.getObjectByName('ski_L') ?? undefined;
+      rig.skiR = skisScene.getObjectByName('ski_R') ?? undefined;
 
       if (poleTemplate && bones.LeftHand && bones.RightHand) {
         const clonePole = () => {
@@ -541,8 +545,16 @@ export class SkiCharacterRig {
       out.y += 0.16;
       return out;
     }
-    return out.copy(this.container.position).add(new THREE.Vector3(0, 1.55, 0));
+    out.copy(this.container.position);
+    out.y += 1.55;
+    return out;
   }
+
+  private tmpFwd = new THREE.Vector3();
+  private tmpRight = new THREE.Vector3();
+  private tmpSlopeFwd = new THREE.Vector3();
+  private tmpSlopeFwdNeg = new THREE.Vector3();
+  private tmpBasis = new THREE.Matrix4();
 
   private rotateBone(rig: MixamoRig, name: string, rx: number, ry: number, rz: number): void {
     const b = rig.bones[name];
@@ -592,7 +604,10 @@ export class SkiCharacterRig {
     const fR = rig.bones.RightFoot;
     if (!fL || !fR) return false;
 
-    this.container.updateMatrixWorld(true);
+    // Targeted ancestor-chain world matrix update (11 leg/pelvis nodes instead of ~110 character bones & meshes!)
+    rig.stanceGroup.updateWorldMatrix(true, false);
+    fL.updateWorldMatrix(true, false);
+    fR.updateWorldMatrix(true, false);
     this.tmpInvMat.copy(rig.stanceGroup.matrixWorld).invert();
 
     this.tmpSoleL.copy(this.bootCenterLocalL).applyMatrix4(fL.matrixWorld).applyMatrix4(this.tmpInvMat);
@@ -666,13 +681,14 @@ export class SkiCharacterRig {
     }
     this.polePlantTimer = Math.max(0, this.polePlantTimer - dt);
 
-    // Align base container smoothly to snow slope normal
+    // Align base container smoothly to snow slope normal (zero per-frame heap allocations!)
     this.smoothNormal.lerp(inp.slopeNormal, Math.min(1, dt * 11.0)).normalize();
-    const forward = new THREE.Vector3(-Math.sin(inp.headingRad), 0, -Math.cos(inp.headingRad));
-    const right = new THREE.Vector3().crossVectors(forward, this.smoothNormal).normalize();
-    const slopeForward = new THREE.Vector3().crossVectors(this.smoothNormal, right).normalize();
-    const basis = new THREE.Matrix4().makeBasis(right, this.smoothNormal, slopeForward.clone().negate());
-    this.container.quaternion.setFromRotationMatrix(basis);
+    this.tmpFwd.set(-Math.sin(inp.headingRad), 0, -Math.cos(inp.headingRad));
+    this.tmpRight.crossVectors(this.tmpFwd, this.smoothNormal).normalize();
+    this.tmpSlopeFwd.crossVectors(this.smoothNormal, this.tmpRight).normalize();
+    this.tmpSlopeFwdNeg.copy(this.tmpSlopeFwd).negate();
+    this.tmpBasis.makeBasis(this.tmpRight, this.smoothNormal, this.tmpSlopeFwdNeg);
+    this.container.quaternion.setFromRotationMatrix(this.tmpBasis);
 
     // Ground Contact AO Shadow disc fades cleanly with air height!
     const shadowAlpha = Math.max(0, 1.0 - inp.airHeight / 5.5) * (inp.grinding ? 0.25 : 1.0);
@@ -943,8 +959,8 @@ export class SkiCharacterRig {
       const skiYawR = Math.atan2(-(this.tmpToeR.x - this.tmpSoleR.x), -(this.tmpToeR.z - this.tmpSoleR.z));
 
       if (rig.skisGroup) {
-        const skiL = rig.skisGroup.getObjectByName('ski_L');
-        const skiR = rig.skisGroup.getObjectByName('ski_R');
+        const skiL = rig.skiL ?? rig.skisGroup.getObjectByName('ski_L');
+        const skiR = rig.skiR ?? rig.skisGroup.getObjectByName('ski_R');
         if (skiL) {
           skiL.position.set(skiLX, skiLY, skiLZ);
           skiL.rotation.set(0, skiYawL, 0);

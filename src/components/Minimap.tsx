@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Map, X } from 'lucide-react';
 import type { TrailData } from '../types';
 import { DIFFICULTY_INFO } from '../types';
 
@@ -10,6 +11,7 @@ interface MinimapProps {
   playerZ?: number;
   headingDeg?: number;
   showPlayer: boolean;
+  compact?: boolean;
   onDropIn?: (worldX: number, worldZ: number) => void;
 }
 
@@ -22,8 +24,13 @@ export const Minimap: React.FC<MinimapProps> = ({
   playerZ = 0,
   headingDeg = 0,
   showPlayer,
+  compact = false,
   onDropIn,
 }) => {
+  const [collapsed, setCollapsed] = useState<boolean>(() => compact);
+  useEffect(() => {
+    setCollapsed(compact);
+  }, [compact]);
   const bounds = useMemo(() => {
     let rawMinX = Infinity, rawMaxX = -Infinity, rawMinZ = Infinity, rawMaxZ = -Infinity;
     let peakY = -Infinity, peakX = 0, peakZ = 0;
@@ -87,15 +94,43 @@ export const Minimap: React.FC<MinimapProps> = ({
   const [px, py] = toSvg(playerX, playerZ);
   const [sumSx, sumSy] = toSvg(peakX, peakZ);
 
+  if (compact && collapsed) {
+    return (
+      <button
+        type="button"
+        onClick={() => setCollapsed(false)}
+        style={{ right: 'max(10px, env(safe-area-inset-right, 10px))' }}
+        className="fixed top-12 z-20 min-h-[34px] game-panel px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-white hover:bg-white/10 transition pointer-events-auto shadow-lg"
+      >
+        <Map className="w-3.5 h-3.5 text-[#e63b2e]" />
+        <span>拓扑图</span>
+      </button>
+    );
+  }
+
   return (
-    <div className="fixed top-20 right-5 z-20 game-surface p-2 pointer-events-auto hidden md:block">
-      <div className="flex items-center justify-between px-0.5 mb-1 text-[9px] font-mono tracking-[0.16em] text-white/60 uppercase">
+    <div
+      style={compact ? { right: 'max(10px, env(safe-area-inset-right, 10px))' } : undefined}
+      className={`fixed ${compact ? 'top-12 z-30 p-2' : 'top-20 right-5 z-20 p-2 hidden md:block'} game-surface pointer-events-auto shadow-xl`}
+    >
+      <div className="flex items-center justify-between px-0.5 mb-1 text-[9px] font-mono tracking-[0.14em] text-white/60 uppercase">
         <span>TOPO MAP</span>
-        <span className="text-white/45">点击空降 · N ↑</span>
+        {compact ? (
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            className="text-white/65 hover:text-white flex items-center gap-0.5 text-[9.5px]"
+          >
+            <span>收起</span>
+            <X className="w-3 h-3" />
+          </button>
+        ) : (
+          <span className="text-white/45">点击空降 · N ↑</span>
+        )}
       </div>
       <svg
-        width="160"
-        height="180"
+        width={compact ? '138' : '160'}
+        height={compact ? '156' : '180'}
         viewBox="0 0 160 180"
         onClick={handleMapClick}
         className="bg-black/45 border border-white/10 cursor-crosshair hover:border-white/30 transition-colors"

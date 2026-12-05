@@ -187,6 +187,13 @@ export class AtmosphereSystem {
   private activeWeather: LiveWeatherInfo | null = null;
   private geoLatDeg = 47.83;
   private geoPeakElevM = 1325;
+  private mobilePerf = false;
+  private shadowMapSize = 4096;
+  private currentShadowExtent = 0;
+  private tmpShadowTarget = new THREE.Vector3();
+  private tmpLightRight = new THREE.Vector3();
+  private tmpLightUp = new THREE.Vector3();
+  private tmpWorldUp = new THREE.Vector3(0, 1, 0);
 
   /** Calibrates solar elevation, azimuth & high-altitude Rayleigh/Mie clarity from real resort GPS & altitude! */
   public setGeoContext(latDeg: number, peakElevM: number): void {
@@ -196,6 +203,7 @@ export class AtmosphereSystem {
   }
 
   constructor(private scene: THREE.Scene, private renderer: THREE.WebGLRenderer, mobilePerf = false) {
+    this.mobilePerf = mobilePerf;
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.pmrem.compileEquirectangularShader();
 
@@ -208,11 +216,12 @@ export class AtmosphereSystem {
     this.sunLight = new THREE.DirectionalLight(0xff9b48, 2.9);
     this.sunLight.castShadow = true;
     const shadowSize = mobilePerf ? 1024 : 4096;
+    this.shadowMapSize = shadowSize;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 3600;
-    this.sunLight.shadow.bias = -0.0003;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.bias = mobilePerf ? -0.00045 : -0.0003;
+    this.sunLight.shadow.normalBias = mobilePerf ? 0.055 : 0.04;
     this.setShadowFrustum(1400);
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
@@ -659,8 +668,19 @@ export class AtmosphereSystem {
     }
   }
 
-  public update(elapsed: number): void {
+  public update(elapsed: number, camPos?: THREE.Vector3): void {
     this.cloudUniforms.uTime.value = elapsed;
+    if (camPos) {
+      this.sky.position.set(camPos.x, 0, camPos.z);
+      this.sunsetDome.position.set(camPos.x, 0, camPos.z);
+      this.cloudDome.position.set(camPos.x, 0, camPos.z);
+      this.starField.position.set(camPos.x, 0, camPos.z);
+      if (this.sunGlow.visible) {
+        this.sunGlow.position.copy(this.sunDir).multiplyScalar(12000);
+        this.sunGlow.position.x += camPos.x;
+        this.sunGlow.position.z += camPos.z;
+      }
+    }
   }
 
   /** Real outer 56 km DEM as a heightfield source for the GPU macro-light bake (null until loaded). */
@@ -688,6 +708,8 @@ export class AtmosphereSystem {
   }
 
   public setShadowFrustum(halfExtent: number): void {
+    if (Math.abs(halfExtent - this.currentShadowExtent) < 1e-3) return;
+    this.currentShadowExtent = halfExtent;
     const cam = this.sunLight.shadow.camera;
     cam.left = -halfExtent;
     cam.right = halfExtent;
@@ -696,10 +718,29 @@ export class AtmosphereSystem {
     cam.updateProjectionMatrix();
   }
 
-  public focusShadowOn(target: THREE.Vector3, extent: number): void {
+  public focusShadowOn(target: THREE.Vector3, extent: number, snapToTexels = false): void {
     this.setShadowFrustum(extent);
-    this.sunLight.target.position.copy(target);
-    this.sunLight.position.copy(target).addScaledVector(this.sunDir, 1500);
+    this.tmpShadowTarget.copy(target);
+    if (snapToTexels || this.mobilePerf) {
+      // Lock orthographic shadow frustum to world-space shadow-texel grid to eliminate shadow edge swimming on mobile
+      const texelWorld = (extent * 2) / this.shadowMapSize;
+      this.tmpLightRight.crossVectors(this.tmpWorldUp, this.sunDir);
+      if (this.tmpLightRight.lengthSq() < 1e-5) {
+        this.tmpLightRight.set(1, 0, 0);
+      } else {
+        this.tmpLightRight.normalize();
+      }
+      this.tmpLightUp.crossVectors(this.sunDir, this.tmpLightRight).normalize();
+      const u = Math.round(this.tmpShadowTarget.dot(this.tmpLightRight) / texelWorld) * texelWorld;
+      const v = Math.round(this.tmpShadowTarget.dot(this.tmpLightUp) / texelWorld) * texelWorld;
+      const w = this.tmpShadowTarget.dot(this.sunDir);
+      this.tmpShadowTarget.set(0, 0, 0)
+        .addScaledVector(this.tmpLightRight, u)
+        .addScaledVector(this.tmpLightUp, v)
+        .addScaledVector(this.sunDir, w);
+    }
+    this.sunLight.target.position.copy(this.tmpShadowTarget);
+    this.sunLight.position.copy(this.tmpShadowTarget).addScaledVector(this.sunDir, 1500);
     this.sunLight.target.updateMatrixWorld();
   }
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Search, ChevronLeft, ChevronRight, CableCar, Eye, Play } from 'lucide-react';
 import type { Difficulty, LiftData, TrailData } from '../types';
 import { DIFFICULTY_INFO, getLiftSpec } from '../types';
@@ -32,10 +32,14 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
   onSkiTrail,
   onRideLift,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(() => compact);
   const [filter, setFilter] = useState<'all' | Difficulty>('all');
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'trails' | 'lifts'>('trails');
+
+  useEffect(() => {
+    setCollapsed(compact);
+  }, [compact]);
 
   const filteredTrails = useMemo(() => {
     return trails.filter((t) => {
@@ -54,12 +58,13 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
   if (collapsed) {
     return (
       <button
+        type="button"
         onClick={() => setCollapsed(false)}
         style={{ left: compact ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px' }}
-        className={`fixed ${compact ? 'top-12' : 'top-20'} z-20 game-panel px-3 py-1.5 flex items-center gap-2 text-[11px] font-semibold tracking-wider text-white hover:bg-white/10 transition`}
+        className={`fixed ${compact ? 'top-12 min-h-[34px]' : 'top-20'} z-20 game-panel px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-white hover:bg-white/10 transition shadow-lg`}
       >
-        <ChevronRight className="w-3.5 h-3.5" />
-        <span>雪道目录 ({trails.length})</span>
+        <ChevronRight className="w-3.5 h-3.5 text-[#e63b2e]" />
+        <span>{compact ? `雪道 · 索道 (${trails.length})` : `雪道目录 (${trails.length})`}</span>
       </button>
     );
   }
@@ -67,7 +72,7 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
   return (
     <aside
       style={{ left: compact ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px' }}
-      className={`fixed ${compact ? 'top-12 bottom-3 w-[230px]' : 'top-20 bottom-5 w-[312px]'} z-20 flex flex-col pointer-events-none`}
+      className={`fixed ${compact ? 'top-12 bottom-2.5 w-[248px] z-30' : 'top-20 bottom-5 w-[312px] z-20'} flex flex-col pointer-events-none`}
     >
       <div className="game-panel flex flex-col flex-1 min-h-0 overflow-hidden pointer-events-auto">
         {/* Sharp Minimal Tab Header */}
@@ -134,7 +139,7 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
             </div>
 
             {/* Clean Typographic Trail List */}
-            <div className="flex-1 overflow-y-auto divide-y divide-white/[0.06]">
+            <div className="flex-1 overflow-y-auto touch-scroll-y divide-y divide-white/[0.06]">
               {filteredTrails.map((t) => {
                 const info = DIFFICULTY_INFO[t.difficulty] ?? DIFFICULTY_INFO.intermediate;
                 const active = selectedTrail?.id === t.id;
@@ -203,7 +208,7 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
             </div>
           </>
         ) : (
-          <div className="flex-1 overflow-y-auto divide-y divide-white/[0.06]">
+          <div className="flex-1 overflow-y-auto touch-scroll-y divide-y divide-white/[0.06]">
             {lifts.map((lf) => {
               const spec = getLiftSpec(lf);
               return (

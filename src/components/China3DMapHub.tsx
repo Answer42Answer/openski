@@ -15,6 +15,9 @@ import {
   Compass,
   MapPin,
   Search,
+  ChevronLeft,
+  ChevronRight,
+  X,
 } from 'lucide-react';
 import type {
   ChinaAtlasData,
@@ -163,6 +166,11 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     () => atlas.activeResorts.find((r) => r.id === selectedLitId) ?? atlas.activeResorts[0],
     [atlas.activeResorts, selectedLitId]
   );
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => compact);
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
+  useEffect(() => {
+    setLeftCollapsed(compact);
+  }, [compact]);
 
   const filteredLitResorts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1705,21 +1713,44 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         </div>
       </header>
 
-      {/* Left Roster: All 10 Lit-Up Xinjiang Ski Resorts + National Progress */}
-      <aside
-        style={{ left: compact ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px' }}
-        className={`fixed ${compact ? 'top-12 bottom-2.5 w-[212px]' : 'top-20 bottom-6 w-[308px]'} z-20 game-panel flex flex-col pointer-events-auto shadow-2xl`}
-      >
-        <div className="p-3 border-b border-white/10 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold tracking-[0.12em] text-white uppercase flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
-              新疆已激活 ({atlas.activeResorts.length})
-            </span>
-            <span className="text-[10px] font-mono text-white/60">
-              全国室外 {atlas.activeResorts.length + plannedCounts.total} 座
-            </span>
-          </div>
+      {/* Left Roster: All 10 Lit-Up Xinjiang Ski Resorts + National Progress (Progressive Pill on Mobile) */}
+      {compact && leftCollapsed ? (
+        <button
+          type="button"
+          onClick={() => setLeftCollapsed(false)}
+          style={{ left: 'max(10px, env(safe-area-inset-left, 10px))' }}
+          className="fixed top-12 z-20 min-h-[34px] game-panel px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-white pointer-events-auto shadow-xl"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
+          <span>雪场目录 · 新疆 {atlas.activeResorts.length} 座</span>
+          <ChevronRight className="w-3.5 h-3.5 text-white/70" />
+        </button>
+      ) : (
+        <aside
+          style={{ left: compact ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px' }}
+          className={`fixed ${compact ? 'top-12 bottom-2.5 w-[236px] z-30' : 'top-20 bottom-6 w-[308px] z-20'} game-panel flex flex-col pointer-events-auto shadow-2xl`}
+        >
+          <div className="p-3 border-b border-white/10 space-y-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-bold tracking-[0.12em] text-white uppercase flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
+                新疆已激活 ({atlas.activeResorts.length})
+              </span>
+              {compact ? (
+                <button
+                  type="button"
+                  onClick={() => setLeftCollapsed(true)}
+                  className="px-1.5 py-0.5 text-[10px] text-white/65 hover:text-white flex items-center gap-0.5"
+                >
+                  <span>收起</span>
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <span className="text-[10px] font-mono text-white/60">
+                  全国室外 {atlas.activeResorts.length + plannedCounts.total} 座
+                </span>
+              )}
+            </div>
           <div className="grid grid-cols-3 gap-1">
             {(
               [
@@ -1757,7 +1788,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-white/8">
+        <div className="flex-1 overflow-y-auto touch-scroll-y divide-y divide-white/8">
           {filteredLitResorts.map((r) => {
             const active = !selectedPlanned && selectedLitId === r.id;
             return (
@@ -1766,6 +1797,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 onClick={() => {
                   setSelectedPlanned(null);
                   setSelectedLitId(r.id);
+                  setRightCollapsed(false);
                   flyToCoordinates(r.lon, r.lat, 18.5);
                 }}
                 className={`p-3 cursor-pointer transition-colors ${
@@ -1817,7 +1849,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                   重点 {plannedCounts.major} · 全量 {plannedCounts.total}
                 </span>
               </div>
-              <div className="space-y-1 max-h-[340px] overflow-y-auto pr-0.5">
+              <div className="space-y-1 max-h-[340px] overflow-y-auto touch-scroll-y pr-0.5">
                 {filteredPlannedResorts.slice(0, searchQuery.trim() ? 200 : listLimit).map((pr) => {
                   const isSel = selectedPlanned?.id === pr.id;
                   const isMajor = (pr.tier ?? 3) <= 2;
@@ -1859,12 +1891,50 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           )}
         </div>
       </aside>
+      )}
 
       {/* Right Selected Resort Real-Data Dossier Card */}
+      {compact && rightCollapsed ? (
+        <div
+          style={{ right: 'max(10px, env(safe-area-inset-right, 10px))' }}
+          className="fixed top-12 z-20 flex items-center gap-1.5 pointer-events-auto"
+        >
+          {selectedLit && !selectedPlanned && (
+            <button
+              type="button"
+              onClick={() => onSelectAndEnterResort(selectedLit)}
+              className="min-h-[34px] game-cta px-3 py-1.5 text-[11px] font-bold tracking-wider flex items-center gap-1 shadow-lg"
+            >
+              <span>进入 {selectedLit.shortName}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setRightCollapsed(false)}
+            className="min-h-[34px] game-panel px-2.5 py-1.5 text-[10.5px] font-semibold text-white/90 shadow-lg"
+          >
+            雪场详情
+          </button>
+        </div>
+      ) : (
       <aside
         style={{ right: compact ? 'max(10px, env(safe-area-inset-right, 10px))' : '20px' }}
-        className={`fixed ${compact ? 'top-12 bottom-[84px] w-[236px] p-2.5 space-y-2 overflow-y-auto' : 'top-20 w-[348px] max-h-[calc(100dvh-236px)] overflow-y-auto p-4 space-y-3.5'} z-20 game-panel pointer-events-auto shadow-2xl`}
+        className={`fixed ${compact ? 'top-12 bottom-[80px] w-[236px] p-2.5 space-y-2 overflow-y-auto touch-scroll-y' : 'top-20 w-[348px] max-h-[calc(100dvh-236px)] overflow-y-auto touch-scroll-y p-4 space-y-3.5'} z-20 game-panel pointer-events-auto shadow-2xl`}
       >
+        {compact && (
+          <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+            <span className="text-[10px] font-mono text-white/60 uppercase">雪场档案</span>
+            <button
+              type="button"
+              onClick={() => setRightCollapsed(true)}
+              className="text-[10px] text-white/65 hover:text-white flex items-center gap-0.5"
+            >
+              <span>收起</span>
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
         {selectedPlanned ? (
           <>
             <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-3">
@@ -2004,6 +2074,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           </>
         ) : null}
       </aside>
+      )}
 
       {/* Standard Cartographic South China Sea Inset Map (南海诸岛标准附图 — anchored cleanly at far bottom-right corner!) */}
       <button

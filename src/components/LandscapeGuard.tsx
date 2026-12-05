@@ -33,8 +33,8 @@ function measureViewport(): DeviceViewport {
   const hasFineMouse =
     typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
   const mobileUA = /Android|iPhone|iPad|iPod|HarmonyOS|Mobile/i.test(navigator.userAgent || '');
-  const phoneSized = !isPortrait && width <= 920 && height <= 500;
-  // Touch-first mobile/tablet (no desktop mouse) OR explicit phone-sized landscape viewport
+  const phoneSized = (!isPortrait && width <= 920 && height <= 500) || (isPortrait && width <= 500);
+  // Touch-first mobile/tablet (no desktop mouse) OR explicit phone-sized viewport
   const isTouchDevice = mobileUA || (primaryCoarse && !hasFineMouse) || phoneSized || forced;
   const isCompactLandscape = !isPortrait && (height <= 500 || (isTouchDevice && width <= 940));
   const isTabletLandscape = !isPortrait && !isCompactLandscape && isTouchDevice && width <= 1366;
@@ -71,43 +71,41 @@ export function useDeviceViewport(): DeviceViewport {
  * devices genuinely rotate into landscape on tap!
  */
 export async function requestLandscapeFullscreen(): Promise<boolean> {
-  let nativeLocked = false;
+  // 1. Synchronously activate 90° CSS landscape fallback immediately if currently in portrait
+  //    so iOS Safari / WeChat / locked-rotation phones & devtools never hang on fullscreen promises!
+  if (window.innerHeight > window.innerWidth) {
+    document.documentElement.classList.add('force-landscape');
+    window.dispatchEvent(new Event('resize'));
+  }
+
+  // 2. Best-effort non-blocking native fullscreen + hardware orientation lock (auto-clears force-landscape if OS rotates)
   try {
+    const withTimeout = <T,>(p: Promise<T>, ms: number) =>
+      Promise.race([p, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
+
     const docEl = document.documentElement as HTMLElement & {
       webkitRequestFullscreen?: () => Promise<void>;
     };
     if (!document.fullscreenElement) {
       if (docEl.requestFullscreen) {
-        await docEl.requestFullscreen();
+        await withTimeout(docEl.requestFullscreen(), 350);
       } else if (docEl.webkitRequestFullscreen) {
-        await docEl.webkitRequestFullscreen();
+        await withTimeout(docEl.webkitRequestFullscreen(), 350);
       }
     }
     const orientation = screen.orientation as ScreenOrientation & {
       lock?: (orientation: string) => Promise<void>;
     };
     if (orientation?.lock) {
-      await orientation.lock('landscape');
-      nativeLocked = true;
+      await withTimeout(orientation.lock('landscape'), 350);
     }
   } catch {
-    nativeLocked = false;
-  }
-
-  // Give the browser a brief beat to apply native rotation if it succeeded
-  if (nativeLocked) {
-    await new Promise((r) => setTimeout(r, 120));
+    // Ignore fullscreen / orientation lock rejection; CSS forced-landscape is already active
   }
 
   if (window.innerWidth > window.innerHeight) {
     document.documentElement.classList.remove('force-landscape');
-    window.dispatchEvent(new Event('resize'));
-    return true;
   }
-
-  // Native lock unsupported (iOS Safari / WeChat) or blocked by system rotation lock ->
-  // Activate true 90° software landscape rotation immediately!
-  document.documentElement.classList.add('force-landscape');
   window.dispatchEvent(new Event('resize'));
   return true;
 }

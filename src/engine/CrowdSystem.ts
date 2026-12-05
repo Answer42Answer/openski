@@ -524,13 +524,17 @@ export class CrowdSystem {
   private mobileStepAcc = 0;
   private mobileFrameToggle = false;
 
-  public update(dt: number, elapsed: number): void {
+  public update(dt: number, elapsed: number, runScheduledStep?: boolean): void {
     if (!this.ready || this.targetActivePerType + this.targetPrepPerType === 0) return;
     let stepDt = dt;
     if (this.mobilePerf) {
       this.mobileStepAcc += dt;
-      this.mobileFrameToggle = !this.mobileFrameToggle;
-      if (this.mobileFrameToggle) return;
+      if (runScheduledStep !== undefined) {
+        if (!runScheduledStep) return;
+      } else {
+        this.mobileFrameToggle = !this.mobileFrameToggle;
+        if (this.mobileFrameToggle) return;
+      }
       stepDt = this.mobileStepAcc;
       this.mobileStepAcc = 0;
     }

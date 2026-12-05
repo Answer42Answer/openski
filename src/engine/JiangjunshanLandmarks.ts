@@ -22,10 +22,12 @@ export class JiangjunshanLandmarks {
   private hotAirBalloon: THREE.Group | null = null;
   private balloonBaseY = 0;
   private elapsed = 0;
+  private detailPropGroups: { obj: THREE.Object3D; x: number; z: number }[] = [];
 
   constructor(
     private terrain: TerrainField,
-    private collisions: CollisionWorld
+    private collisions: CollisionWorld,
+    private mobilePerf = false
   ) {}
 
   public build(
@@ -49,6 +51,9 @@ export class JiangjunshanLandmarks {
       emissiveIntensity: 0.36,
       roughness: 0.18,
       metalness: 0.45,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
     });
     const glassTeal = new THREE.MeshStandardMaterial({
       color: 0x2f606e,
@@ -56,6 +61,9 @@ export class JiangjunshanLandmarks {
       emissiveIntensity: 0.16,
       roughness: 0.14,
       metalness: 0.55,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
     });
     const accentRed = new THREE.MeshStandardMaterial({ color: 0xd93226, roughness: 0.42, metalness: 0.08 });
     const steelWhite = new THREE.MeshStandardMaterial({ color: 0xdce4ee, roughness: 0.42, metalness: 0.45 });
@@ -97,12 +105,31 @@ export class JiangjunshanLandmarks {
     return occupiedZones;
   }
 
-  public update(dt: number): void {
+  public update(dt: number, camPos?: THREE.Vector3): void {
     this.elapsed += dt;
     if (this.hotAirBalloon) {
       this.hotAirBalloon.position.y = this.balloonBaseY + Math.sin(this.elapsed * 0.72) * 1.15;
       this.hotAirBalloon.rotation.y = Math.sin(this.elapsed * 0.28) * 0.14;
     }
+    if (this.mobilePerf && camPos && this.detailPropGroups.length > 0) {
+      const maxDistSq = 380 * 380;
+      for (let i = 0; i < this.detailPropGroups.length; i++) {
+        const item = this.detailPropGroups[i];
+        const dx = camPos.x - item.x;
+        const dz = camPos.z - item.z;
+        item.obj.visible = dx * dx + dz * dz <= maxDistSq;
+      }
+    }
+  }
+
+  private createSignMaterial(tex: THREE.Texture, roughness = 0.4): THREE.MeshStandardMaterial {
+    return new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+    });
   }
 
   private createCanvasSignTexture(
@@ -260,7 +287,7 @@ export class JiangjunshanLandmarks {
     const sumSignTex = this.createCanvasSignTexture('光明顶 · 夕阳观景大厅', 'JIANGJUNSHAN SUMMIT 1325M', '#231f20', '#fff7e8', '#e63b2e');
     const sumSign = new THREE.Mesh(
       new THREE.PlaneGeometry(6.8, 1.6),
-      new THREE.MeshStandardMaterial({ map: sumSignTex, roughness: 0.4 })
+      this.createSignMaterial(sumSignTex, 0.4)
     );
     sumSign.position.set(0, 8.9, 8.32);
     mainLodge.add(sumSign);
@@ -328,6 +355,7 @@ export class JiangjunshanLandmarks {
     const pz = lz + 15;
     if (isSafeSpot(px, pz, 5.0)) {
       const py = this.terrain.getBaseHeight(px, pz);
+      const furnGroup = new THREE.Group();
       // Iconic Red Rectangular Photo Frame ("阿勒泰 · 将军山 1325M")
       const frameG = new THREE.Group();
       frameG.position.set(px - 6, py, pz - 4);
@@ -341,7 +369,7 @@ export class JiangjunshanLandmarks {
       const fB = new THREE.Mesh(new THREE.BoxGeometry(4.72, 0.36, 0.45), m.accentRed);
       fB.position.set(0, 0.25, 0);
       frameG.add(fL, fR, fT, fB);
-      this.group.add(frameG);
+      furnGroup.add(frameG);
 
       // Sunset wooden picnic table cluster + orange "夕阳" barrier banners
       for (const [txOff, tzOff] of [
@@ -355,20 +383,22 @@ export class JiangjunshanLandmarks {
         const ty = this.terrain.getBaseHeight(tx, tz);
         const tbl = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.82, 1.0), m.woodDeck);
         tbl.position.set(tx, ty + 0.41, tz);
-        tbl.castShadow = true;
-        this.group.add(tbl);
+        tbl.castShadow = !this.mobilePerf;
+        furnGroup.add(tbl);
       }
       // Tall white circular-head stadium floodlight mast (`step_25_shot_1.png` center plaza pole!)
       const mastPole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 17.5, 10), m.steelWhite);
       mastPole.position.set(px - 9, py + 8.7, pz + 7);
-      mastPole.castShadow = true;
+      mastPole.castShadow = !this.mobilePerf;
       const lampRing = new THREE.Mesh(
         new THREE.TorusGeometry(0.95, 0.16, 8, 16),
         new THREE.MeshBasicMaterial({ color: 0xfff3cf })
       );
       lampRing.rotation.x = Math.PI / 2;
       lampRing.position.set(px - 9, py + 17.4, pz + 7);
-      this.group.add(mastPole, lampRing);
+      furnGroup.add(mastPole, lampRing);
+      this.group.add(furnGroup);
+      this.detailPropGroups.push({ obj: furnGroup, x: px, z: pz });
     }
   }
 
@@ -418,7 +448,7 @@ export class JiangjunshanLandmarks {
     const aSignTex = this.createCanvasSignTexture('将军山 A区雪具大厅', 'ZONE A SKI SERVICE HALL', '#1e2430', '#ffffff', '#e63b2e');
     const aSign = new THREE.Mesh(
       new THREE.PlaneGeometry(14.0, 3.2),
-      new THREE.MeshStandardMaterial({ map: aSignTex, roughness: 0.4 })
+      this.createSignMaterial(aSignTex, 0.4)
     );
     aSign.position.set(0, 9.6, 13.85);
     hall.add(aSign);
@@ -454,7 +484,7 @@ export class JiangjunshanLandmarks {
       const musTex = this.createCanvasSignTexture('阿勒泰 人类滑雪起源地博物馆', 'MUSEUM OF THE ORIGIN OF SKIING', '#6f4a36', '#f7ede2');
       const musSign = new THREE.Mesh(
         new THREE.PlaneGeometry(24.0, 4.2),
-        new THREE.MeshStandardMaterial({ map: musTex, roughness: 0.65 })
+        this.createSignMaterial(musTex, 0.65)
       );
       musSign.position.set(-4.0, 5.4, 9.08);
       mus.add(musSign);
@@ -474,7 +504,7 @@ export class JiangjunshanLandmarks {
       hotel.rotation.y = yaw - 0.08 * i;
       const hb = new THREE.Mesh(new THREE.BoxGeometry(19.0, 11.8, 12.6), m.timberDark);
       hb.position.y = 5.4;
-      hb.castShadow = true;
+      hb.castShadow = !this.mobilePerf;
       const hg = new THREE.Mesh(new THREE.BoxGeometry(15.4, 8.8, 0.22), m.glassWarm);
       hg.position.set(0, 5.6, 6.35);
       hotel.add(hb, hg);
@@ -534,18 +564,18 @@ export class JiangjunshanLandmarks {
     const centerTex = this.createCanvasSignTexture('将军山', 'ALTAY SKI', '#b88147', '#ffffff');
     const centerSign = new THREE.Mesh(
       new THREE.PlaneGeometry(7.8, 3.2),
-      new THREE.MeshStandardMaterial({ map: centerTex, roughness: 0.48 })
+      this.createSignMaterial(centerTex, 0.48)
     );
-    centerSign.position.set(0, 7.2, 9.82);
+    centerSign.position.set(0, 7.2, 9.88);
 
     // GIANT RED ROOFTOP SIGNAGE ("将军山滑雪场" — unmistakable landmark in `step_43_shot_3.png`!)
     const roofSignTex = this.createCanvasSignTexture('将  军  山  滑  雪  场', '', '#d93226', '#ffffff');
     const roofSign = new THREE.Mesh(
       new THREE.BoxGeometry(38.0, 4.2, 0.55),
-      new THREE.MeshStandardMaterial({ map: roofSignTex, roughness: 0.35 })
+      this.createSignMaterial(roofSignTex, 0.35)
     );
     roofSign.position.set(0, 12.8, 8.8);
-    roofSign.castShadow = true;
+    roofSign.castShadow = !this.mobilePerf;
 
     // Wide raised outdoor B区露台 wooden terrace deck!
     const terrace = new THREE.Mesh(new THREE.BoxGeometry(56.0, 1.2, 12.5), m.woodDeck);
@@ -569,7 +599,7 @@ export class JiangjunshanLandmarks {
       hotel.rotation.y = yaw + 0.15;
       const hb = new THREE.Mesh(new THREE.BoxGeometry(24.0, 12.6, 14.0), m.timberDark);
       hb.position.y = 5.8;
-      hb.castShadow = true;
+      hb.castShadow = !this.mobilePerf;
       const hg = new THREE.Mesh(new THREE.BoxGeometry(20.0, 9.6, 0.22), m.glassWarm);
       hg.position.set(0, 6.0, 7.05);
       hotel.add(hb, hg);
@@ -595,7 +625,7 @@ export class JiangjunshanLandmarks {
       const numStr = is3 ? '3号索道' : is5 ? '5号索道' : '7号索道';
       const subStr = `L=${lift.length}m · ΔH=${lift.topElevation - lift.baseElevation}m`;
       const signTex = this.createCanvasSignTexture(numStr, subStr, '#141923', '#ffffff', '#e63b2e');
-      const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.35 });
+      const signMat = this.createSignMaterial(signTex, 0.35);
 
       const pPrev = lift.pylons[lift.pylons.length - 2];
       const pTop = lift.pylons[lift.pylons.length - 1];
@@ -638,7 +668,7 @@ export class JiangjunshanLandmarks {
     );
     board.position.set(x, y + 3.4, z);
     board.rotation.y = yaw;
-    board.castShadow = true;
+    board.castShadow = !this.mobilePerf;
     this.group.add(board);
   }
 
@@ -660,7 +690,7 @@ export class JiangjunshanLandmarks {
     envGeo.scale(1.0, 1.22, 1.0);
     const env = new THREE.Mesh(envGeo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.65 }));
     env.position.y = 7.4;
-    env.castShadow = true;
+    env.castShadow = !this.mobilePerf;
 
     const skirt = new THREE.Mesh(
       new THREE.CylinderGeometry(2.1, 1.3, 2.2, 14),

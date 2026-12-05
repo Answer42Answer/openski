@@ -55,58 +55,112 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
   const compassDirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const dirLabel = compassDirs[Math.round(telemetry.headingDeg / 45) % 8];
 
+  const cameraLabels: Record<CameraMode, string> = {
+    third: '追随',
+    filmer: '跟拍',
+    first: compact ? '第一' : '第一人称',
+    cinema: '航拍',
+  };
+  const cycleCameraMode = () => {
+    const order: CameraMode[] = ['third', 'filmer', 'first', 'cinema'];
+    const next = order[(order.indexOf(cameraMode) + 1) % order.length];
+    onCameraModeChange(next);
+  };
+
   return (
     <>
       {/* Top-Center: High-Contrast Tactical Compass + Run & Zone Tag + Live Trick Score */}
-      <div className={`fixed ${compact ? 'top-11' : 'top-16'} left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-none`}>
-        <div className="bg-[#0a0d14]/65 backdrop-blur-md border border-white/12 px-3.5 py-1.5 flex flex-col items-center shadow-lg">
-          <div className="flex items-center gap-3 text-[10px] font-mono tracking-[0.2em] text-white/85">
-            <span className="w-6 h-px bg-white/35" />
-            <span className="font-bold text-white">
+      <div className={`fixed ${compact ? 'top-12' : 'top-16'} left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-none`}>
+        {compact ? (
+          <div className="bg-[#0a0d14]/78 border border-white/15 px-2.5 py-1 flex items-center gap-2 shadow-lg whitespace-nowrap">
+            <span className="text-[9.5px] font-mono font-bold text-white/85">
               {dirLabel} {String(telemetry.headingDeg).padStart(3, '0')}°
             </span>
-            <span className="w-6 h-px bg-white/35" />
-          </div>
-
-          <div className="mt-0.5 flex items-center gap-2 text-xs">
+            <span className="text-white/30">|</span>
             {diffInfo && (
               <span
-                className={`w-2 h-2 rotate-45 ${
+                className={`w-2 h-2 rotate-45 shrink-0 ${
                   telemetry.currentTrailDiff === 'expert' ? 'border border-white/85' : ''
                 }`}
                 style={{ backgroundColor: diffInfo.color }}
               />
             )}
-            <span className="font-bold tracking-[0.14em] text-white uppercase">{telemetry.currentTrailName}</span>
-            <span className="text-white/40">·</span>
-            <span className={`font-mono font-semibold ${telemetry.slopeDeg >= 26 ? 'text-[#ff594d]' : 'text-white/95'}`}>
+            <span className="text-[11px] font-bold tracking-wider text-white max-w-[110px] truncate">
+              {telemetry.currentTrailName}
+            </span>
+            <span className={`text-[10px] font-mono font-semibold ${telemetry.slopeDeg >= 26 ? 'text-[#ff594d]' : 'text-white/90'}`}>
               {telemetry.slopeDeg.toFixed(1)}°
             </span>
             {telemetry.inPark && (
-              <span className="px-1.5 py-0.5 bg-white text-[#0a0c10] font-mono font-bold text-[9px] tracking-widest">
-                SNOW PARK
-              </span>
+              <span className="px-1 py-0.5 bg-white text-[#0a0c10] font-mono font-bold text-[8px]">PARK</span>
             )}
             {telemetry.inBackcountry && !telemetry.inPark && (
-              <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white font-mono font-bold text-[9px] tracking-widest">
-                野雪 BACKCOUNTRY
-              </span>
+              <span className="px-1 py-0.5 bg-[#e63b2e] text-white font-mono font-bold text-[8px]">野雪</span>
+            )}
+            {telemetry.totalScore > 0 && (
+              <>
+                <span className="text-white/30">|</span>
+                <span className="font-mono text-[10px] font-bold text-white">
+                  {telemetry.totalScore.toLocaleString()}
+                </span>
+                {telemetry.comboMultiplier > 1 && (
+                  <span className="px-1 py-0.2 bg-[#e63b2e] text-[9px] font-mono font-black text-white">
+                    ×{telemetry.comboMultiplier}
+                  </span>
+                )}
+              </>
             )}
           </div>
+        ) : (
+          <div className="bg-[#0a0d14]/65 backdrop-blur-md border border-white/12 px-3.5 py-1.5 flex flex-col items-center shadow-lg">
+            <div className="flex items-center gap-3 text-[10px] font-mono tracking-[0.2em] text-white/85">
+              <span className="w-6 h-px bg-white/35" />
+              <span className="font-bold text-white">
+                {dirLabel} {String(telemetry.headingDeg).padStart(3, '0')}°
+              </span>
+              <span className="w-6 h-px bg-white/35" />
+            </div>
 
-          {/* Score & Combo Strip (Only shown once player starts scoring tricks) */}
-          {telemetry.totalScore > 0 && (
-            <div className="mt-1 flex items-center gap-2 font-mono text-[11px] tracking-wider text-white border-t border-white/10 pt-1">
-              <span className="text-white/60 text-[9px]">SCORE</span>
-              <span className="font-bold">{telemetry.totalScore.toLocaleString()}</span>
-              {telemetry.comboMultiplier > 1 && (
-                <span className="px-1.5 py-0.5 bg-[#e63b2e] text-[10px] font-black">
-                  ×{telemetry.comboMultiplier}
+            <div className="mt-0.5 flex items-center gap-2 text-xs">
+              {diffInfo && (
+                <span
+                  className={`w-2 h-2 rotate-45 ${
+                    telemetry.currentTrailDiff === 'expert' ? 'border border-white/85' : ''
+                  }`}
+                  style={{ backgroundColor: diffInfo.color }}
+                />
+              )}
+              <span className="font-bold tracking-[0.14em] text-white uppercase">{telemetry.currentTrailName}</span>
+              <span className="text-white/40">·</span>
+              <span className={`font-mono font-semibold ${telemetry.slopeDeg >= 26 ? 'text-[#ff594d]' : 'text-white/95'}`}>
+                {telemetry.slopeDeg.toFixed(1)}°
+              </span>
+              {telemetry.inPark && (
+                <span className="px-1.5 py-0.5 bg-white text-[#0a0c10] font-mono font-bold text-[9px] tracking-widest">
+                  SNOW PARK
+                </span>
+              )}
+              {telemetry.inBackcountry && !telemetry.inPark && (
+                <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white font-mono font-bold text-[9px] tracking-widest">
+                  野雪 BACKCOUNTRY
                 </span>
               )}
             </div>
-          )}
-        </div>
+
+            {/* Score & Combo Strip (Only shown once player starts scoring tricks) */}
+            {telemetry.totalScore > 0 && (
+              <div className="mt-1 flex items-center gap-2 font-mono text-[11px] tracking-wider text-white border-t border-white/10 pt-1">
+                <span className="text-white/60 text-[9px]">SCORE</span>
+                <span className="font-bold">{telemetry.totalScore.toLocaleString()}</span>
+                {telemetry.comboMultiplier > 1 && (
+                  <span className="px-1.5 py-0.5 bg-[#e63b2e] text-[10px] font-black">
+                    ×{telemetry.comboMultiplier}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Active Alpine Challenge Strip (Slalom Timer / Slopestyle Score / Speed Challenge) */}
         {challenge?.active && (
@@ -204,110 +258,177 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
 
       {/* Bottom-Center Proximity Lift Boarding Prompt (appears automatically when skiing near ANY of the 15 lift base stations!) */}
       {nearbyLift && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-30 game-panel border-l-[3px] border-l-[#e63b2e] px-4 py-2.5 flex items-center gap-4 pointer-events-auto shadow-2xl">
-          <div className="flex items-center gap-2.5">
+        <div
+          className={`fixed ${
+            touchControlsActive ? 'bottom-3.5 max-w-[60vw] px-3 py-2 gap-2.5' : 'bottom-20 px-4 py-2.5 gap-4'
+          } left-1/2 -translate-x-1/2 z-30 game-panel border-l-[3px] border-l-[#e63b2e] flex items-center pointer-events-auto shadow-2xl`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
             <CableCar className="w-4 h-4 text-[#e63b2e] shrink-0" />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold tracking-wider text-white">{nearbyLift.name}</span>
-                <span className="px-1.5 py-0.5 bg-white/10 text-[9px] font-mono text-white/80">
-                  {nearbyLift.categoryLabel}
-                </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-bold tracking-wider text-white truncate">{nearbyLift.name}</span>
+                {!compact && (
+                  <span className="px-1.5 py-0.5 bg-white/10 text-[9px] font-mono text-white/80">
+                    {nearbyLift.categoryLabel}
+                  </span>
+                )}
               </div>
-              <div className="mt-0.5 text-[10px] font-mono text-white/60 flex items-center gap-2">
-                <span>{nearbyLift.speedMs.toFixed(nearbyLift.speedMs < 1 ? 2 : 1)} M/S</span>
-                <span>·</span>
-                <span>
-                  {nearbyLift.baseElev}M → {nearbyLift.topElev}M
-                </span>
-                <span>·</span>
-                <span>约 {formatEta(nearbyLift.estDurationSec)}</span>
-                <span>·</span>
-                <span>距上站 {nearbyLift.distanceM}M</span>
-              </div>
+              {!compact && (
+                <div className="mt-0.5 text-[10px] font-mono text-white/60 flex items-center gap-2">
+                  <span>{nearbyLift.speedMs.toFixed(nearbyLift.speedMs < 1 ? 2 : 1)} M/S</span>
+                  <span>·</span>
+                  <span>
+                    {nearbyLift.baseElev}M → {nearbyLift.topElev}M
+                  </span>
+                  <span>·</span>
+                  <span>约 {formatEta(nearbyLift.estDurationSec)}</span>
+                  <span>·</span>
+                  <span>距上站 {nearbyLift.distanceM}M</span>
+                </div>
+              )}
             </div>
           </div>
           <button
+            type="button"
             onClick={() => onBoardLift(nearbyLift.liftId)}
-            className="game-cta px-4 py-2 text-[11px] font-bold tracking-wider flex items-center gap-1.5 shrink-0"
+            className={`game-cta ${compact ? 'px-3 py-1.5 text-[10.5px]' : 'px-4 py-2 text-[11px]'} font-bold tracking-wider flex items-center gap-1.5 shrink-0`}
           >
             <CableCar className="w-3.5 h-3.5" />
-            {nearbyLift.category === 'magic_carpet' ? '乘魔毯上山 [G]' : '坐缆车上山 [G]'}
+            {compact
+              ? nearbyLift.category === 'magic_carpet'
+                ? '乘魔毯'
+                : '坐缆车'
+              : nearbyLift.category === 'magic_carpet'
+              ? '乘魔毯上山 [G]'
+              : '坐缆车上山 [G]'}
           </button>
         </div>
       )}
 
-      {/* Bottom-Left (Desktop) or Bottom-Center (Touch Landscape): Compact Technique & Camera Controls */}
-      <div
-        className={`fixed z-20 flex flex-col gap-1.5 pointer-events-auto ${
-          touchControlsActive
-            ? compact
-              ? 'bottom-2.5 left-1/2 -translate-x-1/2 items-center'
-              : 'bottom-4 left-1/2 -translate-x-1/2 items-center'
-            : 'bottom-5 left-5'
-        }`}
-      >
-        <div className="flex items-center gap-1 flex-wrap justify-center">
-          {/* Technique Toggle: 刻滑 CARVE vs 平花 FREESTYLE */}
-          <div className="game-surface flex items-center mr-0.5">
+      {/* Technique & Camera Controls:
+          - Desktop: Full Bottom-Left tactical bar + keyboard hints (100% unchanged)
+          - Mobile Touch: Decluttered compact quick-pills tucked cleanly at Top-Left below the weather pill
+            so the bottom runway between Left Joystick & Right Jump stays 100% open! */}
+      {touchControlsActive ? (
+        <div
+          style={{ left: 'max(12px, env(safe-area-inset-left, 12px))' }}
+          className="fixed top-[84px] z-20 flex items-center gap-1 pointer-events-auto"
+        >
+          <div className="game-surface flex items-center">
             <button
+              type="button"
               onClick={() => onTechniqueChange('carve')}
-              className={`${compact ? 'px-2 py-1 text-[9.5px]' : 'px-2.5 py-1 text-[10px]'} font-bold tracking-wider transition ${
-                technique === 'carve' ? 'bg-white text-[#0a0c10]' : 'text-white/65 hover:text-white'
+              className={`min-h-[30px] px-2 py-1 text-[10px] font-bold tracking-wider transition ${
+                technique === 'carve' ? 'bg-white text-[#0a0c10]' : 'text-white/70'
               }`}
             >
-              {compact ? '刻滑' : '刻滑 CARVE'}
+              刻滑
             </button>
             <button
+              type="button"
               onClick={() => onTechniqueChange('freestyle')}
-              className={`${compact ? 'px-2 py-1 text-[9.5px]' : 'px-2.5 py-1 text-[10px]'} font-bold tracking-wider border-l border-white/10 transition ${
-                technique === 'freestyle' ? 'bg-[#e63b2e] text-white' : 'text-white/65 hover:text-white'
+              className={`min-h-[30px] px-2 py-1 text-[10px] font-bold tracking-wider border-l border-white/10 transition ${
+                technique === 'freestyle' ? 'bg-[#e63b2e] text-white' : 'text-white/70'
               }`}
             >
-              {compact ? '平花' : '平花 FREESTYLE [F]'}
+              平花
             </button>
           </div>
 
-          {(
-            [
-              { id: 'third', label: '追随' },
-              { id: 'filmer', label: '跟拍' },
-              { id: 'first', label: compact ? '第一' : '第一人称' },
-              { id: 'cinema', label: '航拍' },
-            ] as const
-          ).map((c) => (
-            <button
-              key={c.id}
-              onClick={() => onCameraModeChange(c.id)}
-              className={`${compact ? 'px-2 py-1 text-[9.5px]' : 'px-2.5 py-1 text-[10px]'} font-semibold tracking-wider flex items-center gap-1 transition ${
-                cameraMode === c.id ? 'game-btn-active' : 'game-surface text-white/75 hover:text-white'
-              }`}
-            >
-              {!compact && <Camera className="w-3 h-3" />}
-              {c.label}
-            </button>
-          ))}
           <button
+            type="button"
+            onClick={cycleCameraMode}
+            title="点击切换机位（追随 / 跟拍 / 第一人称 / 航拍）"
+            className="min-h-[30px] game-surface px-2.5 py-1 text-[10px] font-semibold tracking-wider text-white/90 flex items-center gap-1"
+          >
+            <Camera className="w-3 h-3 text-[#e63b2e]" />
+            <span>{cameraLabels[cameraMode]}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleAutoCruise}
-            className={`${compact ? 'px-2 py-1 text-[9.5px]' : 'px-2.5 py-1 text-[10px]'} font-semibold tracking-wider flex items-center gap-1 transition ${
-              autoCruise
-                ? 'bg-[#e63b2e] text-white border border-[#e63b2e]'
-                : 'game-surface text-white/75 hover:text-white'
+            className={`min-h-[30px] px-2 py-1 text-[10px] font-semibold tracking-wider flex items-center gap-1 transition ${
+              autoCruise ? 'bg-[#e63b2e] text-white border border-[#e63b2e]' : 'game-surface text-white/80'
             }`}
           >
             <Sparkles className="w-3 h-3" />
-            {autoCruise ? '巡航中' : compact ? '巡航' : '巡航 [E]'}
+            <span>{autoCruise ? '巡航中' : '巡航'}</span>
           </button>
+
           <button
+            type="button"
             onClick={onRespawn}
-            className={`game-surface ${compact ? 'px-2 py-1 text-[9.5px]' : 'px-2.5 py-1 text-[10px]'} font-semibold text-white/75 hover:text-white flex items-center gap-1 transition`}
+            title="回到当前雪道起点"
+            className="min-h-[30px] game-surface px-2 py-1 text-[10px] font-semibold text-white/80 flex items-center gap-1"
           >
             <RotateCcw className="w-3 h-3" />
-            {compact ? '重置' : '重置 [R]'}
+            <span>重置</span>
           </button>
         </div>
+      ) : (
+        <div className="fixed bottom-5 left-5 z-20 flex flex-col gap-1.5 pointer-events-auto">
+          <div className="flex items-center gap-1 flex-wrap justify-center">
+            {/* Technique Toggle: 刻滑 CARVE vs 平花 FREESTYLE */}
+            <div className="game-surface flex items-center mr-0.5">
+              <button
+                onClick={() => onTechniqueChange('carve')}
+                className={`px-2.5 py-1 text-[10px] font-bold tracking-wider transition ${
+                  technique === 'carve' ? 'bg-white text-[#0a0c10]' : 'text-white/65 hover:text-white'
+                }`}
+              >
+                刻滑 CARVE
+              </button>
+              <button
+                onClick={() => onTechniqueChange('freestyle')}
+                className={`px-2.5 py-1 text-[10px] font-bold tracking-wider border-l border-white/10 transition ${
+                  technique === 'freestyle' ? 'bg-[#e63b2e] text-white' : 'text-white/65 hover:text-white'
+                }`}
+              >
+                平花 FREESTYLE [F]
+              </button>
+            </div>
 
-        {!touchControlsActive && (
+            {(
+              [
+                { id: 'third', label: '追随' },
+                { id: 'filmer', label: '跟拍' },
+                { id: 'first', label: '第一人称' },
+                { id: 'cinema', label: '航拍' },
+              ] as const
+            ).map((c) => (
+              <button
+                key={c.id}
+                onClick={() => onCameraModeChange(c.id)}
+                className={`px-2.5 py-1 text-[10px] font-semibold tracking-wider flex items-center gap-1 transition ${
+                  cameraMode === c.id ? 'game-btn-active' : 'game-surface text-white/75 hover:text-white'
+                }`}
+              >
+                <Camera className="w-3 h-3" />
+                {c.label}
+              </button>
+            ))}
+            <button
+              onClick={onToggleAutoCruise}
+              className={`px-2.5 py-1 text-[10px] font-semibold tracking-wider flex items-center gap-1 transition ${
+                autoCruise
+                  ? 'bg-[#e63b2e] text-white border border-[#e63b2e]'
+                  : 'game-surface text-white/75 hover:text-white'
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              {autoCruise ? '巡航中' : '巡航 [E]'}
+            </button>
+            <button
+              onClick={onRespawn}
+              className="game-surface px-2.5 py-1 text-[10px] font-semibold text-white/75 hover:text-white flex items-center gap-1 transition"
+            >
+              <RotateCcw className="w-3 h-3" />
+              重置 [R]
+            </button>
+          </div>
+
           <div className="game-surface px-3 py-1.5 text-[10px] font-mono tracking-wider text-white/85 flex items-center gap-3 flex-wrap w-fit shadow-lg">
             <span className="flex items-center gap-1">
               <kbd className="px-1.5 py-0.5 bg-white/15 border border-white/25 text-white font-bold text-[9px]">W/S</kbd>
@@ -343,8 +464,8 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
               <span className="text-white/75">换装/切歌</span>
             </span>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Speedometer: Top-Right on Touch Landscape (clear of Right-Thumb Action Buttons!) / Bottom-Right on Desktop */}
       <div

@@ -10,11 +10,33 @@ html, body, #root {
   padding: 0;
   overflow: hidden;
   overscroll-behavior: none;
-  touch-action: none;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   -webkit-touch-callout: none;
   background: #080a0e;
   font-family: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+canvas {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Native 60fps touch scrolling inside mobile drawers, sheets & sidebars */
+.touch-scroll-y {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+button,
+a {
+  touch-action: manipulation;
+}
+
+input[type='range'] {
+  touch-action: pan-x;
 }
 
 /* Software 90° forced-landscape fallback for iOS Safari / WeChat / locked-rotation phones */

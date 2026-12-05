@@ -146,7 +146,8 @@ export class SkiEngine {
   private nightAheadLight: THREE.PointLight;
   private prevAirborneAudio = false;
   private lastClickTime = 0;
-  private shadowFrameToggle = false;
+  private mobileFramePhase = 0;
+  private activeDragPointerId: number | null = null;
   private lastOverviewPinSig = '';
 
   public resortData: ResortData | null = null;
@@ -204,6 +205,15 @@ export class SkiEngine {
   private camTransitioning = false;
   private camTargetPos = new THREE.Vector3();
   private camTargetLook = new THREE.Vector3();
+  private tmpFwdBody = new THREE.Vector3();
+  private tmpRightBody = new THREE.Vector3();
+  private tmpFwdCam = new THREE.Vector3();
+  private tmpRightCam = new THREE.Vector3();
+  private tmpSlopeFwd = new THREE.Vector3();
+  private tmpDesiredPos = new THREE.Vector3();
+  private tmpDesiredLook = new THREE.Vector3();
+  private tmpDesiredOffset = new THREE.Vector3();
+  private tmpBehindDir = new THREE.Vector3();
 
   private rafId = 0;
   private clock = new THREE.Clock();
@@ -250,7 +260,7 @@ export class SkiEngine {
     this.mobilePerf = isMobilePerformanceTier();
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.25, this.mobilePerf ? 22000 : 36000);
+    this.camera = new THREE.PerspectiveCamera(54, w / h, this.mobilePerf ? 8.0 : 0.25, this.mobilePerf ? 32000 : 36000);
     this.camera.position.copy(this.overviewCamPos);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -785,6 +795,29 @@ export class SkiEngine {
     this.callbacks.onTechniqueChange?.(tech);
   }
 
+  /**
+   * Mobile-only dynamic near/far depth-buffer precision optimizer:
+   * Raises `camera.near` from 0.25m to 0.85m in 3rd-person ski/lift/preview and 8.0m in overview
+   * (boosting 150m–1200m mid/base Z-buffer precision 3.4×–32× to eliminate Z-fighting flicker),
+   * while keeping `far = 32000` so the 56 km vista & 22.5 km sunset/cloud domes never clip.
+   * Desktop `near/far` remains 100% untouched.
+   */
+  private syncMobileCameraClipPlanes(): void {
+    if (!this.mobilePerf) return;
+    let targetNear = 0.85;
+    const targetFar = 32000;
+    if (this.mode === 'overview') {
+      targetNear = 8.0;
+    } else if (this.mode === 'ski' && this.cameraMode === 'first') {
+      targetNear = 0.28;
+    }
+    if (Math.abs(this.camera.near - targetNear) > 1e-3 || Math.abs(this.camera.far - targetFar) > 1) {
+      this.camera.near = targetNear;
+      this.camera.far = targetFar;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
   public setCameraMode(cm: CameraMode): void {
     this.cameraMode = cm;
     if (cm === 'filmer') {
@@ -802,6 +835,7 @@ export class SkiEngine {
       this.character.setVisible(true);
       this.character.setFirstPersonMode(cm === 'first');
     }
+    this.syncMobileCameraClipPlanes();
     this.callbacks.onCameraModeChange?.(cm);
   }
 
@@ -932,8 +966,12 @@ export class SkiEngine {
     this.resortBuilder.highlightTrail(this.selectedTrail?.id ?? null, true);
     this.resortBuilder.setForestShadowCast(false);
     this.camera.fov = 55;
+    this.syncMobileCameraClipPlanes();
     this.camera.updateProjectionMatrix();
     this.atmosphere.focusShadowOn(this.overviewShadowCenter, this.overviewShadowRadius);
+    if (this.mobilePerf) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     // Smooth zoom out to scenic mountain overview
     this.camTargetLook.copy(this.overviewLookPos);
@@ -974,6 +1012,7 @@ export class SkiEngine {
     this.resortBuilder.highlightTrail(null, false);
     this.resortBuilder.setForestShadowCast(true);
     this.camera.fov = track.isMagicCarpet ? 64 : 60;
+    this.syncMobileCameraClipPlanes();
     this.camera.updateProjectionMatrix();
 
     // Snap camera immediately to base boarding station so transition is crisp
@@ -1162,6 +1201,7 @@ export class SkiEngine {
     // Pure photographic real-world view without giant floating pipes obstructing the run!
     this.resortBuilder.highlightTrail(null, false);
     this.resortBuilder.setForestShadowCast(true);
+    this.syncMobileCameraClipPlanes();
     this.previewYawOffset = 0;
     this.previewPitchOffset = 0;
     this.setPreviewProgress(progress);
@@ -1198,7 +1238,10 @@ export class SkiEngine {
     this.setPreviewFocalMm(this.previewFocalMm);
     this.updatePreviewCameraLook(px, py + 1.72, pz, lx, ly + 1.1, lz);
 
-    this.atmosphere.focusShadowOn(new THREE.Vector3(px, py, pz), 360);
+    this.atmosphere.focusShadowOn(new THREE.Vector3(px, py, pz), this.mobilePerf ? 180 : 360, this.mobilePerf);
+    if (this.mobilePerf) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     const elevM = Math.round(py + this.terrain.meta.baseElev);
     const slopeDeg = Math.round(this.terrain.getSlopeDeg(px, pz) * 10) / 10;
@@ -1274,7 +1317,12 @@ export class SkiEngine {
     this.camera.position.copy(this.camPosSmooth);
     this.camera.lookAt(this.camLookSmooth);
     this.camera.fov = 58;
+    this.syncMobileCameraClipPlanes();
     this.camera.updateProjectionMatrix();
+    if (this.mobilePerf) {
+      this.atmosphere.focusShadowOn(this.physics.pos, 48, true);
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   public startChallenge(id: ChallengeId): void {
@@ -1318,6 +1366,11 @@ export class SkiEngine {
     this.camLookSmooth.copy(this.physics.pos).addScaledVector(fwd, 16).add(new THREE.Vector3(0, 0.95, 0));
     this.camera.position.copy(this.camPosSmooth);
     this.camera.lookAt(this.camLookSmooth);
+    this.syncMobileCameraClipPlanes();
+    if (this.mobilePerf) {
+      this.atmosphere.focusShadowOn(this.physics.pos, 48, true);
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.callbacks.onDropInTriggered?.();
   }
 
@@ -1411,6 +1464,8 @@ export class SkiEngine {
 
   private handlePointerDown(e: PointerEvent): void {
     this.audio.unlock();
+    if (this.activeDragPointerId !== null) return;
+    this.activeDragPointerId = e.pointerId;
     this.pointerDownPos.set(e.clientX, e.clientY);
     if (this.mode === 'overview') {
       this.nightPisteLight.intensity = 0;
@@ -1424,24 +1479,32 @@ export class SkiEngine {
   }
 
   private handlePointerMove(e: PointerEvent): void {
+    if (this.activeDragPointerId !== null && e.pointerId !== this.activeDragPointerId) return;
+    const cssRotated = document.documentElement.classList.contains('force-landscape');
     if (this.mode === 'preview' && this.isDraggingPreview) {
-      const dx = e.clientX - this.lastPointerX;
-      const dy = e.clientY - this.lastPointerY;
+      const rawDx = e.clientX - this.lastPointerX;
+      const rawDy = e.clientY - this.lastPointerY;
+      const dx = cssRotated ? rawDy : rawDx;
+      const dy = cssRotated ? -rawDx : rawDy;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       this.previewYawOffset -= dx * 0.0042;
       this.previewPitchOffset = THREE.MathUtils.clamp(this.previewPitchOffset - dy * 0.0035, -0.75, 0.75);
       this.refreshPreviewLook();
     } else if (this.mode === 'gondola' && this.isDraggingPreview) {
-      const dx = e.clientX - this.lastPointerX;
-      const dy = e.clientY - this.lastPointerY;
+      const rawDx = e.clientX - this.lastPointerX;
+      const rawDy = e.clientY - this.lastPointerY;
+      const dx = cssRotated ? rawDy : rawDx;
+      const dy = cssRotated ? -rawDx : rawDy;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       this.rideYawOffset -= dx * 0.0045;
       this.ridePitchOffset = THREE.MathUtils.clamp(this.ridePitchOffset - dy * 0.0035, -0.65, 0.55);
     } else if (this.mode === 'ski' && this.isDraggingPreview && (this.cameraMode === 'third' || this.cameraMode === 'filmer')) {
-      const dx = e.clientX - this.lastPointerX;
-      const dy = e.clientY - this.lastPointerY;
+      const rawDx = e.clientX - this.lastPointerX;
+      const rawDy = e.clientY - this.lastPointerY;
+      const dx = cssRotated ? rawDy : rawDx;
+      const dy = cssRotated ? -rawDx : rawDy;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       this.skiOrbitYaw -= dx * 0.0055;
@@ -1452,6 +1515,8 @@ export class SkiEngine {
   }
 
   private handlePointerUp(e: PointerEvent): void {
+    if (this.activeDragPointerId !== null && e.pointerId !== this.activeDragPointerId) return;
+    this.activeDragPointerId = null;
     this.isDraggingPreview = false;
     if (this.mode !== 'overview') return;
     const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
@@ -1525,8 +1590,12 @@ export class SkiEngine {
       v.project(this.camera);
       const sx = (v.x * 0.5 + 0.5) * w;
       const sy = (-v.y * 0.5 + 0.5) * h;
-      // Avoid clipping behind left trail sidebar or top bar
-      const visible = v.z < 1 && sx > 365 && sx < w - 210 && sy > 95 && sy < h - 85;
+      // Avoid clipping behind desktop sidebars; on compact mobile (collapsed pills), allow full central mountain framing
+      const minX = this.mobilePerf ? 56 : 365;
+      const maxX = this.mobilePerf ? w - 56 : w - 210;
+      const minY = this.mobilePerf ? 54 : 95;
+      const maxY = this.mobilePerf ? h - 54 : h - 85;
+      const visible = v.z < 1 && sx > minX && sx < maxX && sy > minY && sy < maxY;
       pins.push({
         id: lm.id,
         name: lm.name,
@@ -1575,16 +1644,20 @@ export class SkiEngine {
       this.wardrobeShowcaseSec = Math.max(0, this.wardrobeShowcaseSec - dt);
     }
 
-    const fwdBody = new THREE.Vector3(-Math.sin(heading), 0, -Math.cos(heading));
-    const rightBody = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading));
-    const fwdCam = new THREE.Vector3(-Math.sin(this.camHeadingSmooth), 0, -Math.cos(this.camHeadingSmooth));
-    const rightCam = new THREE.Vector3(Math.cos(this.camHeadingSmooth), 0, -Math.sin(this.camHeadingSmooth));
+    this.tmpFwdBody.set(-Math.sin(heading), 0, -Math.cos(heading));
+    this.tmpRightBody.set(Math.cos(heading), 0, -Math.sin(heading));
+    this.tmpFwdCam.set(-Math.sin(this.camHeadingSmooth), 0, -Math.cos(this.camHeadingSmooth));
+    this.tmpRightCam.set(Math.cos(this.camHeadingSmooth), 0, -Math.sin(this.camHeadingSmooth));
+    const fwdBody = this.tmpFwdBody;
+    const rightBody = this.tmpRightBody;
+    const fwdCam = this.tmpFwdCam;
+    const rightCam = this.tmpRightCam;
 
     if (this.cameraMode === 'first') {
       // True GoPro MAX Helmet First-Person POV: stabilized horizon + carving skis / snowboard nose & poles visible!
-      const headPos = this.character.getHeadWorldPosition();
+      const headPos = this.character.getHeadWorldPosition(this.tmpDesiredPos);
       const slopeN = this.physics.getJumpInrunNormal() ?? this.terrain.getNormal(pos.x, pos.z);
-      const slopeFwd = new THREE.Vector3().crossVectors(slopeN, rightBody).normalize();
+      const slopeFwd = this.tmpSlopeFwd.crossVectors(slopeN, rightBody).normalize();
 
       const bob = Math.sin(this.elapsed * 9.5) * 0.028 * speedNorm * (telemetry.airborne ? 0 : 1);
       const landDip = -this.physics.landingImpact * 0.18;
@@ -1592,11 +1665,11 @@ export class SkiEngine {
       headPos.y += bob + landDip + 0.06;
       this.camera.position.lerp(headPos, Math.min(1, dt * 24));
 
-      const lookTarget = headPos
-        .clone()
+      const lookTarget = this.tmpDesiredLook
+        .copy(headPos)
         .addScaledVector(slopeFwd, 24)
-        .addScaledVector(rightBody, -this.physics.edgeAngle * 1.1)
-        .add(new THREE.Vector3(0, -6.2, 0));
+        .addScaledVector(rightBody, -this.physics.edgeAngle * 1.1);
+      lookTarget.y -= 6.2;
       this.camera.lookAt(lookTarget);
       this.camRollSmooth = THREE.MathUtils.lerp(this.camRollSmooth, -this.physics.edgeAngle * 0.042, Math.min(1, dt * 4.5));
       this.camera.rotateZ(this.camRollSmooth);
@@ -1613,23 +1686,23 @@ export class SkiEngine {
       const dist = 3.15 + speedNorm * 0.28;
       const height = 1.24 + this.skiOrbitPitch * 1.8 - (telemetry.airborne ? 0.12 : 0);
 
-      const desiredOffset = new THREE.Vector3(
+      const desiredOffset = this.tmpDesiredOffset.set(
         (fwdCam.x * (-cosA) + rightCam.x * sinA) * dist,
         height,
         (fwdCam.z * (-cosA) + rightCam.z * sinA) * dist
       );
       this.camRelOffsetSmooth.lerp(desiredOffset, Math.min(1, dt * 10.5));
 
-      const desiredPos = pos.clone().add(this.camRelOffsetSmooth);
+      const desiredPos = this.tmpDesiredPos.copy(pos).add(this.camRelOffsetSmooth);
       const minG = this.terrain.getHeight(desiredPos.x, desiredPos.z) + 0.95;
       desiredPos.y = Math.max(desiredPos.y, minG);
 
       // Frame athlete cleanly slightly above/left of center (100% clear of bottom-right speedometer at 0-110 km/h!)
-      const desiredLook = pos
-        .clone()
+      const desiredLook = this.tmpDesiredLook
+        .copy(pos)
         .addScaledVector(fwdCam, -0.35)
-        .addScaledVector(rightCam, -0.22)
-        .add(new THREE.Vector3(0, 0.96 - this.physics.landingImpact * 0.14, 0));
+        .addScaledVector(rightCam, -0.22);
+      desiredLook.y += 0.96 - this.physics.landingImpact * 0.14;
 
       this.camPosSmooth.copy(desiredPos);
       this.camLookSmooth.copy(desiredLook);
@@ -1643,16 +1716,18 @@ export class SkiEngine {
     } else if (this.cameraMode === 'cinema') {
       // FPV Helicopter / DJI Inspire Tracking Shot with smooth banking & elevated terrain clearance!
       const angle = Math.sin(this.elapsed * 0.28) * 0.72 + 0.78;
-      const desiredPos = pos
-        .clone()
+      const desiredPos = this.tmpDesiredPos
+        .copy(pos)
         .addScaledVector(fwdCam, -Math.cos(angle) * 10.2)
-        .addScaledVector(rightCam, Math.sin(angle) * 9.2)
-        .add(new THREE.Vector3(0, 5.8, 0));
+        .addScaledVector(rightCam, Math.sin(angle) * 9.2);
+      desiredPos.y += 5.8;
       const minG = this.terrain.getHeight(desiredPos.x, desiredPos.z) + 3.2;
       desiredPos.y = Math.max(desiredPos.y, minG);
 
       this.camPosSmooth.lerp(desiredPos, Math.min(1, dt * 4.8));
-      this.camLookSmooth.lerp(pos.clone().addScaledVector(fwdCam, 2.2).add(new THREE.Vector3(0, 1.1, 0)), Math.min(1, dt * 8));
+      const desiredLook = this.tmpDesiredLook.copy(pos).addScaledVector(fwdCam, 2.2);
+      desiredLook.y += 1.1;
+      this.camLookSmooth.lerp(desiredLook, Math.min(1, dt * 8));
       this.camera.position.copy(this.camPosSmooth);
       this.camera.lookAt(this.camLookSmooth);
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 53 + speedNorm * 8, dt * 4);
@@ -1680,18 +1755,18 @@ export class SkiEngine {
 
       const cosY = Math.cos(effOrbitYaw);
       const sinY = Math.sin(effOrbitYaw);
-      const behindDir = new THREE.Vector3(
+      const behindDir = this.tmpBehindDir.set(
         fwdCam.x * (-cosY) + rightCam.x * sinY,
         0,
         fwdCam.z * (-cosY) + rightCam.z * sinY
       );
       // Gentle outer-carve offset (anti-dizziness: minimal horizontal camera swing on A/D edge changes!)
       const carveFraming = -this.physics.edgeAngle * 0.26 * (1 - showcaseBlend);
-      const desiredPos = pos
-        .clone()
+      const desiredPos = this.tmpDesiredPos
+        .copy(pos)
         .addScaledVector(behindDir, dist)
-        .addScaledVector(rightCam, carveFraming)
-        .add(new THREE.Vector3(0, height, 0));
+        .addScaledVector(rightCam, carveFraming);
+      desiredPos.y += height;
 
       // Multi-point terrain + elevated ski-jump in-run deck clearance check so camera NEVER dips underneath snow/concrete!
       const midX = (pos.x + desiredPos.x) * 0.5;
@@ -1715,7 +1790,7 @@ export class SkiEngine {
         : telemetry.airborne
           ? pos.y - 1.15
           : Math.max(slopeAheadH + 1.95, pos.y - 4.2 - steepLift * 1.4) + landThud * 0.5;
-      const desiredLook = new THREE.Vector3(
+      const desiredLook = this.tmpDesiredLook.set(
         pos.x + fwdCam.x * lookDist + lookLeadX,
         THREE.MathUtils.lerp(baseLookY, pos.y + 1.08, Math.max(showcaseBlend, Math.min(1, Math.abs(effOrbitYaw) * 0.75))),
         pos.z + fwdCam.z * lookDist + lookLeadZ
@@ -1774,10 +1849,24 @@ export class SkiEngine {
     this.elapsed += dt;
     this.terrain.shaderUniforms.uSnowSparkleTime.value = this.elapsed;
 
+    // 3-phase staggered mobile frame scheduler (phase 0 = lifts/mist/props, phase 1 = crowd, phase 2 = shadow map)
+    // Eliminates frame-time spikes from subsystems colliding on the same frame; desktop runs every frame unchanged.
+    this.mobileFramePhase = (this.mobileFramePhase + 1) % 3;
+    const updateMobileShadowThisFrame = this.mobilePerf && this.mode !== 'overview' && this.mobileFramePhase === 2;
+
     // Live animated clouds, gondolas, chairlifts, fluttering flags, snow cannons, and sculpted AI skiers
-    this.atmosphere.update(this.elapsed);
-    this.resortBuilder.update(dt, this.elapsed);
-    this.crowd.update(dt, this.elapsed);
+    this.atmosphere.update(this.elapsed, this.camera.position);
+    this.resortBuilder.update(
+      dt,
+      this.elapsed,
+      this.mobilePerf ? this.mobileFramePhase === 0 : undefined,
+      this.camera.position
+    );
+    this.crowd.update(
+      dt,
+      this.elapsed,
+      this.mobilePerf ? this.mobileFramePhase === 1 : undefined
+    );
 
     if (this.mode === 'overview') {
       this.nightPisteLight.intensity = 0;
@@ -1872,7 +1961,11 @@ export class SkiEngine {
             this.camera.lookAt(this.camLookSmooth);
           }
 
-          this.atmosphere.focusShadowOn(cabPos, 220);
+          if (!this.mobilePerf) {
+            this.atmosphere.focusShadowOn(cabPos, 220);
+          } else if (updateMobileShadowThisFrame) {
+            this.atmosphere.focusShadowOn(cabPos, 110, true);
+          }
 
           this.uiEmitAcc += dt;
           if (this.uiEmitAcc > 0.08) {
@@ -1898,7 +1991,10 @@ export class SkiEngine {
         verticalVel: this.physics.vel.y,
         slopeChangeRate: this.physics.lastSlopeChangeRate,
         edgeAngle: this.physics.edgeAngle,
-        steerInput: (this.keys.left ? 1 : 0) - (this.keys.right ? 1 : 0),
+        steerInput:
+          Math.abs(this.keys.analogSteer ?? 0) > 0.02
+            ? (this.keys.analogSteer ?? 0)
+            : (this.keys.left ? 1 : 0) - (this.keys.right ? 1 : 0),
         tucking: telemetry.tucking,
         braking: telemetry.brakingIntensity,
         ollieCharge: this.physics.ollieCharge,
@@ -1923,9 +2019,13 @@ export class SkiEngine {
       });
 
       // Tight 64m 4K Shadow Cascade -> ultra-crisp 3cm shadows on poles, skis, pines, kickers & B-nets!
-      // (Mountain-scale shading now comes from the baked DEM light masks, so this map only has to cover
-      //  the near field: 110 m half-extent at 4096 px = 5.4 cm/texel, with far more trees/lifts shadowed.)
-      this.atmosphere.focusShadowOn(this.physics.pos, 110);
+      // On mobile, update sun shadow matrix ONLY on the exact frame ShadowMap renders (zero 30Hz matrix/map desync!)
+      // and tighten near-field cascade to 48m with texel snapping (9.3 cm/texel, zero edge swimming!).
+      if (!this.mobilePerf) {
+        this.atmosphere.focusShadowOn(this.physics.pos, 110);
+      } else if (updateMobileShadowThisFrame) {
+        this.atmosphere.focusShadowOn(this.physics.pos, 48, true);
+      }
       this.updateSkiCamera(dt, telemetry);
 
       // Dynamic Night Skiing Stadium Floodlight tracking rider on-piste (dims dramatically when entering dark backcountry!)
@@ -2016,11 +2116,8 @@ export class SkiEngine {
       this.mode === 'ski' && this.physics.airborne,
       this.elapsed
     );
-    if (this.mobilePerf && this.mode !== 'overview') {
-      this.shadowFrameToggle = !this.shadowFrameToggle;
-      if (this.shadowFrameToggle) {
-        this.renderer.shadowMap.needsUpdate = true;
-      }
+    if (updateMobileShadowThisFrame) {
+      this.renderer.shadowMap.needsUpdate = true;
     }
     this.renderer.info.autoReset = false;
     this.renderer.info.reset();

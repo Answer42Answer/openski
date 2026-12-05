@@ -14,6 +14,10 @@ import {
   Music,
   Droplets,
   Globe,
+  Volume2,
+  VolumeX,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type { SkiEngine, PreviewPointInfo, ScreenPin } from './engine/SkiEngine';
 import {
@@ -158,6 +162,7 @@ export function App() {
   const [muted, setMuted] = useState(false);
   const [autoCruise, setAutoCruise] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mobileWeatherOpen, setMobileWeatherOpen] = useState(false);
   const [nearbyLift, setNearbyLift] = useState<NearbyLiftInfo | null>(null);
   const [liftRide, setLiftRide] = useState<LiftRideStatus | null>(null);
   const [challengeStatus, setChallengeStatus] = useState<ChallengeStatus | null>(null);
@@ -465,6 +470,8 @@ export function App() {
     if (!eng) return;
     setMode(nextMode);
     setDrawerOpen(false);
+    setWardrobeOpen(false);
+    setMobileWeatherOpen(false);
     if (nextMode === 'overview') {
       eng.enterOverviewMode();
     } else if (nextMode === 'preview') {
@@ -503,6 +510,10 @@ export function App() {
     setDrawerOpen(false);
     engineRef.current?.startChallenge(id);
   };
+
+  const handleVirtualInput = useCallback((partial: Parameters<SkiEngine['setVirtualInput']>[0]) => {
+    engineRef.current?.setVirtualInput(partial);
+  }, []);
 
   const handleRideLift = (liftId?: string) => {
     const eng = engineRef.current;
@@ -634,80 +645,118 @@ export function App() {
           onToggleWardrobe={() => {
             setWardrobeOpen((v) => !v);
             setDrawerOpen(false);
+            setMobileWeatherOpen(false);
           }}
           onCycleBgm={handleGlobalCycleBgm}
           onToggleMute={handleGlobalToggleMute}
           onToggleDrawer={() => {
             setDrawerOpen((v) => !v);
             setWardrobeOpen(false);
+            setMobileWeatherOpen(false);
           }}
           onCycleGondola={() => handleRideLift()}
         />
       )}
 
+      {/* Tap-outside Backdrop for Mobile Modal Sheets (Wardrobe / Settings) */}
+      {!loading && viewport.isCompactLandscape && (wardrobeOpen || drawerOpen) && (
+        <div
+          onClick={() => {
+            setWardrobeOpen(false);
+            setDrawerOpen(false);
+          }}
+          className="fixed inset-0 z-40 bg-black/40 pointer-events-auto"
+        />
+      )}
+
       {/* Sleek Designer Ski Wardrobe & Gear Customizer Popover (6 Curated Loose Alpine Kits + 1-Click Front Filmer Showcase!) */}
       {!loading && wardrobeOpen && (
-        <div className="fixed top-16 right-5 z-40 w-[336px] game-panel p-4 space-y-3 pointer-events-auto shadow-2xl">
-          <div className="flex items-center justify-between border-b border-white/10 pb-2">
+        <div
+          style={
+            viewport.isCompactLandscape
+              ? { right: 'max(10px, env(safe-area-inset-right, 10px))' }
+              : undefined
+          }
+          className={`fixed ${
+            viewport.isCompactLandscape
+              ? 'top-12 bottom-2.5 z-50 w-[min(92vw,372px)] p-3 flex flex-col gap-2'
+              : 'top-16 right-5 z-40 w-[336px] p-4 space-y-3'
+          } game-panel pointer-events-auto shadow-2xl`}
+        >
+          <div className="flex items-center justify-between border-b border-white/10 pb-2 shrink-0">
             <div className="flex items-center gap-2">
               <Shirt className="w-3.5 h-3.5 text-[#e63b2e]" />
               <span className="text-[11px] font-bold tracking-[0.16em] text-white uppercase">
                 角色潮牌穿搭系统
               </span>
-              <span className="text-[9px] font-mono text-white/45">[O] 换装</span>
+              {!viewport.isCompactLandscape && (
+                <span className="text-[9px] font-mono text-white/45">[O] 换装</span>
+              )}
             </div>
-            <button onClick={() => setWardrobeOpen(false)} className="text-white/50 hover:text-white">
+            <button
+              type="button"
+              onClick={() => setWardrobeOpen(false)}
+              className="p-1 -mr-1 text-white/60 hover:text-white"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5">
-            {OUTFIT_PRESETS.map((o) => {
-              const active = outfitId === o.id;
-              return (
-                <button
-                  key={o.id}
-                  type="button"
-                  onClick={() => {
-                    setOutfitId(o.id);
-                    engineRef.current?.setOutfit(o.id, true);
-                  }}
-                  className={`p-2 text-left border transition flex flex-col gap-1 ${
-                    active
-                      ? 'bg-white text-[#0a0c10] border-white'
-                      : 'bg-white/[0.04] text-white border-white/12 hover:border-white/35'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[11px] font-bold tracking-wider truncate">{o.name}</span>
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <span
-                        className="w-2.5 h-2.5 border border-black/25"
-                        style={{ backgroundColor: o.swatchPrimary }}
-                      />
-                      <span
-                        className="w-2.5 h-2.5 border border-black/25"
-                        style={{ backgroundColor: o.swatchSecondary }}
-                      />
-                      <span
-                        className="w-2.5 h-2.5 rounded-full border border-black/25"
-                        style={{ backgroundColor: o.swatchGoggle }}
-                      />
+          <div
+            className={
+              viewport.isCompactLandscape
+                ? 'flex-1 min-h-0 overflow-y-auto touch-scroll-y space-y-2 pr-0.5'
+                : 'space-y-3'
+            }
+          >
+            <div className="grid grid-cols-2 gap-1.5">
+              {OUTFIT_PRESETS.map((o) => {
+                const active = outfitId === o.id;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => {
+                      setOutfitId(o.id);
+                      engineRef.current?.setOutfit(o.id, true);
+                    }}
+                    className={`${viewport.isCompactLandscape ? 'p-1.5' : 'p-2'} text-left border transition flex flex-col gap-1 ${
+                      active
+                        ? 'bg-white text-[#0a0c10] border-white'
+                        : 'bg-white/[0.04] text-white border-white/12 hover:border-white/35'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-bold tracking-wider truncate">{o.name}</span>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <span
+                          className="w-2.5 h-2.5 border border-black/25"
+                          style={{ backgroundColor: o.swatchPrimary }}
+                        />
+                        <span
+                          className="w-2.5 h-2.5 border border-black/25"
+                          style={{ backgroundColor: o.swatchSecondary }}
+                        />
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-black/25"
+                          style={{ backgroundColor: o.swatchGoggle }}
+                        />
+                      </div>
                     </div>
-                  </div>
-                  <div className={`text-[8px] font-mono tracking-wider truncate ${active ? 'text-[#0a0c10]/70' : 'text-white/45'}`}>
-                    {o.brandTag}
-                  </div>
-                </button>
-              );
-            })}
+                    <div className={`text-[8px] font-mono tracking-wider truncate ${active ? 'text-[#0a0c10]/70' : 'text-white/45'}`}>
+                      {o.brandTag}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="text-[10px] text-white/70 bg-white/[0.04] border border-white/10 px-2.5 py-1.5 leading-relaxed">
+              {OUTFIT_PRESETS.find((o) => o.id === outfitId)?.desc}
+            </div>
           </div>
 
-          <div className="text-[10px] text-white/70 bg-white/[0.04] border border-white/10 px-2.5 py-2 leading-relaxed">
-            {OUTFIT_PRESETS.find((o) => o.id === outfitId)?.desc}
-          </div>
-
-          <div className="flex items-center gap-1.5 pt-0.5">
+          <div className="flex items-center gap-1.5 pt-0.5 shrink-0">
             {mode !== 'ski' ? (
               <button
                 type="button"
@@ -733,11 +782,12 @@ export function App() {
                   const nextCam = cameraMode === 'filmer' ? 'third' : 'filmer';
                   setCameraMode(nextCam);
                   engineRef.current?.setCameraMode(nextCam);
+                  if (viewport.isCompactLandscape) setWardrobeOpen(false);
                 }}
-                className="w-full game-btn py-1.5 text-[11px] font-semibold tracking-wider flex items-center justify-center gap-1.5"
+                className="w-full game-btn py-2 text-[11px] font-semibold tracking-wider flex items-center justify-center gap-1.5"
               >
                 <Camera className="w-3.5 h-3.5" />
-                {cameraMode === 'filmer' ? '切回后方追随机位 [V]' : '切换侧前跟拍机位看正脸雪镜 [V]'}
+                {cameraMode === 'filmer' ? '切回后方追随机位' : '切换侧前跟拍机位看正脸雪镜'}
               </button>
             )}
           </div>
@@ -746,99 +796,51 @@ export function App() {
 
       {/* Compact Live Resort Weather (Temp + %RH Humidity + Snow Quality) + Daily Crowd Strip (Overview Mode Top-Center) */}
       {!loading && mode === 'overview' && weatherInfo && crowdReport && (
-        <button
-          onClick={() => setDrawerOpen(true)}
-          title="点击调整实时气象、湿度与客流场景"
-          className="fixed top-[62px] left-1/2 -translate-x-1/2 z-20 game-surface px-3.5 py-1.5 flex items-center gap-3 pointer-events-auto hover:bg-white/[0.08] transition whitespace-nowrap"
-        >
-          <span className="flex items-center gap-1.5 text-[10px] font-mono text-white/90">
-            <CloudSnow className="w-3.5 h-3.5 text-white/75" />
-            <span>{weatherInfo.tempC}°C</span>
-            <span className="text-white/70">{weatherInfo.conditionLabel}</span>
-            <span className="text-white/35">|</span>
-            <Droplets className="w-3 h-3 text-sky-300/80" />
-            <span>{weatherInfo.humidityPct}%RH</span>
-            <span className="text-sky-200/85">{weatherInfo.snowQualityLabel}</span>
-            <span className="text-white/35">|</span>
-            <Wind className="w-3 h-3 text-white/60" />
-            <span>{weatherInfo.windKmh}KM/H</span>
-          </span>
-          <span className="text-white/25">|</span>
-          <span className="flex items-center gap-1.5 text-[10px] font-mono text-white/90">
-            <Users className="w-3.5 h-3.5 text-white/70" />
-            <span>日约 {crowdReport.dailyTotalVisitors.toLocaleString()}人</span>
-          </span>
-          <span className="text-white/25">|</span>
-          <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold">
-            <span className="text-white/60">推荐值</span>
-            <span className="text-white">{crowdReport.recommendationScore}</span>
-            <span
-              className={`px-1.5 py-0.5 text-[9px] font-bold tracking-wider ${
-                crowdReport.recommendationTier === 'avoid'
-                  ? 'bg-[#e63b2e] text-white'
-                  : crowdReport.recommendationTier === 'caution'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-white text-[#0a0c10]'
-              }`}
-            >
-              {crowdReport.recommendationLabel}
-            </span>
-          </span>
-        </button>
-      )}
-
-      {/* Live Resort Telemetry & Go/No-Go Recommendation Panel (Ski Mode Top-Left) */}
-      {!loading && mode === 'ski' && weatherInfo && crowdReport && (
-        <div
-          onClick={() => setDrawerOpen(true)}
-          title="点击切换天气或客流场景"
-          style={{ left: viewport.isCompactLandscape ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px' }}
-          className={`fixed ${viewport.isCompactLandscape ? 'top-12 w-[198px] px-2 py-1.5 space-y-1' : 'top-[68px] w-[278px] px-3 py-2.5 space-y-2'} z-20 game-surface pointer-events-auto cursor-pointer hover:border-white/25 transition shadow-lg`}
-        >
-          {/* Row 1: Real Resort Weather + Humidity + Pressure */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
-              <span className="flex items-center gap-1.5 text-white font-semibold truncate">
-                <CloudSnow className="w-3.5 h-3.5 text-white/75 shrink-0" />
-                <span>{weatherInfo.tempC}°C</span>
-                <span className="truncate">{weatherInfo.conditionLabel}</span>
-              </span>
-              <span className="text-white/55 shrink-0">
-                风{weatherInfo.windKmh} · 雪{weatherInfo.snowDepthCm}CM
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[9px] font-mono text-white/65">
-              <span>湿度 {weatherInfo.humidityPct}%RH · {weatherInfo.pressureHpa}hPa</span>
+        viewport.isCompactLandscape ? (
+          <button
+            type="button"
+            onClick={() => {
+              setDrawerOpen(true);
+              setWardrobeOpen(false);
+            }}
+            title="点击展开实时气象与客流设置"
+            className="fixed top-12 left-1/2 -translate-x-1/2 z-20 min-h-[34px] game-surface px-3 py-1.5 flex items-center gap-2 pointer-events-auto whitespace-nowrap shadow-lg"
+          >
+            <CloudSnow className="w-3.5 h-3.5 text-white/80 shrink-0" />
+            <span className="text-[10.5px] font-mono font-bold text-white">{weatherInfo.tempC}°C</span>
+            <span className="text-[10px] font-mono text-sky-200/90">{weatherInfo.snowQualityLabel.slice(0, 4)}</span>
+            <span className="text-white/30">|</span>
+            <span className="text-[10px] font-mono text-white/85">推荐 {crowdReport.recommendationScore}</span>
+          </button>
+        ) : (
+          <button
+            onClick={() => setDrawerOpen(true)}
+            title="点击调整实时气象、湿度与客流场景"
+            className="fixed top-[62px] left-1/2 -translate-x-1/2 z-20 game-surface px-3.5 py-1.5 flex items-center gap-3 pointer-events-auto hover:bg-white/[0.08] transition whitespace-nowrap"
+          >
+            <span className="flex items-center gap-1.5 text-[10px] font-mono text-white/90">
+              <CloudSnow className="w-3.5 h-3.5 text-white/75" />
+              <span>{weatherInfo.tempC}°C</span>
+              <span className="text-white/70">{weatherInfo.conditionLabel}</span>
+              <span className="text-white/35">|</span>
+              <Droplets className="w-3 h-3 text-sky-300/80" />
+              <span>{weatherInfo.humidityPct}%RH</span>
               <span className="text-sky-200/85">{weatherInfo.snowQualityLabel}</span>
-            </div>
-          </div>
-
-          {/* Row 2: Daily Visitor Flow & Spatial Distribution */}
-          <div className="border-t border-white/10 pt-1.5 space-y-1">
-            <div className="flex items-center justify-between text-[10px] font-mono">
-              <span className="text-white/65 flex items-center gap-1">
-                <Users className="w-3 h-3" />
-                日客流约 <strong className="text-white">{crowdReport.dailyTotalVisitors.toLocaleString()}</strong>
-              </span>
-              <span className="text-white/65">排队 ~{crowdReport.liftWaitMinutes}分</span>
-            </div>
-            <div className="grid grid-cols-3 gap-1 text-[9px] font-mono text-white/75 bg-white/[0.04] px-1.5 py-1">
-              <span>道上 {crowdReport.activeOnSlopes.toLocaleString()}</span>
-              <span>山顶/准备 {crowdReport.prepAndSummit.toLocaleString()}</span>
-              <span>索道 {crowdReport.inLiftQueues.toLocaleString()}</span>
-            </div>
-          </div>
-
-          {/* Row 3: Go/No-Go Recommendation Index (0–100) */}
-          <div className="border-t border-white/10 pt-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-baseline gap-1.5 font-mono">
-                <span className="text-[9px] text-white/55 tracking-wider uppercase">出行推荐值</span>
-                <span className="text-sm font-black text-white tabular-nums">{crowdReport.recommendationScore}</span>
-                <span className="text-[9px] text-white/45">/100</span>
-              </div>
+              <span className="text-white/35">|</span>
+              <Wind className="w-3 h-3 text-white/60" />
+              <span>{weatherInfo.windKmh}KM/H</span>
+            </span>
+            <span className="text-white/25">|</span>
+            <span className="flex items-center gap-1.5 text-[10px] font-mono text-white/90">
+              <Users className="w-3.5 h-3.5 text-white/70" />
+              <span>日约 {crowdReport.dailyTotalVisitors.toLocaleString()}人</span>
+            </span>
+            <span className="text-white/25">|</span>
+            <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold">
+              <span className="text-white/60">推荐值</span>
+              <span className="text-white">{crowdReport.recommendationScore}</span>
               <span
-                className={`px-2 py-0.5 text-[10px] font-bold tracking-wider ${
+                className={`px-1.5 py-0.5 text-[9px] font-bold tracking-wider ${
                   crowdReport.recommendationTier === 'avoid'
                     ? 'bg-[#e63b2e] text-white'
                     : crowdReport.recommendationTier === 'caution'
@@ -848,32 +850,200 @@ export function App() {
               >
                 {crowdReport.recommendationLabel}
               </span>
+            </span>
+          </button>
+        )
+      )}
+
+      {/* Live Resort Telemetry & Go/No-Go Recommendation Panel (Ski Mode Top-Left — Progressive Pill on Mobile!) */}
+      {!loading && mode === 'ski' && weatherInfo && crowdReport && (
+        (viewport.isCompactLandscape || touchControlsActive) && !mobileWeatherOpen ? (
+          <button
+            type="button"
+            onClick={() => setMobileWeatherOpen(true)}
+            style={{ left: 'max(12px, env(safe-area-inset-left, 12px))' }}
+            className="fixed top-12 z-20 min-h-[30px] game-surface px-2.5 py-1 flex items-center gap-1.5 text-[10px] font-mono text-white/95 pointer-events-auto shadow-lg"
+          >
+            <CloudSnow className="w-3.5 h-3.5 text-sky-200 shrink-0" />
+            <span className="font-bold">{weatherInfo.tempC}°C</span>
+            <span className="text-sky-200/90">{weatherInfo.snowQualityLabel.slice(0, 4)}</span>
+            <span className="text-white/35">·</span>
+            <span>推荐{crowdReport.recommendationScore}</span>
+            <ChevronDown className="w-3 h-3 text-white/65" />
+          </button>
+        ) : (
+          <div
+            onClick={() => {
+              if (viewport.isCompactLandscape || touchControlsActive) {
+                setMobileWeatherOpen(false);
+              } else {
+                setDrawerOpen(true);
+              }
+            }}
+            title={viewport.isCompactLandscape || touchControlsActive ? '点击收起实况卡片' : '点击切换天气或客流场景'}
+            style={{ left: viewport.isCompactLandscape || touchControlsActive ? 'max(12px, env(safe-area-inset-left, 12px))' : '20px' }}
+            className={`fixed ${
+              viewport.isCompactLandscape || touchControlsActive
+                ? 'top-12 w-[238px] px-2.5 py-2 space-y-1.5 z-30'
+                : 'top-[68px] w-[278px] px-3 py-2.5 space-y-2 z-20'
+            } game-surface pointer-events-auto cursor-pointer hover:border-white/25 transition shadow-lg`}
+          >
+            {(viewport.isCompactLandscape || touchControlsActive) && (
+              <div className="flex items-center justify-between border-b border-white/10 pb-1 text-[9.5px] font-mono text-white/65">
+                <span>实时雪场气象与客流</span>
+                <span className="flex items-center gap-0.5 text-white/80">
+                  收起 <ChevronUp className="w-3 h-3" />
+                </span>
+              </div>
+            )}
+            {/* Row 1: Real Resort Weather + Humidity + Pressure */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                <span className="flex items-center gap-1.5 text-white font-semibold truncate">
+                  <CloudSnow className="w-3.5 h-3.5 text-white/75 shrink-0" />
+                  <span>{weatherInfo.tempC}°C</span>
+                  <span className="truncate">{weatherInfo.conditionLabel}</span>
+                </span>
+                <span className="text-white/55 shrink-0">
+                  风{weatherInfo.windKmh} · 雪{weatherInfo.snowDepthCm}CM
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[9px] font-mono text-white/65">
+                <span>湿度 {weatherInfo.humidityPct}%RH · {weatherInfo.pressureHpa}hPa</span>
+                <span className="text-sky-200/85">{weatherInfo.snowQualityLabel}</span>
+              </div>
             </div>
-            <div className="w-full h-[2px] bg-white/15 mt-1 overflow-hidden">
-              <div
-                className="h-full transition-all duration-300"
-                style={{
-                  width: `${crowdReport.recommendationScore}%`,
-                  backgroundColor: crowdReport.recommendationTier === 'avoid' ? '#e63b2e' : '#ffffff',
+
+            {/* Row 2: Daily Visitor Flow & Spatial Distribution */}
+            <div className="border-t border-white/10 pt-1.5 space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-mono">
+                <span className="text-white/65 flex items-center gap-1">
+                  <Users className="w-3 h-3" />
+                  日客流约 <strong className="text-white">{crowdReport.dailyTotalVisitors.toLocaleString()}</strong>
+                </span>
+                <span className="text-white/65">排队 ~{crowdReport.liftWaitMinutes}分</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 text-[9px] font-mono text-white/75 bg-white/[0.04] px-1.5 py-1">
+                <span>道上 {crowdReport.activeOnSlopes.toLocaleString()}</span>
+                <span>山顶/准备 {crowdReport.prepAndSummit.toLocaleString()}</span>
+                <span>索道 {crowdReport.inLiftQueues.toLocaleString()}</span>
+              </div>
+            </div>
+
+            {/* Row 3: Go/No-Go Recommendation Index (0–100) */}
+            <div className="border-t border-white/10 pt-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-baseline gap-1.5 font-mono">
+                  <span className="text-[9px] text-white/55 tracking-wider uppercase">出行推荐值</span>
+                  <span className="text-sm font-black text-white tabular-nums">{crowdReport.recommendationScore}</span>
+                  <span className="text-[9px] text-white/45">/100</span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-bold tracking-wider ${
+                    crowdReport.recommendationTier === 'avoid'
+                      ? 'bg-[#e63b2e] text-white'
+                      : crowdReport.recommendationTier === 'caution'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-white text-[#0a0c10]'
+                  }`}
+                >
+                  {crowdReport.recommendationLabel}
+                </span>
+              </div>
+              <div className="w-full h-[2px] bg-white/15 mt-1 overflow-hidden">
+                <div
+                  className="h-full transition-all duration-300"
+                  style={{
+                    width: `${crowdReport.recommendationScore}%`,
+                    backgroundColor: crowdReport.recommendationTier === 'avoid' ? '#e63b2e' : '#ffffff',
+                  }}
+                />
+              </div>
+              <div className="mt-1 text-[9px] text-white/60 leading-snug">{crowdReport.recommendationReason}</div>
+            </div>
+
+            {(viewport.isCompactLandscape || touchControlsActive) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMobileWeatherOpen(false);
+                  setDrawerOpen(true);
                 }}
-              />
-            </div>
-            <div className="mt-1 text-[9px] text-white/60 leading-snug">{crowdReport.recommendationReason}</div>
+                className="w-full game-btn py-1 text-[10px] font-semibold tracking-wider text-center"
+              >
+                调整天气与客流场景
+              </button>
+            )}
           </div>
-        </div>
+        )
       )}
 
       {/* Slide-out Tactical Game Settings Drawer */}
       {!loading && drawerOpen && resort && (
-        <div className="fixed top-16 right-5 z-40 w-[312px] max-h-[calc(100vh-84px)] overflow-y-auto game-panel p-4 space-y-4 pointer-events-auto">
+        <div
+          style={
+            viewport.isCompactLandscape
+              ? { right: 'max(10px, env(safe-area-inset-right, 10px))' }
+              : undefined
+          }
+          className={`fixed ${
+            viewport.isCompactLandscape
+              ? 'top-12 bottom-2.5 z-50 w-[min(92vw,356px)] p-3.5 space-y-3.5'
+              : 'top-16 right-5 z-40 w-[312px] max-h-[calc(100vh-84px)] p-4 space-y-4'
+          } overflow-y-auto touch-scroll-y game-panel pointer-events-auto shadow-2xl`}
+        >
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
             <span className="text-[11px] font-bold tracking-[0.16em] text-white uppercase">
               环境与装备设置
             </span>
-            <button onClick={() => setDrawerOpen(false)} className="text-white/50 hover:text-white">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              className="p-1 -mr-1 text-white/60 hover:text-white"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {viewport.isCompactLandscape && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (rideStyle === 'snowboard') {
+                    const cur = mode === 'ski' ? telemetry.effectiveStance : stance;
+                    const next: StanceMode = cur === 'regular' ? 'goofy' : 'regular';
+                    setStance(next);
+                    setTelemetry((prev) => ({ ...prev, ridingSwitch: false, effectiveStance: next }));
+                    engineRef.current?.setPreferredStance(next);
+                  } else {
+                    setTelemetry((prev) => ({ ...prev, ridingSwitch: !prev.ridingSwitch }));
+                    engineRef.current?.toggleStance();
+                  }
+                }}
+                className="game-btn py-2 px-2.5 text-[10.5px] font-semibold flex items-center justify-center gap-1.5"
+              >
+                <span>
+                  {rideStyle === 'snowboard'
+                    ? (mode === 'ski' ? telemetry.effectiveStance : stance) === 'regular'
+                      ? '站姿：左脚 Regular'
+                      : '站姿：右脚 Goofy'
+                    : telemetry.ridingSwitch
+                    ? '姿态：双板倒滑'
+                    : '姿态：双板正滑'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleGlobalToggleMute}
+                className="game-btn py-2 px-2.5 text-[10.5px] font-semibold flex items-center justify-center gap-1.5"
+              >
+                {muted ? <VolumeX className="w-3.5 h-3.5 text-white/45" /> : <Volume2 className="w-3.5 h-3.5 text-[#e63b2e]" />}
+                <span>{muted ? '音效：已静音' : '音效：开启中'}</span>
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -1172,32 +1342,42 @@ export function App() {
           />
 
           {selectedTrail && (
-            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 game-panel px-4 py-2.5 flex items-center gap-4 pointer-events-auto">
-              <div className="text-xs flex items-center gap-2.5">
+            <div
+              className={`fixed ${
+                viewport.isCompactLandscape
+                  ? 'bottom-2.5 px-3 py-1.5 gap-2.5 max-w-[94vw]'
+                  : 'bottom-5 px-4 py-2.5 gap-4'
+              } left-1/2 -translate-x-1/2 z-20 game-panel flex items-center pointer-events-auto whitespace-nowrap`}
+            >
+              <div className="text-xs flex items-center gap-2 min-w-0">
                 <span
-                  className={`w-2 h-2 rotate-45 ${
+                  className={`w-2 h-2 rotate-45 shrink-0 ${
                     selectedTrail.difficulty === 'expert' ? 'border border-white/85' : ''
                   }`}
                   style={{ backgroundColor: (DIFFICULTY_INFO[selectedTrail.difficulty] ?? DIFFICULTY_INFO.intermediate).color }}
                 />
-                <span className="font-bold tracking-wider text-white">{selectedTrail.name}</span>
-                <span className="font-mono text-[11px] text-white/55">
+                <span className="font-bold tracking-wider text-white truncate max-w-[140px] md:max-w-none">
+                  {selectedTrail.name}
+                </span>
+                <span className="font-mono text-[10.5px] text-white/55 hidden sm:inline">
                   {selectedTrail.length}M · DROP {selectedTrail.verticalDrop}M · MAX {selectedTrail.maxSlope}°
                 </span>
               </div>
               <button
+                type="button"
                 onClick={() => handlePreviewTrail(selectedTrail)}
-                className="game-btn px-3 py-1.5 text-[11px] font-semibold flex items-center gap-1.5"
+                className={`game-btn ${viewport.isCompactLandscape ? 'px-2.5 py-1.5 text-[10.5px]' : 'px-3 py-1.5 text-[11px]'} font-semibold flex items-center gap-1`}
               >
                 <Eye className="w-3.5 h-3.5" />
-                实地视角
+                <span>{viewport.isCompactLandscape ? '视角' : '实地视角'}</span>
               </button>
               <button
+                type="button"
                 onClick={() => handleSkiTrail(selectedTrail, false)}
-                className="game-cta px-4 py-1.5 text-[11px] font-bold tracking-wider flex items-center gap-1.5"
+                className={`game-cta ${viewport.isCompactLandscape ? 'px-3 py-1.5 text-[10.5px]' : 'px-4 py-1.5 text-[11px]'} font-bold tracking-wider flex items-center gap-1`}
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                开始滑降
+                <span>开始滑降</span>
               </button>
             </div>
           )}
@@ -1210,6 +1390,7 @@ export function App() {
           trail={selectedTrail}
           info={previewInfo}
           focalMm={focalMm}
+          compact={viewport.isCompactLandscape}
           onProgressChange={(p) => engineRef.current?.setPreviewProgress(p)}
           onFocalChange={(mm) => {
             setFocalMm(mm);
@@ -1225,7 +1406,13 @@ export function App() {
 
       {/* Authentic Live Lift Ride Simulation HUD */}
       {!loading && mode === 'gondola' && liftRide && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 game-panel px-5 py-3 flex flex-col gap-2.5 min-w-[560px] max-w-[92vw] pointer-events-auto">
+        <div
+          className={`fixed ${
+            viewport.isCompactLandscape
+              ? 'bottom-2.5 px-3 py-2 gap-1.5 w-[min(94vw,640px)]'
+              : 'bottom-6 px-5 py-3 gap-2.5 min-w-[560px] max-w-[92vw]'
+          } left-1/2 -translate-x-1/2 z-30 game-panel flex flex-col pointer-events-auto`}
+        >
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-2.5">
               <span className="w-2 h-2 bg-[#e63b2e] animate-pulse shrink-0" />
@@ -1355,12 +1542,12 @@ export function App() {
           compact={viewport.isCompactLandscape}
           airborne={telemetry.airborne}
           ollieCharge={telemetry.ollieCharge}
-          onVirtualInput={(partial) => engineRef.current?.setVirtualInput(partial)}
+          onVirtualInput={handleVirtualInput}
         />
       )}
 
       {/* Dynamic Topographic Minimap (Hidden in Ski mode on touch devices so top-right speedometer stays spacious!) */}
-      {!loading && resort && !drawerOpen && mode !== 'gondola' && !(mode === 'ski' && touchControlsActive) && (
+      {!loading && resort && !drawerOpen && !wardrobeOpen && mode !== 'gondola' && !(mode === 'ski' && touchControlsActive) && (
         <Minimap
           trails={resort.trails}
           selectedTrailId={selectedTrail?.id ?? null}
@@ -1369,6 +1556,7 @@ export function App() {
           playerZ={telemetry.posZ}
           headingDeg={telemetry.headingDeg}
           showPlayer={mode === 'ski'}
+          compact={viewport.isCompactLandscape}
           onDropIn={(wx, wz) => engineRef.current?.dropInAtWorldPoint(wx, wz)}
         />
       )}

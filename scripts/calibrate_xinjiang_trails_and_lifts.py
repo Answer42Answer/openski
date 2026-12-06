@@ -561,43 +561,13 @@ def main():
         json.dump(rd, f, ensure_ascii=False)
     print("Calibrated sayram (7 trails, 5 lifts)")
 
-    # 7. QINGGELI: re-trace B-zone trails from L5 summit (1928m) to L5 base (1327m, ~600m drop) on realistic ridges
+    # 7. QINGGELI: preserve full 10-trail A/B-zone calibration (including restored 3.13km OSM Trail 1# & Wolf King Run)
     rdir = os.path.join(RESORTS_DIR, "qinggeli")
     meta, elev = load_dem(rdir)
     with open(os.path.join(rdir, "resort_data.json"), "r", encoding="utf-8") as f:
         rd = json.load(f)
-    l5 = next((l for l in rd["lifts"] if "L5" in l["name"]), rd["lifts"][0])
-    l5_base, l5_top = l5["pylons"][0], l5["pylons"][-1]
-    keep_osm = []
-    for t in rd["trails"]:
-        if t["name"] in ("青格里粉雪秘境谷", "狼山星空PARK道", "狼王山脊高速道"):
-            continue
-        if t["name"] == "雪域中级道 3#":
-            t["name"] = "A区中级大道"
-        elif t["name"] == "高山高速道 4#":
-            t["name"] = "A区竞技道"
-        elif t["name"] == "林间缓道 5#":
-            t["name"] = "A区阳光初级道"
-        elif t["name"] == "三号道 3#":
-            t["difficulty"] = "advanced"
-        keep_osm.append(t)
-
-    # Re-trace 3 flagship B-zone trails from L5 top (1928m) -> L5 base (1327m)
-    for tid, name, en, diff, ptype, groom, max_s, bias, desc in [
-        ("qg_b1", "狼王山脊高速道", "Wolf King Ridge", "advanced", "downhill", "groomed", 28.0, 0.35, "青格里狼山 B 区主力高落差红黑道，自 L5 山顶直下 600 米"),
-        ("qg_b2", "狼山星空PARK道", "Wolf Mountain Park", "intermediate", "snow_park", "groomed", 21.0, -0.45, "青格里狼山地形公园与宽阔中级雪道，坡度均衡流畅"),
-        ("qg_b3", "青格里粉雪秘境谷", "Qinggeli Powder Bowl", "expert", "downhill", "backcountry", 32.0, 0.85, "阿勒泰东麓天然粉雪野雪沟谷，积雪深厚"),
-    ]:
-        pts, tlen, se, ee, dr, ms = trace_skiable_trail(
-            meta, elev, l5_top[0], l5_top[2], l5_base[0], l5_base[2], max_slope_deg=max_s, lateral_bias=bias
-        )
-        keep_osm.append({
-            "id": tid, "name": name, "en": en, "difficulty": diff, "pisteType": ptype, "grooming": groom,
-            "width": 44, "featured": True, "length": tlen, "startElevation": se, "endElevation": ee,
-            "verticalDrop": dr, "maxSlope": ms, "desc": desc, "points": pts,
-        })
-    rd["trails"] = keep_osm
-    rd["resort"]["totalTrails"] = len(keep_osm)
+    rd["trails"] = [t for t in rd["trails"] if t.get("id") not in ("qg_b1", "qg_b2", "qg_b3")]
+    rd["resort"]["totalTrails"] = len(rd["trails"])
     rebake_piste_splat(rdir, meta, rd["trails"])
     with open(os.path.join(rdir, "resort_data.json"), "w", encoding="utf-8") as f:
         json.dump(rd, f, ensure_ascii=False)

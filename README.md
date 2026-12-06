@@ -1,13 +1,21 @@
-# OpenSki ⛷️🏔️
+<p align="center">
+  <img src="public/favicon.svg" width="88" height="88" alt="OpenSki Peak Carve Logo" />
+</p>
 
-**Open-Source 3D Real-DEM Alpine Ski Resort Simulator**  
-**开源 3D 实景滑雪场模拟器（真实卫星 DEM 地形 · OSM 雪道与缆车 · 实时气象遥测）**
+<h1 align="center">OpenSki</h1>
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0ea5e9?style=flat-square&logo=github)](https://answer42answer.github.io/openski/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
-[![Three.js](https://img.shields.io/badge/Three.js-0.172-000000?style=flat-square&logo=threedotjs)](https://threejs.org/)
-[![React](https://img.shields.io/badge/React-18-61dafb?style=flat-square&logo=react)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
+<p align="center">
+  <strong>Open-Source 3D Real-DEM Alpine Ski &amp; Snowboard Simulator</strong><br />
+  开源 3D 实景滑雪场模拟器（真实卫星 DEM 地形 · OSM 雪道与缆车 · 实时气象遥测）
+</p>
+
+<p align="center">
+  <a href="https://answer42answer.github.io/openski/"><img src="https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-e63b2e?style=flat-square&logo=github" alt="Live Demo" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="License: MIT" /></a>
+  <a href="https://threejs.org/"><img src="https://img.shields.io/badge/Three.js-0.172-000000?style=flat-square&logo=threedotjs" alt="Three.js" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-18-61dafb?style=flat-square&logo=react" alt="React" /></a>
+  <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.7-3178c6?style=flat-square&logo=typescript" alt="TypeScript" /></a>
+</p>
 
 > **Play in Browser / 立即在线体验**: https://answer42answer.github.io/openski/
 
@@ -23,10 +31,10 @@ Our mission is to build a **community-driven global 3D ski resort atlas**—star
 - **Interactive 3D Relief Atlas**: Fly across a baked satellite hillshade relief map with crisp SVG architectural callout pins, live weather telemetry, and one-click drop-in to any lit resort.
 - **Calibrated Pistes & Lifts**: 198 verified trails and 68 chairlifts/gondolas across 10 Xinjiang resorts, validated for slope continuity, elevation alignment, and uphill chair orientation.
 - **Live Weather & Realistic Sun Geometry**: Real-time temperature, wind, humidity, snow depth, and solar azimuth/elevation via Open-Meteo, plus golden-hour sunset, bluebird noon, alpenglow dusk, and night-skiing modes.
-- **Alpine Physics & Living Resort**: Dual-sport Ski & Snowboard carving physics, terrain parks, jumps, AI crowd skiers, customizable rider outerwear/gear, and clean ambient BGM paired with procedural snow-carving audio.
+- **Alpine Physics, Flatland Buttering & Living Resort**: Dual-sport Snowboard (default) & Ski carving physics, 8 discipline-specific bidirectional flatland butter tricks (Nose Press, Tail Wheelie, Tripod, Nollie Pop / Ski Scissor & Pole-Pop), terrain parks, jumps, AI crowd skiers, customizable rider outerwear & `42` freeride pack, and clean ambient BGM paired with procedural snow-carving audio.
 - **Desktop & Mobile Ready**:
-  - **Desktop**: Full keyboard controls with an unobtrusive bottom keyboard hint bar.
-  - **Mobile / Tablet**: Automatic forced landscape mode (`LandscapeGuard`) with responsive dual-thumb virtual joystick & action buttons (`MobileTouchControls`).
+  - **Desktop**: Full keyboard controls, GTAO + Bloom post-processing, and an unobtrusive bottom keyboard hint bar.
+  - **Mobile / Tablet**: Pure landscape-first mask (`LandscapeGuard`), rig-local uniform skinning for stutter-free mobile rendering, and responsive dual-thumb controls (`MobileTouchControls`) with hold-to-charge Ollie Jump.
 
 ---
 
@@ -60,19 +68,22 @@ Our mission is to build a **community-driven global 3D ski resort atlas**—star
 ### Desktop (Keyboard)
 | Key | Action |
 | :--- | :--- |
-| `W` / `↑` | Tuck / Accelerate (加速滑行) |
+| `W` / `↑` | Tuck / Accelerate (加速冲刺) |
 | `S` / `↓` | Brake / Hockey Stop (刹车减速) |
-| `A` / `D` or `←` / `→` | Carve Left / Right (左右换刃转弯) |
-| `Space` | Jump / Ollie (跳跃) |
-| `Shift` | Sprint / Carve Boost (冲刺) |
-| `C` | Switch Camera View (切换视角) |
-| `R` | Reset to Summit / Current Trail (重置回起点) |
-| `M` | Toggle Audio / BGM (静音/音乐控制) |
+| `A` / `D` or `←` / `→` | Carve Left / Right / Air Spin (左右换刃 / 空中转体) |
+| `Space` (Hold & Release) | Charge & Pop Ollie Jump (长按蓄力起跳) |
+| `Q` | Flatland Butter 360° (Ground) / Pro Grabs (Air) (雪面双向平花 / 空中抓板) |
+| `Z` / `X` | Frontflip / Backflip in Air (空中前空翻 / 后空翻) |
+| `B` / `T` | Switch Snowboard ↔ Ski / Toggle Regular-Goofy-Switch (单双板切换 / 换脚倒滑) |
+| `F` | Toggle Carve ↔ Freestyle Mode (刻滑 / 平花模式) |
+| `V` | Switch Camera View (切换视角：追随 / 跟拍 / 第一人称 / 航拍) |
+| `E` / `R` | Auto-Cruise / Reset to Trail Start (自动巡航 / 重置起点) |
+| `O` / `N` | Cycle Outfit / Switch BGM Track (换装 / 切歌) |
 
 ### Mobile & Tablet (Touch)
-- Rotate your device to **landscape** (enforced automatically by the landscape prompt).
-- **Left thumb**: Virtual joystick for smooth steering, tucking, and braking.
-- **Right thumb**: Dedicated Jump, Boost, Camera, and Reset buttons.
+- Rotate your device to **landscape** to enter the game.
+- **Left thumb**: Fixed analog virtual joystick for smooth carving, sprint tuck, and braking.
+- **Right thumb**: Hold-to-charge Ollie Jump ring, Flatland Butter / Air Grab, and Frontflip / Backflip buttons.
 
 ---
 

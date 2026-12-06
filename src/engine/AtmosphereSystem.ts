@@ -186,7 +186,10 @@ export class AtmosphereSystem {
   private currentPresetMode: TimeOfDay = 'sunset';
   private activeWeather: LiveWeatherInfo | null = null;
   private geoLatDeg = 47.83;
+  private geoLonDeg = 88.14;
   private geoPeakElevM = 1325;
+  public lastSolarAzimuthDeg = 226.1;
+  public lastSolarElevationDeg = 6.5;
   private mobilePerf = false;
   private shadowMapSize = 4096;
   private currentShadowExtent = 0;
@@ -196,10 +199,69 @@ export class AtmosphereSystem {
   private tmpWorldUp = new THREE.Vector3(0, 1, 0);
 
   /** Calibrates solar elevation, azimuth & high-altitude Rayleigh/Mie clarity from real resort GPS & altitude! */
-  public setGeoContext(latDeg: number, peakElevM: number): void {
+  public setGeoContext(latDeg: number, peakElevM: number, lonDeg = 88.14): void {
     this.geoLatDeg = latDeg;
+    this.geoLonDeg = lonDeg;
     this.geoPeakElevM = peakElevM;
     this.applyPreset(this.currentPresetMode);
+  }
+
+  /**
+   * Computes physically accurate winter ski-season solar elevation & compass azimuth
+   * (0°=N, 90°=E, 180°=S, 270°=W) for any resort's real GPS latitude using spherical astronomy:
+   *   cos(A) = (sin(δ) - sin(φ)·sin(α)) / (cos(φ)·cos(α))
+   * Uses real current date declination during winter ski season (Nov–Mar in NH / May–Sep in SH),
+   * and peak winter ski-season declination (Jan 15 δ=-21.2° / Jul 15 δ=+21.5°) in off-season months.
+   */
+  private computeRealSolarPosition(mode: TimeOfDay): { elevDeg: number; azimuthDeg: number } {
+    const latDeg = THREE.MathUtils.clamp(this.geoLatDeg, -66, 66);
+    const isNorth = latDeg >= 0;
+    const now = new Date();
+    const startOfYear = new Date(now.getFullYear(), 0, 0);
+    const dayOfYear = Math.floor((now.getTime() - startOfYear.getTime()) / 86_400_000);
+    const inRealWinter = isNorth
+      ? dayOfYear >= 305 || dayOfYear <= 80
+      : dayOfYear >= 125 && dayOfYear <= 265;
+    const declDeg = inRealWinter
+      ? -23.44 * Math.cos(THREE.MathUtils.degToRad((360 / 365) * (dayOfYear + 10)))
+      : isNorth
+        ? -21.2
+        : 21.5;
+
+    const phi = THREE.MathUtils.degToRad(latDeg);
+    const delta = THREE.MathUtils.degToRad(declDeg);
+    const noonElevDeg = THREE.MathUtils.clamp(90 - Math.abs(latDeg - declDeg), 12, 76);
+
+    if (mode === 'noon') {
+      return {
+        elevDeg: noonElevDeg,
+        azimuthDeg: latDeg >= declDeg ? 180 : 0,
+      };
+    }
+
+    if (mode === 'night') {
+      return { elevDeg: -8, azimuthDeg: 270 };
+    }
+
+    // Golden-hour sunset (6.5° above horizon) or crisp winter morning (~58% of noon elevation, capped 9°..16°)
+    const targetElevDeg =
+      mode === 'sunset'
+        ? Math.min(6.5, noonElevDeg * 0.45)
+        : THREE.MathUtils.clamp(noonElevDeg * 0.58, 9.5, 16.0);
+    const alpha = THREE.MathUtils.degToRad(targetElevDeg);
+    const cosDenom = Math.max(1e-4, Math.cos(phi) * Math.cos(alpha));
+    const cosAz = THREE.MathUtils.clamp(
+      (Math.sin(delta) - Math.sin(phi) * Math.sin(alpha)) / cosDenom,
+      -1,
+      1
+    );
+    const eastAzDeg = THREE.MathUtils.radToDeg(Math.acos(cosAz));
+    // Subtle longitude solar-angle flavor does not shift true compass azimuth (which depends strictly on φ, δ, α)
+    void this.geoLonDeg;
+    return {
+      elevDeg: targetElevDeg,
+      azimuthDeg: mode === 'sunset' ? 360 - eastAzDeg : eastAzDeg,
+    };
   }
 
   constructor(private scene: THREE.Scene, private renderer: THREE.WebGLRenderer, mobilePerf = false) {
@@ -817,15 +879,12 @@ export class AtmosphereSystem {
     skyUniforms['mieCoefficient'].value = p.mieCoefficient * (1 - 0.20 * altFactor);
     skyUniforms['mieDirectionalG'].value = p.mieDirectionalG;
 
-    // Real astronomical latitude adjustment: lower winter sun at 48.6°N Hemu vs higher plateau sun at 37.0°N Kunlun!
-    const latDelta = 47.83 - this.geoLatDeg; // positive when further south than Altay
-    const adjElev =
-      mode === 'noon'
-        ? THREE.MathUtils.clamp(p.elevation + latDelta * 0.85, 28, 54)
-        : mode === 'morning'
-        ? THREE.MathUtils.clamp(p.elevation + latDelta * 0.45, 11, 26)
-        : p.elevation;
-    const adjAzimuth = mode === 'sunset' ? p.azimuth - latDelta * 0.65 : p.azimuth;
+    // Real astronomical solar geometry from resort GPS latitude + winter ski-season declination
+    const solar = this.computeRealSolarPosition(mode);
+    const adjElev = solar.elevDeg;
+    const adjAzimuth = solar.azimuthDeg;
+    this.lastSolarElevationDeg = adjElev;
+    this.lastSolarAzimuthDeg = adjAzimuth;
 
     const elevRad = THREE.MathUtils.degToRad(Math.max(-10, adjElev));
     const azRad = THREE.MathUtils.degToRad(adjAzimuth);

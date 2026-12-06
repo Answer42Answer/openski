@@ -449,7 +449,8 @@ export class SkiEngine {
     const shortName = this.resortMeta?.shortName ?? resortData.resort.name;
     this.atmosphere.setGeoContext(
       this.resortMeta?.lat ?? this.climateCtx.lat ?? 47.83,
-      this.resortMeta?.peakElevation ?? resortData.resort.peakElevation ?? 1325
+      this.resortMeta?.peakElevation ?? resortData.resort.peakElevation ?? 1325,
+      this.resortMeta?.lon ?? this.climateCtx.lon ?? 88.14
     );
     this.challenges.setDefinitions(buildChallengesForResort(resortId, shortName, resortData.trails));
 

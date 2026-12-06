@@ -8,6 +8,6 @@
   "originLon": 110.37827,
   "treelineMinElev": 1400.0,
   "treelineMaxElev": 2950.0,
-  "forestDensity": 0.9,
+  "forestDensity": 1.15,
   "valleyBuildingMaxElev": 1894.9
 }

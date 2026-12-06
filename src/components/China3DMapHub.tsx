@@ -712,7 +712,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       onProgressRef.current?.({
         percent: 100,
         stage: '全国 3D 地形就绪，正在渐进展开雪场图层',
-        detail: `先呈现新疆 ${atlas.activeResorts.length} 大激活雪场与全国重点`,
+        detail: `先呈现全国 ${atlas.activeResorts.length} 座激活雪场与重点标志`,
       });
       requestAnimationFrame(() => {
         if (!cancelled) onReadyRef.current?.();
@@ -756,11 +756,12 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         }
       };
 
+      const litProvinceNames = new Set(atlas.activeResorts.map((r) => r.province));
       for (const prov of atlas.provinces) {
-        const isXJ = prov.isXinjiang;
-        const target = isXJ ? xjBorderSegs : otherBorderSegs;
+        const isLitProv = prov.isXinjiang || litProvinceNames.has(prov.name);
+        const target = isLitProv ? xjBorderSegs : otherBorderSegs;
         for (const ring of prov.rings) {
-          pushRingToSegments(ring, target, isXJ, isXJ ? 0.09 : 0.06);
+          pushRingToSegments(ring, target, prov.isXinjiang, isLitProv ? 0.09 : 0.06);
         }
       }
 
@@ -1651,7 +1652,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 {compact ? ' · 3D 雪场' : ' · 开源 3D 实景滑雪版图'}
               </span>
               <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white text-[9px] font-mono tracking-widest">
-                新疆全境点亮
+                已点亮 {atlas.activeResorts.length} 座
               </span>
             </div>
             {!compact && (
@@ -1744,7 +1745,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           className="fixed top-12 z-20 min-h-[34px] game-panel px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-white pointer-events-auto shadow-xl"
         >
           <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
-          <span>雪场目录 · 新疆 {atlas.activeResorts.length} 座</span>
+          <span>雪场目录 · 已点亮 {atlas.activeResorts.length} 座</span>
           <ChevronRight className="w-3.5 h-3.5 text-white/70" />
         </button>
       ) : (
@@ -1756,7 +1757,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-bold tracking-[0.12em] text-white uppercase flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
-                新疆已激活 ({atlas.activeResorts.length})
+                已点亮雪场 ({atlas.activeResorts.length})
               </span>
               {compact ? (
                 <button
@@ -1777,7 +1778,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             {(
               [
                 { id: 'all', label: `全部室外 ${atlas.activeResorts.length + plannedCounts.total}` },
-                { id: 'lit', label: `仅新疆 ${atlas.activeResorts.length}` },
+                { id: 'lit', label: `已点亮 ${atlas.activeResorts.length}` },
                 { id: 'major', label: `重点雪场 ${atlas.activeResorts.length + plannedCounts.major}` },
               ] as const
             ).map((f) => (
@@ -1988,19 +1989,19 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             <p className="text-[11px] text-white/75 leading-relaxed">{selectedPlanned.note}</p>
 
             <div className="bg-white/[0.04] border border-white/10 p-2.5 text-[10px] text-white/65 leading-relaxed">
-              该雪场已完成全国地理坐标标注，目前处于待建模状态（暂未开放 3D 实景滑行）。当前已全面点亮并激活
-              <strong className="text-white"> 新疆维吾尔自治区 10 大代表滑雪场</strong>，点击左侧任意新疆雪场即可立刻进入 3D 滑行！
+              该雪场已完成全国地理坐标标注，目前处于待建模状态（暂未开放 3D 实景滑行）。当前全国已点亮并激活
+              <strong className="text-white"> {atlas.activeResorts.length} 座实景滑雪场</strong>，点击左侧任意已点亮雪场即可立刻进入 3D 滑行！
             </div>
 
             <button
               type="button"
               onClick={() => {
                 setSelectedPlanned(null);
-                flyToRegion('xinjiang');
+                flyToRegion('china');
               }}
               className="w-full game-btn py-2 text-[11px] font-bold tracking-wider"
             >
-              返回已点亮新疆雪场
+              返回已点亮实景雪场
             </button>
           </>
         ) : selectedLit ? (
@@ -2155,7 +2156,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 game-surface px-3.5 py-1.5 text-[10px] font-mono tracking-wider text-white/80 pointer-events-none flex items-center gap-3 whitespace-nowrap">
           <span className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-[#f43f5e]" />
-            <span>新疆已激活 ({atlas.activeResorts.length})</span>
+            <span>已点亮实景 ({atlas.activeResorts.length})</span>
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-slate-200/90" />

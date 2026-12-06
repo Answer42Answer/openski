@@ -57,6 +57,10 @@ export class SkiPhysics {
   private poleElapsed = 0;
   private grindTime = 0;
   private butterSpinActive = false;
+  private butterSpinDir: 1 | -1 = 1;
+  private butterEntryTag = '顺势平花';
+  private lastNeutralButterDir: 1 | -1 = -1;
+  private butterChainCount = 0;
   private butterCooldown = 0;
 
   // Scoring & Banner Feed
@@ -541,13 +545,51 @@ export class SkiPhysics {
       return this.buildTelemetry(0, false, false, !onPiste);
     }
 
-    // 2. GROUND BUTTERING (平花 Nose/Tail Press + 360° Ground Spin!)
+    // 2. GROUND BUTTERING (平花 Nose/Tail Press + Bidirectional 360° Ground Spin!)
+    // Spin direction adapts dynamically to:
+    //   1) Active directional input (A/Left -> CCW +1, D/Right -> CW -1, matching aerial spin muscle memory)
+    //   2) Current carve edge momentum (left carve edgeAngle < 0 -> CCW +1, right carve edgeAngle > 0 -> CW -1)
+    //   3) Current stance on neutral flat-base glide (Regular -> natural FS CCW +1, Goofy -> natural FS CW -1, alternating on chains)
     if (!this.airborne) {
       const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
       if ((input.trick || (isFreestyle && this.butterSpinActive)) && horizSpeed > 5.0) {
         this.buttering = THREE.MathUtils.lerp(this.buttering, 1.0, safeDt * 10);
         if (!this.butterSpinActive && this.butterCooldown <= 0 && (isFreestyle || input.trick)) {
+          const goofyActive = (this.preferredStance === 'goofy') !== this.ridingSwitch;
+          const stanceSign: 1 | -1 = goofyActive ? -1 : 1; // +1 Regular, -1 Goofy
+          let dir: 1 | -1;
+          let entryTag: string;
+
+          if (Math.abs(steer) > 0.12) {
+            dir = steer > 0 ? 1 : -1;
+            if (isSki) {
+              entryTag = dir > 0 ? '左倾切入' : '右倾切入';
+            } else {
+              const isToeside = this.edgeAngle * stanceSign > 0.06 || -steer * stanceSign > 0.12;
+              entryTag = isToeside ? '前刃顺势切入' : '后刃顺势切入';
+            }
+          } else if (Math.abs(this.edgeAngle) > 0.08) {
+            dir = this.edgeAngle < 0 ? 1 : -1;
+            if (isSki) {
+              entryTag = dir > 0 ? '左弯顺势' : '右弯顺势';
+            } else {
+              const isToeside = this.edgeAngle * stanceSign > 0;
+              entryTag = isToeside ? '前刃压板切入' : '后刃压板切入';
+            }
+          } else {
+            if (isSki) {
+              dir = this.lastNeutralButterDir === 1 ? -1 : 1;
+              this.lastNeutralButterDir = dir;
+            } else {
+              dir = this.butterChainCount % 2 === 0 ? stanceSign : stanceSign === 1 ? -1 : 1;
+              this.lastNeutralButterDir = dir;
+            }
+            entryTag = '直滑顺势平花';
+          }
+
           this.butterSpinActive = true;
+          this.butterSpinDir = dir;
+          this.butterEntryTag = entryTag;
           this.butterSpinYaw = 0;
         }
       } else {
@@ -556,16 +598,23 @@ export class SkiPhysics {
 
       if (this.butterSpinActive) {
         const spinRate = isFreestyle ? 7.6 : 6.2;
-        this.butterSpinYaw += spinRate * safeDt;
-        if (this.butterSpinYaw >= Math.PI * 2) {
+        this.butterSpinYaw += this.butterSpinDir * spinRate * safeDt;
+        if (Math.abs(this.butterSpinYaw) >= Math.PI * 2) {
           this.butterSpinYaw = 0;
           this.butterSpinActive = false;
           this.butterCooldown = 0.6;
-          this.awardTrick(
-            isSki ? '双板平花 BUTTER 360°' : '单板压板 NOSE BUTTER 360°',
-            'SMOOTH GROUND FREESTYLE',
-            650
-          );
+          this.butterChainCount += 1;
+          const goofyActive = (this.preferredStance === 'goofy') !== this.ridingSwitch;
+          const stanceSign: 1 | -1 = goofyActive ? -1 : 1;
+          const isFrontside = this.butterSpinDir * stanceSign > 0;
+          const title = isSki
+            ? this.butterSpinDir > 0
+              ? '双板平花 左转 BUTTER 360°'
+              : '双板平花 右转 BUTTER 360°'
+            : isFrontside
+              ? '单板压板 FS BUTTER 360°'
+              : '单板压板 BS BUTTER 360°';
+          this.awardTrick(title, `${this.butterEntryTag} · GROUND FREESTYLE`, 650);
         }
       }
     } else {
@@ -1158,7 +1207,16 @@ export class SkiPhysics {
       liveTrickText = tags.length > 0 ? tags.join(' + ') : `AIR ${this.airTime.toFixed(1)}S`;
       liveTrickPoints = Math.round(this.airTime * 300 + this.airTotalSpinDeg * 2 + this.airTotalFlipDeg * 3.2 + this.airGrabTime * 500);
     } else if (this.buttering > 0.4) {
-      liveTrickText = this.style === 'ski' ? 'BUTTER PRESS 平花' : 'NOSE BUTTER 压板';
+      const goofyNow = (this.preferredStance === 'goofy') !== this.ridingSwitch;
+      const fsNow = this.butterSpinDir * (goofyNow ? -1 : 1) > 0;
+      liveTrickText =
+        this.style === 'ski'
+          ? this.butterSpinDir > 0
+            ? 'BUTTER PRESS 左转平花'
+            : 'BUTTER PRESS 右转平花'
+          : fsNow
+            ? 'FS BUTTER 压板旋转'
+            : 'BS BUTTER 压板旋转';
       liveTrickPoints = 350;
     }
 

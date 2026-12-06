@@ -1,5 +1,6 @@
 import React from 'react';
 import type { LoadingProgress } from '../utils/assetLoader';
+import { OpenSkiMark } from './OpenSkiLogo';
 
 interface LoadingOverlayProps {
   title: string;
@@ -19,7 +20,12 @@ export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-[#060a10] flex flex-col items-center justify-center px-6 select-none">
       <div className="w-full max-w-[440px] flex flex-col items-center gap-4">
-        <div className="w-10 h-[3px] bg-[#e63b2e]" />
+        <div className="flex flex-col items-center gap-2.5">
+          <OpenSkiMark className="w-12 h-12 shadow-lg" />
+          <div className="text-xs font-extrabold tracking-[0.26em] text-white/90 uppercase">
+            OPEN<span className="text-[#e63b2e]">SKI</span>
+          </div>
+        </div>
 
         <div className="text-center space-y-1.5">
           <h1 className="text-xl font-bold tracking-[0.22em] text-white uppercase">{title}</h1>

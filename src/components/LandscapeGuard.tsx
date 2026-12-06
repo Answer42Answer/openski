@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Smartphone } from 'lucide-react';
+import { OpenSkiMark } from './OpenSkiLogo';
 
 export interface DeviceViewport {
   width: number;
@@ -83,6 +84,13 @@ export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({ viewport }) => {
       aria-label="横屏进入游戏"
       className="fixed -inset-4 z-[9999] bg-[#06090f] flex flex-col items-center justify-center px-8 text-center select-none pointer-events-auto"
     >
+      <div className="flex items-center gap-2 mb-6 opacity-90">
+        <OpenSkiMark className="w-6 h-6" />
+        <span className="text-[13px] font-extrabold tracking-[0.18em] text-white uppercase">
+          OPEN<span className="text-[#e63b2e]">SKI</span>
+        </span>
+      </div>
+
       <div className="relative w-20 h-20 flex items-center justify-center mb-5">
         <div className="w-14 h-14 rounded-xl border border-white/15 bg-white/[0.03] flex items-center justify-center">
           <Smartphone className="w-7 h-7 text-white/90 -rotate-90 animate-pulse" />

@@ -3,6 +3,7 @@ import { SlidersHorizontal, Volume2, VolumeX, CableCar, Shirt, Music, Globe } fr
 import type { OutfitId, RideStyle, SimMode, StanceMode } from '../types';
 import { getOutfitPreset } from '../engine/WardrobeSystem';
 import { BGM_TRACKS, type BgmTrackId } from '../engine/AlpineAudio';
+import { OpenSkiMark } from './OpenSkiLogo';
 
 interface TopBarProps {
   resortTitle?: string;
@@ -78,8 +79,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
         <div
-          className={`game-surface border-l-[3px] border-l-[#e63b2e] ${compact ? 'min-h-[34px] px-2.5 py-1' : 'px-3 py-1.5'} flex items-center gap-2 shadow-lg`}
+          className={`game-surface border-l-[3px] border-l-[#e63b2e] ${compact ? 'min-h-[34px] px-2 py-1' : 'px-3 py-1.5'} flex items-center gap-2 shadow-lg`}
         >
+          <OpenSkiMark className={compact ? 'w-5 h-5 shrink-0' : 'w-6 h-6 shrink-0'} />
           <div>
             <div className={`${compact ? 'text-[11px] tracking-[0.06em] max-w-[76px] truncate' : 'text-[13px] tracking-[0.14em]'} font-bold text-white uppercase leading-none whitespace-nowrap`}>
               {compact ? resortTitle.split('·')[0].trim() : resortTitle}

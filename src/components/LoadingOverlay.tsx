@@ -1,4 +1,5 @@
 import React from 'react';
+import type { ResortContributor } from '../types';
 import type { LoadingProgress } from '../utils/assetLoader';
 import { OpenSkiMark } from './OpenSkiLogo';
 
@@ -7,6 +8,7 @@ interface LoadingOverlayProps {
   subtitle: string;
   progress: LoadingProgress;
   hint?: string;
+  litBy?: ResortContributor;
 }
 
 export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({
@@ -14,6 +16,7 @@ export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({
   subtitle,
   progress,
   hint,
+  litBy,
 }) => {
   const pct = Math.max(0, Math.min(100, Math.round(progress.percent)));
 
@@ -30,6 +33,15 @@ export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({
         <div className="text-center space-y-1.5">
           <h1 className="text-xl font-bold tracking-[0.22em] text-white uppercase">{title}</h1>
           <p className="text-[10px] font-mono text-white/45 tracking-[0.18em] uppercase">{subtitle}</p>
+          {litBy && (
+            <div className="pt-1.5 flex items-center justify-center">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-[#e63b2e]/15 border border-[#e63b2e]/45 text-[10px] font-mono text-white/90 tracking-wider">
+                <span className="text-[#e63b2e]">★</span>
+                <span>首亮贡献者 @{litBy.name || litBy.github}</span>
+                {litBy.pr && <span className="text-white/55">· PR #{litBy.pr}</span>}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Real determinate progress bar + percentage */}

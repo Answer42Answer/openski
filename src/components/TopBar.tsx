@@ -1,6 +1,6 @@
 import React from 'react';
 import { SlidersHorizontal, Volume2, VolumeX, CableCar, Shirt, Music, Globe } from 'lucide-react';
-import type { OutfitId, RideStyle, SimMode, StanceMode } from '../types';
+import type { OutfitId, ResortContributor, RideStyle, SimMode, StanceMode } from '../types';
 import { getOutfitPreset } from '../engine/WardrobeSystem';
 import { BGM_TRACKS, type BgmTrackId } from '../engine/AlpineAudio';
 import { OpenSkiMark } from './OpenSkiLogo';
@@ -8,6 +8,7 @@ import { OpenSkiMark } from './OpenSkiLogo';
 interface TopBarProps {
   resortTitle?: string;
   resortSub?: string;
+  litBy?: ResortContributor;
   compact?: boolean;
   mode: SimMode;
   rideStyle: RideStyle;
@@ -33,6 +34,7 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   resortTitle = '将军山 · JIANGJUNSHAN',
   resortSub = 'ALTAY 47.83°N · 1325M',
+  litBy,
   compact = false,
   mode,
   rideStyle,
@@ -87,8 +89,20 @@ export const TopBar: React.FC<TopBarProps> = ({
               {compact ? resortTitle.split('·')[0].trim() : resortTitle}
             </div>
             {!compact && (
-              <div className="text-[10px] font-mono tracking-[0.18em] text-white/75 mt-1">
-                {resortSub}
+              <div className="text-[10px] font-mono tracking-[0.14em] text-white/75 mt-1 flex items-center gap-2">
+                <span>{resortSub}</span>
+                {litBy && (
+                  <a
+                    href={`https://github.com/${litBy.github}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`该雪场由 GitHub @${litBy.github} 首次点亮`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#e63b2e]/20 border border-[#e63b2e]/45 text-[9px] text-white/95 hover:bg-[#e63b2e] transition-colors tracking-wider normal-case"
+                  >
+                    <span className="text-[#ff7b70]">★</span>
+                    <span>@{litBy.name || litBy.github}</span>
+                  </a>
+                )}
               </div>
             )}
           </div>

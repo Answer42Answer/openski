@@ -178,7 +178,8 @@ export function createTrailSignboardTexture(
   title: string,
   subtitle: string,
   accentHex: string,
-  stats: string
+  stats: string,
+  litByLabel?: string
 ): THREE.CanvasTexture {
   const w = 512;
   const h = 160;
@@ -198,16 +199,33 @@ export function createTrailSignboardTexture(
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, w - 4, h - 4);
 
+  // First-Lighter Contributor Easter-Egg Plaque (top-right corner of 3D summit start arch!)
+  if (litByLabel) {
+    ctx.font = '700 13px "JetBrains Mono", "Inter", monospace';
+    const badgeText = `★ ${litByLabel}`;
+    const textW = ctx.measureText(badgeText).width;
+    const padX = 10;
+    const bx = w - textW - padX * 2 - 14;
+    const by = 14;
+    const bw = textW + padX * 2;
+    const bh = 24;
+    ctx.fillStyle = 'rgba(230, 59, 46, 0.92)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badgeText, bx + padX, by + bh * 0.5 + 0.5);
+  }
+
   // Chinese Main Title
   ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 54px "Noto Sans SC", "Inter", sans-serif';
+  ctx.font = 'bold 48px "Noto Sans SC", "Inter", sans-serif';
   ctx.textBaseline = 'middle';
-  ctx.fillText(title, 44, 62);
+  ctx.fillText(title, 44, 68);
 
   // Technical English & Real Length/Slope Telemetry (sized cleanly to fit with generous right margin!)
   ctx.fillStyle = '#cbd5e1';
   ctx.font = '600 17px "JetBrains Mono", monospace';
-  ctx.fillText(`${subtitle.toUpperCase()} · ${stats}`, 44, 120);
+  ctx.fillText(`${subtitle.toUpperCase()} · ${stats}`, 44, 124);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

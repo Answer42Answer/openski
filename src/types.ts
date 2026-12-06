@@ -66,6 +66,12 @@ export interface TerrainMeta {
   valleyBuildingMaxElev?: number;
 }
 
+export interface ResortContributor {
+  github: string;
+  name?: string;
+  pr?: number;
+}
+
 export interface ResortRegistryItem {
   id: string;
   status: 'lit';
@@ -93,6 +99,8 @@ export interface ResortRegistryItem {
   tagline: string;
   highlights: string[];
   dataDir: string;
+  /** First verified contributor who lit up this resort with real DEM + calibrated trails/lifts */
+  litBy?: ResortContributor;
 }
 
 export interface PlannedResortItem {

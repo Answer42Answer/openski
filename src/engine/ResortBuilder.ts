@@ -61,7 +61,7 @@ export class ResortBuilder {
     this.group.add(this.nightLightsGroup);
   }
 
-  public async buildAll(resort: ResortData, city: CityData): Promise<void> {
+  public async buildAll(resort: ResortData, city: CityData, litByLabel?: string): Promise<void> {
     const [
       gondolaGltf,
       chairGltf,
@@ -90,7 +90,7 @@ export class ResortBuilder {
       loadGltfWithProgress(this.loader, assetUrl('/models/ski_jump_tower.glb'), 18_000),
     ]);
 
-    this.buildTrailsGuardrailsAndProps(resort.trails, cannonGltf.scene);
+    this.buildTrailsGuardrailsAndProps(resort.trails, cannonGltf.scene, litByLabel);
     this.buildLifts(resort.lifts, gondolaGltf.scene, chairGltf.scene, pylonGltf.scene, terminalGltf.scene);
     const chaletZones = this.buildLandmarks(
       resort,
@@ -152,7 +152,7 @@ export class ResortBuilder {
     return tex;
   }
 
-  private buildTrailsGuardrailsAndProps(trails: TrailData[], cannonScene: THREE.Group): void {
+  private buildTrailsGuardrailsAndProps(trails: TrailData[], cannonScene: THREE.Group, litByLabel?: string): void {
     // 1. Continuous alpine B-net guardrail ribbon materials (Orange for Red/Black steep runs, Alpine Blue for Green/Blue runs)
     const orangeNetTex = this.createSafetyNetTexture('#e84518');
     const blueNetTex = this.createSafetyNetTexture('#1e80e0');
@@ -357,7 +357,8 @@ export class ResortBuilder {
         const poleDark = new THREE.Color(0x1f252e);
 
         // Place iconic starting gate archway WITH high-DPI readable Canvas signboard cleanly downhill ahead of spawn!
-        if (trail.featured && trail.points.length >= 5) {
+        const hasAnyFeatured = trails.some((t) => t.featured);
+        if ((trail.featured || (!hasAnyFeatured && trail === trails[0])) && trail.points.length >= 5) {
           // Find first clean downhill segment matching SkiPhysics.spawnOnTrail(), then place arch ~18m directly ahead!
           let spawnIdx = Math.min(trail.points.length - 3, Math.max(0, Math.floor(0.02 * (trail.points.length - 1))));
           while (
@@ -397,7 +398,8 @@ export class ResortBuilder {
             trail.name,
             trail.en,
             info.color,
-            `${trail.length}M · MAX ${trail.maxSlope}°`
+            `${trail.length}M · MAX ${trail.maxSlope}°`,
+            litByLabel
           );
           const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.42, metalness: 0.1 });
           const signBack = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 2.3), signMat);

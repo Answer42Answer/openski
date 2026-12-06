@@ -474,8 +474,11 @@ export class SkiEngine {
     await yieldFrame();
     if (this.disposed) return;
 
+    const litByLabel = this.resortMeta?.litBy
+      ? `LIT BY @${this.resortMeta.litBy.name || this.resortMeta.litBy.github}`
+      : undefined;
     await Promise.all([
-      this.resortBuilder.buildAll(resortData, cityData),
+      this.resortBuilder.buildAll(resortData, cityData, litByLabel),
       this.crowd.init(resortData.trails, resortData.lifts, resortData.landmarks),
     ]);
     if (this.disposed) return;

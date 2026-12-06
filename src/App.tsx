@@ -641,6 +641,7 @@ export function App() {
         <TopBar
           resortTitle={resortTitle}
           resortSub={resortSub}
+          litBy={activeResortMeta?.litBy}
           compact={viewport.isCompactLandscape}
           mode={mode}
           rideStyle={rideStyle}
@@ -1616,6 +1617,7 @@ export function App() {
               }
               progress={resortProgress}
               hint="模型切场自动复用"
+              litBy={activeResortMeta?.litBy}
             />
           )}
         </>

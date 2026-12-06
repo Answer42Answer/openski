@@ -20,9 +20,17 @@ We are actively expanding beyond Xinjiang to cover:
 - **Global**: Japan (Hokkaido, Nagano), European Alps (France, Switzerland, Austria, Italy), North America (Rockies, Whistler, Tahoe), and Southern Hemisphere.
 
 To add a resort:
-1. Prepare real DEM data (`dem.bin` + `outer_vista_dem.bin`), `meta.json`, `trails.json`, and `lifts.json` under `public/data/resorts/<resort_id>/` (see `scripts/build_xinjiang_atlas_and_resorts.py` and `AGENTS.md` for the exact format).
-2. Register the resort in the atlas JSON.
-3. Verify trails and lifts with the calibration script and test skiing down the main runs in `npm run dev`.
+1. Prepare real satellite DEM data (`heightmap.bin` + 56 km `outer_vista_dem.bin`), `terrain_meta.json`, `outer_vista_meta.json`, `terrain_splat.png`, `resort_data.json`, and `city_data.json` under `public/data/resorts/<resort_id>/` (see `scripts/build_hubei_shennongjia.py`, `scripts/build_xinjiang_atlas_and_resorts.py`, and `AGENTS.md` for the exact pipeline).
+2. Register the resort in `public/data/china_atlas.json` (moving it from `plannedResorts` into `activeResorts` if already cataloged).
+3. Verify trails and lifts with zero anomalies (`uphill_steps=0`, `max_off_dem<2.5m`, `pylons_below_dem=0`) and test skiing down the main runs in `npm run dev`.
+
+> **★ First-Lighter Contributor Easter Egg / 首亮贡献者荣誉彩蛋**  
+> Whoever is the **first contributor to light up a new ski resort** — and passes strict maintainer review (real satellite DEM, accurate OSM/official trails & lifts, clean topology, zero terrain clipping, and smooth playability) — gets their **GitHub ID permanently engraved** inside that ski resort across:
+> - The **3D Summit Start Arch signboard** right in front of every skier dropping in (`★ LIT BY @YourGitHubID`)
+> - The **3D National Atlas resort showcase card** & **Loading screen**
+> - The **In-Resort TopBar badge** linking directly to your GitHub profile!
+>
+> *(Note: Low-effort, synthetic-terrain, or uncalibrated submissions will not be merged — quality comes first so every lit mountain feels authentic!)*
 
 ### 3. 3D Models & Visual Assets / 3D 模型与视觉资产
 - Blender generator scripts live in `scripts/` and export `.glb` assets to `public/models/`.

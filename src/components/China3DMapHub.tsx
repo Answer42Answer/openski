@@ -1838,10 +1838,15 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                     {r.peakElevation}m · 落差{r.verticalDrop}m
                   </span>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-[10px] text-white/55 font-mono">
+                <div className="mt-1 flex items-center justify-between text-[10px] text-white/55 font-mono gap-1.5">
                   <span className="truncate">{r.prefecture}</span>
-                  <span className="shrink-0">
-                    {r.totalTrails}道 / {r.totalLifts}索
+                  <span className="shrink-0 flex items-center gap-1.5">
+                    {r.litBy && (
+                      <span className="text-[#ff8a80] text-[9px]">@{r.litBy.name || r.litBy.github}</span>
+                    )}
+                    <span>
+                      {r.totalTrails}道/{r.totalLifts}索
+                    </span>
                   </span>
                 </div>
                 {active && (
@@ -2072,6 +2077,32 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 雪质特征：{curWx ? curWx.snowQualityLabel : selectedLit.snowQuality}
               </div>
             </div>
+
+            {selectedLit.litBy && (
+              <a
+                href={`https://github.com/${selectedLit.litBy.github}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between gap-2 px-2.5 py-2 bg-[#e63b2e]/12 border border-[#e63b2e]/40 hover:bg-[#e63b2e]/22 transition-colors group"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-5 h-5 flex items-center justify-center bg-[#e63b2e] text-white text-[10px] font-bold shrink-0">
+                    ★
+                  </span>
+                  <div className="min-w-0 leading-tight">
+                    <div className="text-[9px] font-mono tracking-[0.14em] text-white/55 uppercase">
+                      首亮贡献者 · FIRST LIGHTER
+                    </div>
+                    <div className="text-[11.5px] font-mono font-bold text-white truncate group-hover:text-white">
+                      @{selectedLit.litBy.name || selectedLit.litBy.github}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[9.5px] font-mono text-white/75 shrink-0">
+                  {selectedLit.litBy.pr ? `PR #${selectedLit.litBy.pr} ↗` : 'GitHub ↗'}
+                </span>
+              </a>
+            )}
 
             <p className="text-[11px] text-white/75 leading-relaxed">{selectedLit.tagline}</p>
 

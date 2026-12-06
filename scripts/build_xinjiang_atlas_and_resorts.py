@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-ROOT = "/Users/yim/Documents/VibeProject/雪场模拟"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW_DIR = os.path.join(ROOT, "raw_data")
 TILE_CACHE = os.path.join(RAW_DIR, "dem_tiles_z14")
 RESORTS_OUT_ROOT = os.path.join(ROOT, "public", "data", "resorts")

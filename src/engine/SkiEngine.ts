@@ -234,6 +234,13 @@ export class SkiEngine {
   private outerLightBaker: TerrainLightBaker;
   private macroLightReady = false;
 
+  // Mobile Adaptive Dynamic Resolution Scaler (DRS): keeps Retina crispness (1.85-2.0 DPR) while guarding 55-60 FPS
+  private mobileDprCurrent = 1.85;
+  private mobileDprMin = 1.25;
+  private mobileDprMax = 2.0;
+  private mobileFrameTimeEma = 0.0166;
+  private mobileDrsCooldown = 3.0; // wait 3s after boot/resort load before adapting
+
   // Bindings for clean teardown
   private onResizeBound: () => void;
   private onKeyDownBound: (e: KeyboardEvent) => void;
@@ -267,14 +274,18 @@ export class SkiEngine {
     this.camera.position.copy(this.overviewCamPos);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: false, // Desktop uses 4x MSAA HalfFloat PostFX; mobile skips AA for smooth 60 FPS!
+      antialias: this.mobilePerf, // Desktop uses 4x MSAA HalfFloat PostFX; mobile uses native on-chip TBDR hardware MSAA!
       powerPreference: 'high-performance',
       logarithmicDepthBuffer: false,
     });
+    const nativeDpr = window.devicePixelRatio || 1;
+    this.mobileDprMax = Math.min(nativeDpr, 2.0);
+    this.mobileDprMin = Math.min(nativeDpr, 1.25);
+    this.mobileDprCurrent = Math.min(nativeDpr, 1.85);
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.mobilePerf ? 1.15 : 2));
+    this.renderer.setPixelRatio(this.mobilePerf ? this.mobileDprCurrent : Math.min(nativeDpr, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = this.mobilePerf ? 1.06 : 1.02;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = this.mobilePerf ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
@@ -301,12 +312,12 @@ export class SkiEngine {
     this.atmosphere = new AtmosphereSystem(this.scene, this.renderer, this.mobilePerf);
     this.atmosphere.setGeoContext(this.climateCtx.lat, this.climateCtx.peakElevation);
 
-    // Macro terrain light bakers: natural alpine shadow/valley balance (never overly harsh dark valleys or blown-out ridges)
+    // Macro terrain light bakers: natural alpine shadow/valley balance (baked ONCE on load/time-change -> 0.00ms/frame!)
     this.innerLightBaker = new TerrainLightBaker(this.renderer, this.mobilePerf
-      ? { resolution: 512, sunSteps: 96, sunGrowth: 1.06, skyAzimuths: 8, skySteps: 26, skyGrowth: 1.16, softness: 10, bias: 1.6, forestShadow: 0.30, treeHeight: 13, aoPower: 1.45, tpiNear: 40, tpiFar: 180, tpiGain: 1.6, tpiAmp: 0.11 }
+      ? { resolution: 1024, sunSteps: 128, sunGrowth: 1.048, skyAzimuths: 8, skySteps: 32, skyGrowth: 1.14, softness: 11, bias: 1.3, forestShadow: 0.34, treeHeight: 13, aoPower: 1.52, tpiNear: 40, tpiFar: 180, tpiGain: 1.75, tpiAmp: 0.12 }
       : { resolution: 1025, sunSteps: 176, sunGrowth: 1.038, skyAzimuths: 12, skySteps: 44, skyGrowth: 1.1, softness: 12, bias: 1.2, forestShadow: 0.35, treeHeight: 13, aoPower: 1.55, tpiNear: 40, tpiFar: 180, tpiGain: 1.8, tpiAmp: 0.12 });
     this.outerLightBaker = new TerrainLightBaker(this.renderer, this.mobilePerf
-      ? { resolution: 128, sunSteps: 72, sunGrowth: 1.09, skyAzimuths: 6, skySteps: 18, skyGrowth: 1.22, softness: 9, bias: 6, aoPower: 1.45, tpiNear: 600, tpiFar: 2600, tpiGain: 1.6, tpiAmp: 0.11 }
+      ? { resolution: 256, sunSteps: 96, sunGrowth: 1.07, skyAzimuths: 8, skySteps: 22, skyGrowth: 1.18, softness: 10, bias: 4.5, aoPower: 1.50, tpiNear: 600, tpiFar: 2600, tpiGain: 1.7, tpiAmp: 0.12 }
       : { resolution: 256, sunSteps: 112, sunGrowth: 1.06, skyAzimuths: 10, skySteps: 30, skyGrowth: 1.14, softness: 10, bias: 4, aoPower: 1.55, tpiNear: 600, tpiFar: 2600, tpiGain: 1.8, tpiAmp: 0.12 });
     this.collisions = new CollisionWorld();
     this.park = new TerrainParkSystem(this.terrain);
@@ -1249,7 +1260,7 @@ export class SkiEngine {
     this.setPreviewFocalMm(this.previewFocalMm);
     this.updatePreviewCameraLook(px, py + 1.72, pz, lx, ly + 1.1, lz);
 
-    this.atmosphere.focusShadowOn(new THREE.Vector3(px, py, pz), this.mobilePerf ? 180 : 360, this.mobilePerf);
+    this.atmosphere.focusShadowOn(new THREE.Vector3(px, py, pz), this.mobilePerf ? 110 : 360, this.mobilePerf);
     if (this.mobilePerf) {
       this.renderer.shadowMap.needsUpdate = true;
     }
@@ -1411,6 +1422,9 @@ export class SkiEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    if (this.mobilePerf) {
+      this.renderer.setPixelRatio(this.mobileDprCurrent);
+    }
     this.postFX.setSize(w, h);
   }
 
@@ -2139,11 +2153,34 @@ export class SkiEngine {
     this.renderer.info.reset();
     this.postFX.render();
 
+    // Mobile Adaptive Dynamic Resolution Scaling (DRS): holds Retina 1.85-2.0 DPR on fast phones,
+    // smoothly steps down under thermal throttling / low-end GPUs so frame rate stays locked without stutter.
+    if (this.mobilePerf && this.mobileDprMax > this.mobileDprMin + 0.05) {
+      this.mobileFrameTimeEma = this.mobileFrameTimeEma * 0.94 + dt * 0.06;
+      this.mobileDrsCooldown -= dt;
+      if (this.mobileDrsCooldown <= 0) {
+        let nextDpr = this.mobileDprCurrent;
+        if (this.mobileFrameTimeEma > 0.0225 && this.mobileDprCurrent > this.mobileDprMin) {
+          // < ~44.4 FPS sustained -> step down smoothly
+          nextDpr = Math.max(this.mobileDprMin, Math.round((this.mobileDprCurrent - 0.15) * 20) / 20);
+        } else if (this.mobileFrameTimeEma < 0.0176 && this.mobileDprCurrent < this.mobileDprMax) {
+          // >= ~56.8 FPS sustained -> step up toward 2.0 Retina cap
+          nextDpr = Math.min(this.mobileDprMax, Math.round((this.mobileDprCurrent + 0.10) * 20) / 20);
+        }
+        if (Math.abs(nextDpr - this.mobileDprCurrent) >= 0.04) {
+          this.mobileDprCurrent = nextDpr;
+          this.renderer.setPixelRatio(this.mobileDprCurrent);
+          this.mobileDrsCooldown = 2.5;
+        }
+      }
+    }
+
     // Expose honest full-frame WebGL2 render metrics (scene + shadows + postFX)
     const perf = {
       calls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
       geometries: this.renderer.info.memory.geometries,
+      dpr: Number(this.renderer.getPixelRatio().toFixed(2)),
     };
     (window as unknown as Record<string, unknown>).__skiPerf = perf;
     if (this.uiEmitAcc === 0) {

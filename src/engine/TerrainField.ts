@@ -117,7 +117,7 @@ export class TerrainField {
   };
 
   constructor(mobilePerf = false) {
-    this.meshSegs = mobilePerf ? 256 : 640;
+    this.meshSegs = mobilePerf ? 384 : 640;
     // 1x1 HalfFloat placeholder until gradeTrails() populates the 768x768 curve-aligned trail flow map
     const dummyFlow = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
     dummyFlow.needsUpdate = true;
@@ -201,6 +201,7 @@ export class TerrainField {
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 8;
     tex.flipY = false;
     tex.needsUpdate = true;
     this.splatTexture = tex;

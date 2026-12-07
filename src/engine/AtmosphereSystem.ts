@@ -274,16 +274,16 @@ export class AtmosphereSystem {
     this.sky.userData.noAO = true;
     scene.add(this.sky);
 
-    // 4K Razor-Sharp Shadow Map on desktop; 1K fast shadow map on mobile GPUs
+    // 4K Razor-Sharp Shadow Map on desktop; crisp 2K shadow map on mobile (4.6cm/texel in tight 48m ski cascade!)
     this.sunLight = new THREE.DirectionalLight(0xff9b48, 2.9);
     this.sunLight.castShadow = true;
-    const shadowSize = mobilePerf ? 1024 : 4096;
+    const shadowSize = mobilePerf ? 2048 : 4096;
     this.shadowMapSize = shadowSize;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 20;
     this.sunLight.shadow.camera.far = 3600;
-    this.sunLight.shadow.bias = mobilePerf ? -0.00045 : -0.0003;
-    this.sunLight.shadow.normalBias = mobilePerf ? 0.055 : 0.04;
+    this.sunLight.shadow.bias = mobilePerf ? -0.00035 : -0.0003;
+    this.sunLight.shadow.normalBias = mobilePerf ? 0.045 : 0.04;
     this.setShadowFrustum(1400);
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);

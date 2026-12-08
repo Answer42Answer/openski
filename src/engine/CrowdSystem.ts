@@ -104,7 +104,8 @@ export class CrowdSystem {
       const mat = (m.material as THREE.MeshStandardMaterial).clone();
       const inst = new THREE.InstancedMesh(m.geometry, mat, maxCount);
       inst.castShadow = true;
-      inst.receiveShadow = true;
+      // Disable self-shadowing on small NPC instanced bodies to prevent shadow-acne & stale-texel body flickering on mobile & desktop
+      inst.receiveShadow = false;
       inst.frustumCulled = false;
       this.group.add(inst);
 
@@ -521,24 +522,10 @@ export class CrowdSystem {
     grp.darkMeshes.forEach((m) => (m.instanceMatrix.needsUpdate = true));
   }
 
-  private mobileStepAcc = 0;
-  private mobileFrameToggle = false;
-
-  public update(dt: number, elapsed: number, runScheduledStep?: boolean): void {
+  public update(dt: number, elapsed: number, _runScheduledStep?: boolean): void {
     if (!this.ready || this.targetActivePerType + this.targetPrepPerType === 0) return;
-    let stepDt = dt;
-    if (this.mobilePerf) {
-      this.mobileStepAcc += dt;
-      if (runScheduledStep !== undefined) {
-        if (!runScheduledStep) return;
-      } else {
-        this.mobileFrameToggle = !this.mobileFrameToggle;
-        if (this.mobileFrameToggle) return;
-      }
-      stepDt = this.mobileStepAcc;
-      this.mobileStepAcc = 0;
-    }
-    this.updatePool(this.activeSki, this.prepSki, this.skiInst, stepDt, elapsed);
-    this.updatePool(this.activeBoard, this.prepBoard, this.boardInst, stepDt, elapsed);
+    // Update NPC instanced transforms every frame (60Hz) on both mobile & desktop so NPCs glide smoothly without 20Hz strobe/flicker
+    this.updatePool(this.activeSki, this.prepSki, this.skiInst, dt, elapsed);
+    this.updatePool(this.activeBoard, this.prepBoard, this.boardInst, dt, elapsed);
   }
 }

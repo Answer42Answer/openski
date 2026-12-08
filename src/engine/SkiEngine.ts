@@ -1876,10 +1876,10 @@ export class SkiEngine {
     this.elapsed += dt;
     this.terrain.shaderUniforms.uSnowSparkleTime.value = this.elapsed;
 
-    // 3-phase staggered mobile frame scheduler (phase 0 = lifts/mist/props, phase 1 = crowd, phase 2 = shadow map)
-    // Eliminates frame-time spikes from subsystems colliding on the same frame; desktop runs every frame unchanged.
-    this.mobileFramePhase = (this.mobileFramePhase + 1) % 3;
-    const updateMobileShadowThisFrame = this.mobilePerf && this.mode !== 'overview' && this.mobileFramePhase === 2;
+    // 2-phase staggered mobile scheduler for distant static/lift animations;
+    // Shadows & NPC crowd run EVERY frame (60Hz) in active ski/lift modes so shadows & NPCs NEVER strobe or flicker!
+    this.mobileFramePhase = (this.mobileFramePhase + 1) % 2;
+    const updateMobileShadowThisFrame = this.mobilePerf && this.mode !== 'overview';
 
     // Live animated clouds, gondolas, chairlifts, fluttering flags, snow cannons, and sculpted AI skiers
     this.atmosphere.update(this.elapsed, this.camera.position);
@@ -1889,11 +1889,7 @@ export class SkiEngine {
       this.mobilePerf ? this.mobileFramePhase === 0 : undefined,
       this.camera.position
     );
-    this.crowd.update(
-      dt,
-      this.elapsed,
-      this.mobilePerf ? this.mobileFramePhase === 1 : undefined
-    );
+    this.crowd.update(dt, this.elapsed);
 
     if (this.mode === 'overview') {
       this.nightPisteLight.intensity = 0;

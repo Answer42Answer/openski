@@ -280,10 +280,10 @@ export class AtmosphereSystem {
     const shadowSize = mobilePerf ? 2048 : 4096;
     this.shadowMapSize = shadowSize;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
-    this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = 3600;
-    this.sunLight.shadow.bias = mobilePerf ? -0.00035 : -0.0003;
-    this.sunLight.shadow.normalBias = mobilePerf ? 0.045 : 0.04;
+    this.sunLight.shadow.camera.near = 200;
+    this.sunLight.shadow.camera.far = 3200;
+    this.sunLight.shadow.bias = mobilePerf ? -0.00055 : -0.00035;
+    this.sunLight.shadow.normalBias = mobilePerf ? 0.065 : 0.045;
     this.setShadowFrustum(1400);
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
@@ -770,21 +770,31 @@ export class AtmosphereSystem {
   }
 
   public setShadowFrustum(halfExtent: number): void {
-    if (Math.abs(halfExtent - this.currentShadowExtent) < 1e-3) return;
-    this.currentShadowExtent = halfExtent;
+    const targetNear = halfExtent <= 250 ? 1050 : 200;
+    const targetFar = halfExtent <= 250 ? 1950 : 3200;
     const cam = this.sunLight.shadow.camera;
+    if (
+      Math.abs(halfExtent - this.currentShadowExtent) < 1e-3 &&
+      Math.abs(cam.near - targetNear) < 1 &&
+      Math.abs(cam.far - targetFar) < 1
+    ) {
+      return;
+    }
+    this.currentShadowExtent = halfExtent;
     cam.left = -halfExtent;
     cam.right = halfExtent;
     cam.top = halfExtent;
     cam.bottom = -halfExtent;
+    cam.near = targetNear;
+    cam.far = targetFar;
     cam.updateProjectionMatrix();
   }
 
   public focusShadowOn(target: THREE.Vector3, extent: number, snapToTexels = false): void {
     this.setShadowFrustum(extent);
     this.tmpShadowTarget.copy(target);
-    if (snapToTexels || this.mobilePerf) {
-      // Lock orthographic shadow frustum to world-space shadow-texel grid to eliminate shadow edge swimming on mobile
+    if (snapToTexels || this.mobilePerf || extent <= 250) {
+      // Lock orthographic shadow frustum to light-space texel grid on BOTH mobile & desktop to eliminate shadow edge swimming/flicker
       const texelWorld = (extent * 2) / this.shadowMapSize;
       this.tmpLightRight.crossVectors(this.tmpWorldUp, this.sunDir);
       if (this.tmpLightRight.lengthSq() < 1e-5) {

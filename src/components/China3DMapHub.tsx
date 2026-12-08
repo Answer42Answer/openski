@@ -1650,10 +1650,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             <div className={`${compact ? 'text-[11px] tracking-[0.08em]' : 'text-[14px] tracking-[0.16em]'} font-bold text-white uppercase leading-none flex items-center gap-1.5 whitespace-nowrap`}>
               <span>
                 OPEN<span className="text-[#e63b2e]">SKI</span>
-                {compact ? ' · 3D 雪场' : ' · 开源 3D 实景滑雪版图'}
+                {!compact && ' · 开源 3D 实景滑雪版图'}
               </span>
               <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white text-[9px] font-mono tracking-widest">
-                已点亮 {atlas.activeResorts.length} 座
+                {compact ? `${atlas.activeResorts.length}座` : `已点亮 ${atlas.activeResorts.length} 座`}
               </span>
             </div>
             {!compact && (
@@ -1669,10 +1669,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           {(
             [
               { id: 'china', label: compact ? '全国' : '全国 3D 总览' },
-              { id: 'xinjiang', label: compact ? '新疆(10)' : '新疆 · 已激活 (10)' },
+              { id: 'xinjiang', label: compact ? '新疆' : '新疆 · 已激活 (10)' },
               { id: 'northeast', label: compact ? '东北' : '东北冰雪带' },
               { id: 'chongli', label: compact ? '华北' : '华北/崇礼带' },
-              { id: 'east_central', label: compact ? '华中/华东' : '华中/华东高山' },
+              { id: 'east_central', label: compact ? '华中' : '华中/华东高山' },
               { id: 'west', label: compact ? '西南' : '西南/秦岭带' },
             ] as const
           ).map((tab, idx) => {
@@ -1778,16 +1778,16 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           <div className="grid grid-cols-3 gap-1">
             {(
               [
-                { id: 'all', label: `全部室外 ${atlas.activeResorts.length + plannedCounts.total}` },
-                { id: 'lit', label: `已点亮 ${atlas.activeResorts.length}` },
-                { id: 'major', label: `重点雪场 ${atlas.activeResorts.length + plannedCounts.major}` },
+                { id: 'all', label: compact ? `全部 ${atlas.activeResorts.length + plannedCounts.total}` : `全部室外 ${atlas.activeResorts.length + plannedCounts.total}` },
+                { id: 'lit', label: compact ? `点亮 ${atlas.activeResorts.length}` : `已点亮 ${atlas.activeResorts.length}` },
+                { id: 'major', label: compact ? `重点 ${atlas.activeResorts.length + plannedCounts.major}` : `重点雪场 ${atlas.activeResorts.length + plannedCounts.major}` },
               ] as const
             ).map((f) => (
               <button
                 key={f.id}
                 type="button"
                 onClick={() => setVenueFilter(f.id)}
-                className={`py-1 text-[9.5px] font-mono font-semibold transition border ${
+                className={`py-1 px-1 text-[9.5px] font-mono font-semibold whitespace-nowrap truncate transition border ${
                   venueFilter === f.id
                     ? 'bg-white text-[#0a0c10] border-white'
                     : 'bg-white/[0.04] text-white/65 border-white/10 hover:text-white'
@@ -1822,27 +1822,28 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                   setSelectedPlanned(null);
                   setSelectedLitId(r.id);
                   setRightCollapsed(false);
+                  if (compact) setLeftCollapsed(true);
                   flyToCoordinates(r.lon, r.lat, 18.5);
                 }}
-                className={`p-3 cursor-pointer transition-colors ${
+                className={`${compact ? 'px-2.5 py-2' : 'p-3'} cursor-pointer transition-colors ${
                   active ? 'bg-white/[0.11] border-l-[3px] border-l-[#e63b2e]' : 'hover:bg-white/[0.04]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white text-[9px] font-mono font-bold shrink-0">
                       {r.grade}
                     </span>
                     <span className="text-[12px] font-bold text-white truncate">{r.shortName}</span>
                   </div>
-                  <span className="text-[10px] font-mono text-white/75 shrink-0">
-                    {r.peakElevation}m · 落差{r.verticalDrop}m
+                  <span className="text-[10px] font-mono text-white/75 shrink-0 whitespace-nowrap">
+                    {compact ? `${r.peakElevation}m` : `${r.peakElevation}m · 落差${r.verticalDrop}m`}
                   </span>
                 </div>
                 <div className="mt-1 flex items-center justify-between text-[10px] text-white/55 font-mono gap-1.5">
                   <span className="truncate">{r.prefecture}</span>
-                  <span className="shrink-0 flex items-center gap-1.5">
-                    {r.litBy && (
+                  <span className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                    {!compact && r.litBy && (
                       <span className="text-[#ff8a80] text-[9px]">@{r.litBy.name || r.litBy.github}</span>
                     )}
                     <span>
@@ -1857,10 +1858,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                       e.stopPropagation();
                       onSelectAndEnterResort(r);
                     }}
-                    className="mt-2 w-full game-cta py-1.5 text-[11px] font-bold tracking-wider flex items-center justify-center gap-1.5"
+                    className="mt-2 w-full game-cta py-1.5 text-[11px] font-bold tracking-wider flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
-                    <span>进入 {r.shortName} 实景滑行</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <span>{compact ? `进入 ${r.shortName}` : `进入 ${r.shortName} 实景滑行`}</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                   </button>
                 )}
               </div>
@@ -1949,21 +1950,134 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       ) : (
       <aside
         style={{ right: compact ? 'max(10px, env(safe-area-inset-right, 10px))' : '20px' }}
-        className={`fixed ${compact ? 'top-12 bottom-[80px] w-[236px] p-2.5 space-y-2 overflow-y-auto touch-scroll-y' : 'top-20 w-[348px] max-h-[calc(100dvh-236px)] overflow-y-auto touch-scroll-y p-4 space-y-3.5'} z-20 game-panel pointer-events-auto shadow-2xl`}
+        className={`fixed ${
+          compact
+            ? 'top-12 bottom-[80px] w-[262px] flex flex-col overflow-hidden'
+            : 'top-20 w-[348px] max-h-[calc(100dvh-236px)] overflow-y-auto touch-scroll-y p-4 space-y-3.5'
+        } z-20 game-panel pointer-events-auto shadow-2xl`}
       >
-        {compact && (
-          <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
-            <span className="text-[10px] font-mono text-white/60 uppercase">雪场档案</span>
-            <button
-              type="button"
-              onClick={() => setRightCollapsed(true)}
-              className="text-[10px] text-white/65 hover:text-white flex items-center gap-0.5"
-            >
-              <span>收起</span>
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        )}
+        {compact && selectedLit && !selectedPlanned ? (
+          /* Mobile-First Zero-Scroll-CTA Resort Dossier: Pinned Header + Clean Non-Wrapping Body + Pinned Enter CTA! */
+          <>
+            <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white text-[9px] font-mono font-bold shrink-0">
+                  {selectedLit.grade}
+                </span>
+                <h2 className="text-[13px] font-bold text-white truncate">{selectedLit.shortName}</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRightCollapsed(true)}
+                className="p-1 text-white/60 hover:text-white shrink-0"
+                title="收起"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto touch-scroll-y px-3 py-2 space-y-2">
+              <div className="text-[10px] text-white/65 flex items-center justify-between gap-1.5 whitespace-nowrap">
+                <span className="flex items-center gap-1 truncate">
+                  <MapPin className="w-3 h-3 text-[#e63b2e] shrink-0" />
+                  <span className="truncate">{selectedLit.prefecture}</span>
+                </span>
+                {selectedLit.litBy && (
+                  <span className="text-[9.5px] font-mono text-[#ff8a80] shrink-0">
+                    ★ @{selectedLit.litBy.name || selectedLit.litBy.github}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-4 gap-1 text-center bg-white/[0.04] py-1.5 px-1 border border-white/10 font-mono whitespace-nowrap">
+                <div>
+                  <div className="text-[8.5px] text-white/45">海拔</div>
+                  <div className="text-[11px] font-bold text-white">{selectedLit.peakElevation}m</div>
+                </div>
+                <div>
+                  <div className="text-[8.5px] text-white/45">落差</div>
+                  <div className="text-[11px] font-bold text-[#e63b2e]">{selectedLit.verticalDrop}m</div>
+                </div>
+                <div>
+                  <div className="text-[8.5px] text-white/45">雪道</div>
+                  <div className="text-[11px] font-bold text-white">{selectedLit.totalTrails}条</div>
+                </div>
+                <div>
+                  <div className="text-[8.5px] text-white/45">索道</div>
+                  <div className="text-[11px] font-bold text-white">{selectedLit.totalLifts}条</div>
+                </div>
+              </div>
+
+              <div className="bg-white/[0.03] border border-white/10 px-2 py-1.5 font-mono text-[9.5px] flex items-center justify-between gap-1.5 whitespace-nowrap">
+                <span className="flex items-center gap-1 text-white/90 shrink-0">
+                  <Thermometer className="w-3 h-3 text-[#e63b2e] shrink-0" />
+                  <strong>{curWx ? `${curWx.tempC}°C` : `${selectedLit.typicalTempC}°C`}</strong>
+                  <span className="text-white/55">{curWx ? curWx.conditionLabel : '实况'}</span>
+                </span>
+                <span className="text-sky-200/90 truncate">
+                  {curWx ? curWx.snowQualityLabel : selectedLit.snowQuality}
+                </span>
+              </div>
+
+              <p className="text-[10.5px] text-white/75 leading-snug line-clamp-2">{selectedLit.tagline}</p>
+            </div>
+
+            <div className="p-2 border-t border-white/10 bg-[#0b111c]/85 shrink-0">
+              <button
+                type="button"
+                onClick={() => onSelectAndEnterResort(selectedLit)}
+                className="w-full min-h-[36px] game-cta py-2 text-[11.5px] font-bold tracking-[0.08em] flex items-center justify-center gap-1.5 shadow-lg whitespace-nowrap"
+              >
+                <span>进入 {selectedLit.shortName} 滑行</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
+          </>
+        ) : compact && selectedPlanned ? (
+          <>
+            <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold bg-white/15 text-white/80 shrink-0">
+                  待点亮
+                </span>
+                <h2 className="text-[12.5px] font-bold text-white truncate">{selectedPlanned.name}</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRightCollapsed(true)}
+                className="p-1 text-white/60 hover:text-white shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto touch-scroll-y px-3 py-2 space-y-2">
+              <div className="grid grid-cols-2 gap-1.5 text-center bg-white/[0.04] py-1.5 border border-white/8 font-mono">
+                <div>
+                  <div className="text-[8.5px] text-white/50">海拔</div>
+                  <div className="text-[12px] font-bold text-white">{selectedPlanned.peakElev}m</div>
+                </div>
+                <div>
+                  <div className="text-[8.5px] text-white/50">落差</div>
+                  <div className="text-[12px] font-bold text-white">{selectedPlanned.drop}m</div>
+                </div>
+              </div>
+              <p className="text-[10.5px] text-white/75 leading-snug line-clamp-3">{selectedPlanned.note}</p>
+            </div>
+            <div className="p-2 border-t border-white/10 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPlanned(null);
+                  flyToRegion('china');
+                }}
+                className="w-full min-h-[34px] game-btn py-1.5 text-[11px] font-bold tracking-wider whitespace-nowrap"
+              >
+                返回已点亮雪场
+              </button>
+            </div>
+          </>
+        ) : (
+        <>
         {selectedPlanned ? (
           <>
             <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-3">
@@ -2128,6 +2242,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             </button>
           </>
         ) : null}
+        </>
+        )}
       </aside>
       )}
 

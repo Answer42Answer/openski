@@ -70,9 +70,9 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
   }
 
   return (
-    <aside
+      <aside
       style={{ left: compact ? 'max(10px, env(safe-area-inset-left, 10px))' : '20px' }}
-      className={`fixed ${compact ? 'top-12 bottom-2.5 w-[248px] z-30' : 'top-20 bottom-5 w-[312px] z-20'} flex flex-col pointer-events-none`}
+      className={`fixed ${compact ? 'top-12 bottom-2.5 w-[258px] z-30' : 'top-20 bottom-5 w-[312px] z-20'} flex flex-col pointer-events-none`}
     >
       <div className="game-panel flex flex-col flex-1 min-h-0 overflow-hidden pointer-events-auto">
         {/* Sharp Minimal Tab Header */}
@@ -169,34 +169,38 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
                       </span>
                     </div>
 
-                    <div className="mt-1 pl-4 flex items-center gap-3 text-[10px] font-mono text-white/50">
-                      <span>{t.length}M</span>
-                      <span>DROP {t.verticalDrop}M</span>
-                      <span>{t.startElevation}→{t.endElevation}M</span>
+                    <div className="mt-1 pl-4 flex items-center gap-2.5 text-[10px] font-mono text-white/55 whitespace-nowrap overflow-hidden">
+                      <span>{t.length}m</span>
+                      <span>落差{t.verticalDrop}m</span>
+                      {!compact && <span>{t.startElevation}→{t.endElevation}m</span>}
                     </div>
 
                     {active && (
-                      <div className="mt-2.5 pl-4 space-y-2">
-                        <p className="text-[11px] text-white/70 leading-relaxed">{t.desc}</p>
-                        <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <div className="mt-2 pl-4 space-y-2">
+                        <p className={`text-[10.5px] text-white/70 leading-snug ${compact ? 'line-clamp-2' : 'leading-relaxed'}`}>
+                          {t.desc}
+                        </p>
+                        <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (compact) setCollapsed(true);
                               onPreviewTrail(t);
                             }}
-                            className="game-btn py-1.5 text-[11px] font-semibold tracking-wider flex items-center justify-center gap-1.5"
+                            className="game-btn py-1.5 text-[10.5px] font-semibold tracking-wider flex items-center justify-center gap-1 whitespace-nowrap"
                           >
-                            <Eye className="w-3 h-3" />
+                            <Eye className="w-3 h-3 shrink-0" />
                             实地视角
                           </button>
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (compact) setCollapsed(true);
                               onSkiTrail(t, false);
                             }}
-                            className="game-cta py-1.5 text-[11px] font-bold tracking-wider flex items-center justify-center gap-1.5"
+                            className="game-cta py-1.5 text-[10.5px] font-bold tracking-wider flex items-center justify-center gap-1 whitespace-nowrap"
                           >
-                            <Play className="w-3 h-3 fill-current" />
+                            <Play className="w-3 h-3 fill-current shrink-0" />
                             开始滑降
                           </button>
                         </div>
@@ -215,19 +219,26 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
                 <div key={lf.id} className="px-3 py-2.5 flex items-center justify-between gap-2 hover:bg-white/[0.04]">
                   <div className="min-w-0">
                     <div className="text-[12px] font-semibold text-white truncate">{lf.name}</div>
-                    <div className="mt-0.5 text-[10px] font-mono text-white/50 flex items-center gap-1.5 flex-wrap">
+                    <div className={`mt-0.5 text-[10px] font-mono text-white/50 flex items-center gap-1.5 ${compact ? 'whitespace-nowrap truncate' : 'flex-wrap'}`}>
                       <span className="text-white/75">{spec.shortTag}</span>
                       <span>·</span>
-                      <span>{lf.length}M</span>
-                      <span>·</span>
-                      <span>
-                        {lf.baseElevation}→{lf.topElevation}M
-                      </span>
+                      <span>{lf.length}m</span>
+                      {!compact && (
+                        <>
+                          <span>·</span>
+                          <span>
+                            {lf.baseElevation}→{lf.topElevation}m
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                   <button
-                    onClick={() => onRideLift(lf.id)}
-                    className="game-btn px-2.5 py-1 text-[10px] font-semibold flex items-center gap-1 shrink-0"
+                    onClick={() => {
+                      if (compact) setCollapsed(true);
+                      onRideLift(lf.id);
+                    }}
+                    className="game-btn px-2.5 py-1 text-[10px] font-semibold flex items-center gap-1 shrink-0 whitespace-nowrap"
                   >
                     <CableCar className="w-3 h-3" />
                     {lf.type === 'magic_carpet' ? '乘魔毯' : '坐缆车'}

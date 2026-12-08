@@ -110,7 +110,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Center: Sleek Tactical Mode Bar */}
-      <nav className="game-panel flex items-center pointer-events-auto overflow-x-auto no-scrollbar">
+      <nav className="game-panel flex items-center pointer-events-auto shrink-0 overflow-x-auto no-scrollbar">
         {(
           [
             { id: 'overview', label: compact ? '沙盘' : '雪场沙盘' },
@@ -125,7 +125,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               key={item.id}
               type="button"
               onClick={() => (item.id === 'gondola' && mode === 'gondola' ? onCycleGondola() : onModeChange(item.id))}
-              className={`relative ${compact ? 'min-h-[34px] px-2.5 py-1.5 text-[10.5px] tracking-[0.05em]' : 'px-4 py-2 text-[11px] tracking-[0.12em]'} font-semibold uppercase whitespace-nowrap transition-colors ${
+              className={`relative ${compact ? 'min-h-[34px] px-2 py-1.5 text-[10.5px] tracking-[0.04em]' : 'px-4 py-2 text-[11px] tracking-[0.12em]'} font-semibold uppercase whitespace-nowrap transition-colors ${
                 idx > 0 ? 'border-l border-white/10' : ''
               } ${active ? 'bg-white text-[#0a0c10]' : 'text-white/75 hover:text-white hover:bg-white/5'}`}
             >

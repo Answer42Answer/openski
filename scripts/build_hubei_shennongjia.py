@@ -25,6 +25,7 @@ import urllib.request
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from atlas_io import write_atlas  # noqa: E402
 import build_xinjiang_atlas_and_resorts as XJ  # noqa: E402
 
 ROOT = XJ.ROOT
@@ -211,8 +212,7 @@ def build_vistas():
         atlas = json.load(f)
     only = [r for r in atlas["activeResorts"] if r["id"] == RID]
     with tempfile.TemporaryDirectory() as td:
-        with open(os.path.join(td, "china_atlas.json"), "w", encoding="utf-8") as f:
-            json.dump({"activeResorts": only}, f, ensure_ascii=False)
+        write_atlas(os.path.join(td, "china_atlas.json"), {"activeResorts": only})
         V.DATA_DIR = td               # only read atlas from temp dir; RESORTS_DIR stays real
         V.build_resort_outer_vistas()
 
@@ -253,8 +253,7 @@ def register_in_atlas(summary):
     })
     if "nationalStats" in atlas:
         atlas["nationalStats"]["activeLitCount"] = len(atlas["activeResorts"])
-    with open(p, "w", encoding="utf-8") as f:
-        json.dump(atlas, f, ensure_ascii=False)
+    write_atlas(p, atlas)
     print(f"Registered {RID} in china_atlas.json ({len(atlas['activeResorts'])} lit resorts)")
 
 

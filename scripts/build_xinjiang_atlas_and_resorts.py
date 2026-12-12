@@ -19,6 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from atlas_io import write_atlas
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW_DIR = os.path.join(ROOT, "raw_data")
 TILE_CACHE = os.path.join(RAW_DIR, "dem_tiles_z14")
@@ -1192,8 +1194,7 @@ def build_china_atlas_json(compiled_summaries):
         "plannedResorts": PLANNED_CHINA_RESORTS,
     }
     out_p = os.path.join(ROOT, "public", "data", "china_atlas.json")
-    with open(out_p, "w", encoding="utf-8") as f:
-        json.dump(atlas, f, ensure_ascii=False)
+    write_atlas(out_p, atlas)
     print(f"Saved china_atlas.json ({os.path.getsize(out_p) / 1024:.1f} KB): {len(provinces)} provinces, {len(xj_prefectures)} XJ prefectures, {len(active_resorts)} lit resorts, {len(PLANNED_CHINA_RESORTS)} planned resorts.")
 
 

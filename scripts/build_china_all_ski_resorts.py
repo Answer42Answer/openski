@@ -27,6 +27,8 @@ import os
 import re
 import struct
 
+from atlas_io import write_atlas
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ATLAS_PATH = os.path.join(ROOT, "public", "data", "china_atlas.json")
 DEM_BIN_PATH = os.path.join(ROOT, "public", "data", "china_relief_dem.bin")
@@ -892,8 +894,7 @@ def main():
         "provincesCovered": len(provinces_covered),
     }
 
-    with open(ATLAS_PATH, "w", encoding="utf-8") as f:
-        json.dump(atlas, f, ensure_ascii=False, separators=(",", ":"))
+    write_atlas(ATLAS_PATH, atlas)
 
     # Print comprehensive breakdown by province
     by_prov = {"新疆维吾尔自治区": len(active)}

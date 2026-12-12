@@ -22,6 +22,8 @@ import struct
 from PIL import Image
 import numpy as np
 
+from atlas_io import write_atlas
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ATLAS_PATH = os.path.join(ROOT, "public/data/china_atlas.json")
 RESORTS_DIR = os.path.join(ROOT, "public/data/resorts")
@@ -518,8 +520,7 @@ def main():
             f"{az}°",
         ))
 
-    with open(ATLAS_PATH, "w", encoding="utf-8") as f:
-        json.dump(atlas, f, ensure_ascii=False)
+    write_atlas(ATLAS_PATH, atlas)
 
     print("=== 11-RESORT VERIFICATION & UPGRADE SUMMARY ===")
     for row in summary_rows:

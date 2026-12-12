@@ -14,6 +14,8 @@ import urllib.request
 import numpy as np
 from PIL import Image, ImageDraw
 
+from atlas_io import write_atlas
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW_DIR = os.path.join(ROOT, "raw_data")
 DATA_DIR = os.path.join(ROOT, "public", "data")
@@ -395,8 +397,7 @@ def upgrade_china_atlas_hq():
 
     atlas["provinces"] = provinces
     atlas["xinjiangPrefectures"] = xj_prefs
-    with open(atlas_path, "w", encoding="utf-8") as f:
-        json.dump(atlas, f, ensure_ascii=False)
+    write_atlas(atlas_path, atlas)
 
     print(
         f"\n=== CHINA 3D ATLAS HQ UPGRADE COMPLETE ===\n"

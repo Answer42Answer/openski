@@ -98,21 +98,32 @@ export class TerrainParkSystem {
       loadGltfWithProgress(this.loader, assetUrl('/models/park_box.glb'), 6_000),
     ]);
 
-    const halfpipeTrails = trails.filter(
+    // A signed feature often occupies only a section of a normal run. Trim
+    // the feature spine, leaving the original run intact for riding and GPS.
+    const mappedZones = trails.filter(t => t.park).map(tr => {
+      const { start, end } = tr.park!;
+      const last = tr.points.length - 1;
+      return { ...tr, points: tr.points.slice(Math.round(last * start), Math.round(last * end) + 1),
+        length: tr.length * (end - start) };
+    });
+    const unmapped = trails.filter(t => !t.park);
+    const halfpipeTrails = unmapped.filter(
       (t) => t.pisteType === 'halfpipe' || t.name.includes('U型') || t.name.includes('U槽')
     );
-    const parkTrails = trails.filter(
+    halfpipeTrails.push(...mappedZones.filter(t => t.park?.kind === 'mini_pipe'));
+    const parkTrails = unmapped.filter(
       (t) =>
         t.pisteType !== 'halfpipe' &&
         !t.name.includes('U型') &&
         !t.name.includes('U槽') &&
         (t.name.includes('PARK') || t.name.includes('公园') || t.pisteType === 'snow_park')
     );
-    const backcountryTrails = trails.filter(
+    parkTrails.push(...mappedZones.filter(t => t.park?.kind === 'park'));
+    const backcountryTrails = mappedZones.length ? [] : trails.filter(
       (t) => t.grooming === 'backcountry' && t.pisteType !== 'halfpipe' && !t.name.includes('U槽')
     );
     const namedMainRuns = trails.filter((t) => t.name === '金光大道' || t.name === '银光大道' || t.name === '佛光道');
-    const mainRuns =
+    const mainRuns = mappedZones.length ? mappedZones.filter(t => t.park?.kind === 'rollers') :
       namedMainRuns.length > 0
         ? namedMainRuns
         : trails
@@ -152,7 +163,7 @@ export class TerrainParkSystem {
           // Real sculpted snow tabletop/step-down kickers (flat decks, crisp blue-striped lips & sloped landings)
           this.createSmoothSnowKicker({
             id: `park_kicker_${tr.id}_${idx}`,
-            name: idx === 0 ? '心流 Big Air 1号大跳台' : '心流 Big Air 2号大跳台',
+            name: tr.park ? `${tr.name} · 跳台` : idx === 0 ? '心流 Big Air 1号大跳台' : '心流 Big Air 2号大跳台',
             kind: 'park_kicker',
             cx: pt.x,
             cz: pt.z,
@@ -160,13 +171,13 @@ export class TerrainParkSystem {
             fz,
             rx,
             rz,
-            approachLen: 15.5,
-            tableLen: 9.0,
-            landingLen: 16.0,
+            approachLen: tr.park ? 9 : 15.5,
+            tableLen: tr.park ? 4 : 9.0,
+            landingLen: tr.park ? 10 : 16.0,
             width: 11.0,
             skirtW: 5.5,
-            peakHeight: idx === 0 ? 3.5 : 3.9,
-            lipAngleRad: 0.42,
+            peakHeight: tr.park ? 1.4 : idx === 0 ? 3.5 : 3.9,
+            lipAngleRad: tr.park ? 0.25 : 0.42,
           });
         } else if (idx === 4) {
           // Sculpted rhythmic snow roller wave bumps ("雪包波浪道") at the park exit!
@@ -251,10 +262,10 @@ export class TerrainParkSystem {
           const rx = -fz;
           const rz = fx;
           // Tuck cleanly along the right outer edge (still safely inside B-net fences!) so center 75% stays pure wide corduroy!
-          const sideOffset = Math.min(11.5, tr.width * 0.27) * (seqIdx === 0 ? 1 : -1);
+          const sideOffset = tr.park ? 0 : Math.min(11.5, tr.width * 0.27) * (seqIdx === 0 ? 1 : -1);
           this.createSmoothSnowKicker({
             id: `roller_${tr.id}_${seqIdx}_${b}`,
-            name: `${tr.name} 侧边波浪雪包`,
+            name: tr.park ? tr.name : `${tr.name} 侧边波浪雪包`,
             kind: 'roller',
             cx: pt.x + rx * sideOffset,
             cz: pt.z + rz * sideOffset,
@@ -598,11 +609,12 @@ export class TerrainParkSystem {
     const isNatural = tr.grooming === 'backcountry' || tr.name.includes('天然');
     // Authentic FIS / 十三冬 Olympic Superpipe dimensions vs Natural Powder U-Gully
     // Wide outerBermW = 20m completely seals over the depressed coarse terrain trench with ZERO seams or snow mounds!
-    const flatHalfW = isNatural ? 4.8 : 3.4;
-    const wallRadius = isNatural ? 8.2 : 6.4;
-    const wallHeight = isNatural ? 4.4 : 5.6;
-    const deckW = isNatural ? 2.4 : 3.8;
-    const outerBermW = isNatural ? 20.0 : 20.0;
+    const mini = tr.park?.kind === 'mini_pipe';
+    const flatHalfW = mini ? 2.6 : isNatural ? 4.8 : 3.4;
+    const wallRadius = mini ? 3.2 : isNatural ? 8.2 : 6.4;
+    const wallHeight = mini ? 2.2 : isNatural ? 4.4 : 5.6;
+    const deckW = mini ? 1.6 : isNatural ? 2.4 : 3.8;
+    const outerBermW = mini ? 8.0 : 20.0;
     const maxHalfW = flatHalfW + 6.5 + wallRadius + deckW + outerBermW;
 
     const rawCurve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
@@ -630,7 +642,7 @@ export class TerrainParkSystem {
 
     // For competition Olympic Superpipes, blend toward a precision laser-graded constant downhill pitch
     // (preserving exact flush entry height & exact flush exit snow apron height -> ZERO mid-pipe dips or exit bumps!)
-    if (!isNatural && spine.length > 4) {
+    if (!isNatural && !mini && spine.length > 4) {
       const yStart = spine[0].y;
       const yEnd = spine[spine.length - 1].y;
       for (let i = 1; i < spine.length - 1; i++) {
@@ -783,7 +795,7 @@ export class TerrainParkSystem {
 
     // For competition Olympic Superpipes (天山天池 U型单板道), add crisp top-deck FIS safety flags,
     // clean start archway, and wide-open flared finish corral!
-    if (!isNatural) {
+    if (!isNatural && !mini) {
       const postMat = new THREE.MeshStandardMaterial({ color: 0x1e80e0, roughness: 0.35 });
       const bannerMat = new THREE.MeshStandardMaterial({
         color: 0xe63b2e,

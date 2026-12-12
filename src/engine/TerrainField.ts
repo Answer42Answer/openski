@@ -403,10 +403,10 @@ export class TerrainField {
 
     for (const tr of trails) {
       if (tr.grooming === 'backcountry' || tr.points.length < 2) continue;
-      if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park' && tr.pisteType !== 'ski_jump') {
+      if (!['downhill', 'snow_park', 'ski_jump', 'connector'].includes(tr.pisteType)) {
         continue;
       }
-      const halfW = Math.min(25, Math.max(13.5, tr.width * 0.46));
+      const halfW = Math.min(25, Math.max(tr.widthSamples ? 11.5 : 13.5, tr.width * 0.46));
       const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const steps = Math.max(10, Math.floor(tr.length / 8.0));
       for (let s = 0; s <= steps; s++) {
@@ -489,6 +489,10 @@ export class TerrainField {
       }
     }
 
+    if (this.meta.calibratedTrailHeights) {
+      this.alignTrailGrades(trails, pos);
+      modified = true;
+    }
     if (modified) {
       pos.needsUpdate = true;
       geom.computeVertexNormals();
@@ -496,6 +500,58 @@ export class TerrainField {
 
     // Build 768x768 WebGL2 HalfFloat curve-aligned Trail Flow Map for razor-sharp 3D directional "面条雪" corduroy!
     this.buildTrailFlowMap(trails);
+  }
+
+  /** Resampling the DEM onto a coarser mesh can reintroduce small uphill
+   * steps. Fit only those pairs to the calibrated elevations, before parks
+   * are added. Rendering and collision sampling share the same vertices. */
+  private alignTrailGrades(trails: TrailData[], pos: THREE.BufferAttribute): void {
+    const n = this.meshSegs;
+    const original = new Map<number, number>();
+    // The barycentric weights match the two triangles in getBaseHeight.
+    // Subtract the weights of the second sample so shared vertices cancel.
+    const weights = new Map<number, number>();
+    const addWeights = ([x, , z]: TrailData['points'][number], sign: number) => {
+      const u = (x / this.meta.worldSize + 0.5) * n;
+      const v = (z / this.meta.worldSize + 0.5) * n;
+      const ix = Math.floor(u), iz = Math.floor(v);
+      const i = iz * (n + 1) + ix;
+      const tx = u - ix, tz = v - iz;
+      const add = (j: number, w: number) => weights.set(j, (weights.get(j) ?? 0) + sign * w);
+      add(i, Math.max(0, 1 - tx - tz));
+      add(i + 1, Math.min(tx, 1 - tz));
+      add(i + n + 1, Math.min(tz, 1 - tx));
+      add(i + n + 2, Math.max(0, tx + tz - 1));
+    };
+    // Neighboring segments and junctions may share vertices.
+    for (let pass = 0; pass < 128; pass++) {
+      let adjusted = false;
+      for (const tr of trails) {
+        if (tr.grooming === 'backcountry') continue;
+        for (let i = 1; i < tr.points.length; i++) {
+          const a = tr.points[i - 1], b = tr.points[i];
+          const drop = this.getBaseHeight(a[0], a[2]) - this.getBaseHeight(b[0], b[2]);
+          if (a[1] <= b[1] || drop > 0.005) continue;
+          weights.clear();
+          addWeights(a, 1);
+          addWeights(b, -1);
+          let norm = 0;
+          for (const w of weights.values()) norm += w * w;
+          if (norm < 1e-6) continue;
+          // Minimum displacement that restores a small downhill grade.
+          const scale = (Math.min(0.03, a[1] - b[1]) - drop) / norm;
+          for (const [j, w] of weights) {
+            const base = original.get(j) ?? this.meshVertexHeights[j];
+            original.set(j, base);
+            const next = THREE.MathUtils.clamp(this.meshVertexHeights[j] + w * scale, base - 2.5, base + 2.5);
+            this.meshVertexHeights[j] = next;
+            pos.setY(j, next);
+          }
+          adjusted = true;
+        }
+      }
+      if (!adjusted) break;
+    }
   }
 
   /**
@@ -525,10 +581,10 @@ export class TerrainField {
 
     for (const tr of trails) {
       if (tr.grooming === 'backcountry' || tr.points.length < 2) continue;
-      if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park' && tr.pisteType !== 'ski_jump') {
+      if (!['downhill', 'snow_park', 'ski_jump', 'connector'].includes(tr.pisteType)) {
         continue;
       }
-      const halfW = Math.min(25, Math.max(13.5, tr.width * 0.46));
+      const halfW = Math.min(25, Math.max(tr.widthSamples ? 11.5 : 13.5, tr.width * 0.46));
       const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const steps = Math.max(10, Math.floor(tr.length / 12.0));
       let prev = curve.getPointAt(0);
@@ -737,6 +793,7 @@ export class TerrainField {
       normalScale: new THREE.Vector2(0.85, 0.85),
     });
 
+    if (this.meta.mappedForest) mat.defines = { ...mat.defines, MAPPED_FOREST: 1 };
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uSplatMap = this.shaderUniforms.uSplatMap;
       shader.uniforms.uTrailFlowMap = this.shaderUniforms.uTrailFlowMap;
@@ -881,8 +938,14 @@ export class TerrainField {
           cliffMix *= smoothstep(0.20, 0.64, rockN + rockCrag * 0.28 + 0.18);
           col = mix(col, rockCol, cliffMix);
 
-          // 4. Deep conifer shade under Siberian alpine forest
+          // 4. Resolve the canopy at a distance without instancing faraway trees.
+          #ifdef MAPPED_FOREST
+          float canopy = smoothstep(60.0, 300.0, camD);
+          vec3 woodland = mix(vec3(0.065, 0.105, 0.13), vec3(0.32, 0.38, 0.42), nMid);
+          col = mix(col, woodland, forestMask * mix(0.48, 0.97, canopy) * (1.0 - pisteMask));
+          #else
           col = mix(col, vec3(0.32, 0.40, 0.46), forestMask * 0.54 * (1.0 - pisteMask));
+          #endif
 
           // 5. Valley urban winter ground & icy Kran River / Sapphire Frozen Sayram Lake ("赛里木湖蓝冰")
           float isUrban = smoothstep(0.14, 0.60, urbanMask) * (1.0 - smoothstep(0.75, 0.92, urbanMask));

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CityData, LiftCategory, LiftData, ResortData, TrailData } from '../types';
-import { DIFFICULTY_INFO, getLiftSpec } from '../types';
+import { gradeInfo, getLiftSpec } from '../types';
 import type { TerrainField } from './TerrainField';
 import type { CollisionWorld } from './CollisionWorld';
 import type { TerrainParkSystem } from './TerrainParkSystem';
@@ -39,6 +39,7 @@ export class ResortBuilder {
   private liftDummy = new THREE.Object3D();
   private liftPosTmp = new THREE.Vector3();
   private liftTanTmp = new THREE.Vector3();
+  private carpetCorridors: THREE.Line3[] = [];
   private cityMaterial: THREE.MeshStandardMaterial | null = null;
   private nightLightsGroup = new THREE.Group();
   private flagUniforms = { uTime: { value: 0 } };
@@ -90,6 +91,12 @@ export class ResortBuilder {
       loadGltfWithProgress(this.loader, assetUrl('/models/ski_jump_tower.glb'), 18_000),
     ]);
 
+    this.carpetCorridors = resort.lifts
+      .filter(l => l.type === 'magic_carpet' && l.followTerrain && l.pylons.length >= 2)
+      .map(l => {
+        const a = l.pylons[0], b = l.pylons[l.pylons.length - 1];
+        return new THREE.Line3(new THREE.Vector3(a[0], 0, a[2]), new THREE.Vector3(b[0], 0, b[2]));
+      });
     this.buildTrailsGuardrailsAndProps(resort.trails, cannonGltf.scene, litByLabel);
     this.buildLifts(resort.lifts, gondolaGltf.scene, chairGltf.scene, pylonGltf.scene, terminalGltf.scene);
     const chaletZones = this.buildLandmarks(
@@ -105,6 +112,13 @@ export class ResortBuilder {
     this.buildAltayCity(city, resort.trails, resort.landmarks);
     this.buildNightFloodlights(resort.trails);
     this.buildCannonSnowPlumes();
+  }
+
+  private nearCarpet(x: number, z: number): boolean {
+    if (!this.carpetCorridors.length) return false;
+    const point = new THREE.Vector3(x, 0, z);
+    const nearest = new THREE.Vector3();
+    return this.carpetCorridors.some(line => line.closestPointToPoint(point, true, nearest).distanceToSquared(point) < 49);
   }
 
   /** Procedural high-visibility Alpine B-Net safety fence mesh texture (orange diamond net + dark top tape) */
@@ -243,7 +257,7 @@ export class ResortBuilder {
       if (tr.points.length < 2) continue;
       const tCurve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const steps = Math.max(10, Math.floor(tr.length / 6.0));
-      const r = Math.min(28, Math.max(16, tr.width * 0.48)) + 5.0;
+      const r = Math.min(28, Math.max(tr.widthSamples ? 12 : 16, tr.width * 0.48)) + 5.0;
       const r2 = r * r;
       for (let s = 0; s <= steps; s++) {
         const frac = s / steps;
@@ -321,7 +335,7 @@ export class ResortBuilder {
 
     for (const trail of trails) {
       if (trail.points.length < 2) continue;
-      const info = DIFFICULTY_INFO[trail.difficulty] ?? DIFFICULTY_INFO.intermediate;
+      const info = gradeInfo(trail.difficulty, trail.gradeScale);
       const pts = trail.points.map((p) => new THREE.Vector3(p[0], p[1] + 2.5, p[2]));
       const curve = new THREE.CatmullRomCurve3(pts);
 
@@ -347,7 +361,7 @@ export class ResortBuilder {
         (trail.pisteType === 'downhill' || trail.pisteType === 'snow_park' || trail.pisteType === 'ski_jump') &&
         trail.length > 140
       ) {
-        const halfW = Math.min(26, Math.max(15, trail.width * 0.48));
+        const halfW = Math.min(26, Math.max(trail.widthSamples ? 12 : 15, trail.width * 0.48));
         // Real 720yun VR survey: Jiangjunshan mountain runs (>965m) use continuous orange-red B-netting; lower base runs use alpine blue!
         const isSteep = isJiangjunshan
           ? trail.startElevation > 965
@@ -457,6 +471,7 @@ export class ResortBuilder {
               : false;
             const openJunction =
               crossesOtherTrail(trail.id, fx, fz) ||
+              this.nearCarpet(fx, fz) ||
               this.park.isNearFeature(fx, fz, 12.0) ||
               midCross;
 
@@ -611,7 +626,12 @@ export class ResortBuilder {
     const termPrims = extractPrims(terminalScene);
     const pylonPrims = extractPrims(pylonScene);
     const gondolaPrims = extractPrims(gondolaScene);
-    const chairPrims = extractPrims(chairScene);
+    const chairs = lifts.filter(l => l.type === 'chair_lift');
+    const openQuads = chairs.length > 0 && chairs.every(l => l.detachable?.seats === 4);
+    // The shared chair model includes a separate six-seat orange bubble.
+    const chairPrims = extractPrims(chairScene).filter(
+      p => !openQuads || Array.isArray(p.mat) || p.mat.name !== 'OrangeBubble'
+    );
 
     const termMatrices: THREE.Matrix4[] = [];
     const pylonMatrices: THREE.Matrix4[] = [];
@@ -649,23 +669,8 @@ export class ResortBuilder {
         const p0 = pts[0];
         const p1 = pts[pts.length - 1];
         const len = p0.distanceTo(p1);
-        const mid = p0.clone().add(p1).multiplyScalar(0.5);
-        const box = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.5, len), carpetMat);
-        box.position.copy(mid);
-        box.lookAt(p1);
-        this.group.add(box);
-        const cover = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, len, 10, 1, true, 0, Math.PI), carpetCoverMat);
-        cover.rotateX(Math.PI / 2);
-        cover.rotateZ(Math.PI / 2);
-        const wrap = new THREE.Group();
-        wrap.position.copy(mid);
-        wrap.lookAt(p1);
-        wrap.add(cover);
-        this.group.add(wrap);
-
-        // Register magic carpet as a real rideable ground conveyor (0.85 m/s) in animatedLifts!
         const rampPts: THREE.Vector3[] = [];
-        const steps = Math.max(4, Math.floor(len / 12));
+        const steps = Math.max(4, Math.floor(len / (lift.followTerrain ? 5 : 12)));
         for (let i = 0; i <= steps; i++) {
           const u = i / steps;
           const rx = THREE.MathUtils.lerp(p0.x, p1.x, u);
@@ -674,6 +679,32 @@ export class ResortBuilder {
         }
         const curveUp = new THREE.CatmullRomCurve3(rampPts);
         const curveDown = new THREE.CatmullRomCurve3([...rampPts].reverse());
+        const mid = p0.clone().lerp(p1, 0.5);
+        const segs = lift.followTerrain ? steps : 1;
+        const depth = lift.followTerrain ? Math.hypot(p1.x - p0.x, p1.z - p0.z) : len;
+        const belt = new THREE.BoxGeometry(2.4, 0.5, depth, 1, 1, segs);
+        const roof = new THREE.CylinderGeometry(1.5, 1.5, depth, 10, segs, true, 0, Math.PI);
+        roof.rotateX(Math.PI / 2).rotateZ(Math.PI / 2);
+        // Leave headroom above the standing rider's 1.55 m eye height.
+        if (lift.followTerrain) roof.scale(1, 1.6, 1);
+        const wrap = new THREE.Group();
+        wrap.position.copy(mid);
+        if (lift.followTerrain) {
+          // Bend both meshes to the exact path sampled by the standing rider.
+          wrap.rotation.y = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+          for (const geo of [belt, roof]) {
+            const pos = geo.attributes.position;
+            for (let i = 0; i < pos.count; i++) {
+              const row = Math.round((pos.getZ(i) / depth + 0.5) * steps);
+              pos.setY(i, pos.getY(i) + rampPts[row].y - mid.y - 0.25);
+            }
+            geo.computeVertexNormals();
+          }
+        } else {
+          wrap.lookAt(p1);
+        }
+        wrap.add(new THREE.Mesh(belt, carpetMat), new THREE.Mesh(roof, carpetCoverMat));
+        this.group.add(wrap);
         this.animatedLifts.push({
           lift,
           category: spec.category,
@@ -685,7 +716,7 @@ export class ResortBuilder {
           topPos,
           curveUp,
           curveDown,
-          length: Math.max(30, len),
+          length: Math.max(30, lift.followTerrain ? curveUp.getLength() : len),
           speed: spec.speedMs,
           cabins: [],
         });
@@ -696,6 +727,25 @@ export class ResortBuilder {
       const cableHeight = isGondola ? 14.0 : 12.2;
       const trackHalfW = isGondola ? 3.3 : 2.7;
       const pylonScale = isGondola ? 1.04 : 0.88;
+      // Long mapped spans can cross convex shoulders between towers. Estimate
+      // support height from the graded terrain while preserving each mapped X/Z.
+      const ground = lift.pylons.map(([x, y, z]) => lift.detachable ? this.terrain.getBaseHeight(x, z) : y);
+      const heights: number[] = ground.map(() => cableHeight);
+      if (lift.detachable) {
+        for (let i = 1; i < lift.pylons.length; i++) {
+          const [x, , z] = lift.pylons[i - 1];
+          const [ex, , ez] = lift.pylons[i];
+          const span = Math.hypot(ex - x, ez - z);
+          const sag = Math.min(3.4, span * 0.018);
+          for (let d = 5; d < span; d += 5) {
+            const t = d / span;
+            const y = this.terrain.getBaseHeight(x + t * (ex - x), z + t * (ez - z));
+            const required = 9.5 + y - THREE.MathUtils.lerp(ground[i - 1], ground[i], t) + 4 * sag * t * (1 - t);
+            heights[i - 1] = Math.max(heights[i - 1], required);
+            heights[i] = Math.max(heights[i], required);
+          }
+        }
+      }
 
       const upPts: THREE.Vector3[] = [];
       const downPts: THREE.Vector3[] = [];
@@ -712,7 +762,7 @@ export class ResortBuilder {
         [pFirst, baseYaw],
         [pLast, topYaw + Math.PI],
       ] as [number[], number][]) {
-        dummy.position.set(pt[0], pt[1], pt[2]);
+        dummy.position.set(pt[0], pt === pFirst ? ground[0] : ground[ground.length - 1], pt[2]);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.setScalar(isGondola ? 1.0 : 0.72);
         dummy.updateMatrix();
@@ -728,15 +778,15 @@ export class ResortBuilder {
 
         // Collect GPU-instanced steel pylon towers + collision circles!
         if (i > 0 && i < lift.pylons.length - 1) {
-          dummy.position.set(cur[0], cur[1], cur[2]);
+          dummy.position.set(cur[0], ground[i], cur[2]);
           dummy.rotation.set(0, Math.atan2(dir.x, dir.z), 0);
-          dummy.scale.setScalar(pylonScale);
+          dummy.scale.set(pylonScale, pylonScale * heights[i] / cableHeight, pylonScale);
           dummy.updateMatrix();
           pylonMatrices.push(dummy.matrix.clone());
           this.collisions.addCircle(cur[0], cur[2], 1.55, 'pylon');
         }
 
-        const topY = cur[1] + cableHeight;
+        const topY = ground[i] + heights[i];
         upPts.push(new THREE.Vector3(cur[0] + right.x * trackHalfW, topY, cur[2] + right.z * trackHalfW));
         downPts.push(new THREE.Vector3(cur[0] - right.x * trackHalfW, topY, cur[2] - right.z * trackHalfW));
 
@@ -747,7 +797,7 @@ export class ResortBuilder {
           const mx = (cur[0] + nxt[0]) * 0.5;
           const mz = (cur[2] + nxt[2]) * 0.5;
           const groundM = this.terrain.getBaseHeight(mx, mz);
-          const linY = (cur[1] + nxt[1]) * 0.5 + cableHeight - sag;
+          const linY = (topY + ground[i + 1] + heights[i + 1]) * 0.5 - sag;
           const safeY = Math.max(linY, groundM + 10.2);
           upPts.push(new THREE.Vector3(mx + right.x * trackHalfW, safeY, mz + right.z * trackHalfW));
           downPts.push(new THREE.Vector3(mx - right.x * trackHalfW, safeY, mz - right.z * trackHalfW));
@@ -764,7 +814,10 @@ export class ResortBuilder {
 
       // Register GPU-instanced moving gondolas & bubble chairlifts (drops ~2,100 draw calls down to 11!)
       const spacing = isGondola ? 62 : 46;
-      const countPerSide = Math.max(5, Math.min(28, Math.floor(lift.length / spacing)));
+      const countPerSide = lift.detachable
+        ? THREE.MathUtils.clamp(Math.round(lift.length * lift.detachable.capacityPph /
+            (3600 * spec.speedMs * lift.detachable.seats)), 5, 48)
+        : Math.max(5, Math.min(28, Math.floor(lift.length / spacing)));
       const cabins: AnimatedLiftTrack['cabins'] = [];
 
       for (let c = 0; c < countPerSide; c++) {
@@ -828,7 +881,8 @@ export class ResortBuilder {
     }
     if (totalChairs > 0) {
       for (const p of chairPrims) {
-        const inst = new THREE.InstancedMesh(p.geo, p.mat, totalChairs);
+        const geo = openQuads ? p.geo.clone().scale(0.8, 1, 1) : p.geo;
+        const inst = new THREE.InstancedMesh(geo, p.mat, totalChairs);
         inst.castShadow = true;
         inst.frustumCulled = false;
         this.group.add(inst);
@@ -1178,6 +1232,7 @@ export class ResortBuilder {
     chaletZones: [number, number][]
   ): void {
     if ((this.terrain.meta.forestDensity ?? 1.0) <= 0.01) return;
+    const mappedForest = this.terrain.meta.mappedForest;
     const treelineMin = this.terrain.meta.treelineMinElev ?? 900;
     const treelineMax = this.terrain.meta.treelineMaxElev ?? 1275;
 
@@ -1229,8 +1284,8 @@ export class ResortBuilder {
     // Index EVERY 10m spline sample of ALL 32 ski trails (using exact CatmullRomCurve3 matching B-net fences + 14m buffer!)
     for (const tr of trails) {
       if (tr.points.length < 2) continue;
-      const halfFenceW = Math.min(26, Math.max(15, tr.width * 0.48));
-      const clearRadius = Math.max(halfFenceW + 14.0, tr.width * 0.68 + 12.0);
+      const halfFenceW = Math.min(26, Math.max(tr.widthSamples ? 12 : 15, tr.width * 0.48));
+      const clearRadius = mappedForest ? halfFenceW + 8 : Math.max(halfFenceW + 14.0, tr.width * 0.68 + 12.0);
       const curvePts = tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
       const curve = new THREE.CatmullRomCurve3(curvePts);
       const steps = Math.max(12, Math.floor(tr.length / 10.0));
@@ -1280,7 +1335,7 @@ export class ResortBuilder {
       // 2. Keep resort ski halls & alpine village chalets clear!
       for (let i = 0; i < landmarks.length; i++) {
         const lm = landmarks[i];
-        if (lm.kind === 'city') continue;
+        if (lm.kind === 'city' || lm.liftId) continue;
         if (Math.hypot(tx - lm.pos[0], tz - lm.pos[2]) < 58) return false;
       }
       for (let i = 0; i < chaletZones.length; i++) {
@@ -1288,12 +1343,13 @@ export class ResortBuilder {
       }
 
       // 3. Also check terrain splat piste & urban/river masks
+      const buffer = mappedForest ? 7 : 18;
       const offsets = [
         [0, 0],
-        [18, 0],
-        [-18, 0],
-        [0, 18],
-        [0, -18],
+        [buffer, 0],
+        [-buffer, 0],
+        [0, buffer],
+        [0, -buffer],
       ];
       for (const [ox, oz] of offsets) {
         const [piste, , , urban] = this.terrain.sampleSplat(tx + ox, tz + oz);
@@ -1344,22 +1400,23 @@ export class ResortBuilder {
 
     for (const tr of trails) {
       if (tr.pisteType !== 'downhill' || tr.points.length < 4) continue;
-      const step = tr.featured ? 2 : 4;
+      // Concentrate the same instance budget along mapped forest edges.
+      const step = mappedForest ? (this.mobilePerf ? 1 : 0.5) : tr.featured ? 2 : 4;
       for (let i = 1; i < tr.points.length - 1; i += step) {
-        const p = tr.points[i];
-        const next = tr.points[i + 1];
+        const p = tr.points[Math.floor(i)];
+        const next = tr.points[Math.floor(i) + 1];
         const dx = next[0] - p[0];
         const dz = next[2] - p[2];
         const len = Math.max(1, Math.hypot(dx, dz));
         const sideX = -dz / len;
         const sideZ = dx / len;
         for (const dir of [-1, 1]) {
-          if (rand() > 0.65) continue;
-          const dist = Math.max(25, tr.width * 0.65) + 16 + rand() * 38;
-          const tx = p[0] + sideX * dist * dir + (rand() - 0.5) * 12;
-          const tz = p[2] + sideZ * dist * dir + (rand() - 0.5) * 12;
-          const [, rock] = this.terrain.sampleSplat(tx, tz);
-          if (rock > 0.58 || !canPlaceTree(tx, tz)) continue;
+          if (!mappedForest && rand() > 0.65) continue;
+          const dist = mappedForest ? tr.width * 0.5 + 11 + rand() * 23 : Math.max(25, tr.width * 0.65) + 16 + rand() * 38;
+          const tx = p[0] + (i % 1) * dx + sideX * dist * dir + (rand() - 0.5) * 12;
+          const tz = p[2] + (i % 1) * dz + sideZ * dist * dir + (rand() - 0.5) * 12;
+          const [, rock, forest] = this.terrain.sampleSplat(tx, tz);
+          if ((mappedForest && forest < 0.1) || rock > 0.58 || !canPlaceTree(tx, tz)) continue;
           const ty = this.terrain.getBaseHeight(tx, tz);
           const realElev = ty + this.terrain.meta.baseElev;
           if (realElev > treelineMax || realElev < treelineMin) continue;
@@ -1544,7 +1601,7 @@ export class ResortBuilder {
       if (realElev > maxBldgElev) return false;
       for (let i = 0; i < landmarks.length; i++) {
         const lm = landmarks[i];
-        if (lm.kind === 'city') continue;
+        if (lm.kind === 'city' || lm.liftId) continue;
         if (Math.hypot(cx - lm.pos[0], cz - lm.pos[2]) < 65) return false;
       }
       for (let t = 0; t < trails.length; t++) {
@@ -1686,7 +1743,7 @@ export class ResortBuilder {
       const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const spacing = tr.featured || tr.pisteType === 'snow_park' ? 54 : 78;
       const count = Math.max(3, Math.floor(tr.length / spacing));
-      const offset = Math.min(27, Math.max(15, tr.width * 0.50));
+      const offset = Math.min(27, Math.max(tr.widthSamples ? 12.5 : 15, tr.width * 0.50));
 
       for (let s = 1; s < count; s++) {
         const t = s / count;
@@ -1701,7 +1758,7 @@ export class ResortBuilder {
 
         const px = pt.x + rx * offset * sideDir;
         const pz = pt.z + rz * offset * sideDir;
-        if (this.park.isNearFeature(px, pz, 8.0)) continue;
+        if (this.nearCarpet(px, pz) || this.park.isNearFeature(px, pz, 8.0)) continue;
 
         const py = this.terrain.getBaseHeight(px, pz);
         // Face inward toward the center of the ski piste

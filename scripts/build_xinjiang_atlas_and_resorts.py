@@ -19,6 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from atlas_io import write_atlas
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW_DIR = os.path.join(ROOT, "raw_data")
 TILE_CACHE = os.path.join(RAW_DIR, "dem_tiles_z14")
@@ -645,7 +647,9 @@ def compile_single_resort(cfg, all_osm_ways, all_osm_nodes):
 
         if "piste:type" in tags:
             ptype = tags.get("piste:type", "downhill")
-            if ptype not in ("downhill", "snow_park", "sled") or len_2d < 130.0:
+            # Some season maps explicitly sign short links between two runs.
+            connector = w["id"] in cfg.get("connectorWays", ())
+            if not connector and (ptype not in ("downhill", "snow_park", "sled") or len_2d < 130.0):
                 continue
             name = tags.get("name") or tags.get("piste:name") or tags.get("piste:ref") or ""
             raw_diff = tags.get("piste:difficulty", "")
@@ -658,7 +662,8 @@ def compile_single_resort(cfg, all_osm_ways, all_osm_nodes):
                 "raw_diff": raw_diff,
                 "grooming": groom,
                 "pisteType": "downhill",
-                "width": 42 if ("大道" in name) else 36,
+                "connector": connector,
+                "width": cfg.get("trailWidths", {}).get(name, 42 if "大道" in name else 36),
                 "pts_xz": pts_xz,
                 "len_2d": len_2d,
             })
@@ -810,7 +815,7 @@ def compile_single_resort(cfg, all_osm_ways, all_osm_nodes):
             h_start, h_end = h_end, h_start
 
         # Skip nearly flat cross-links (< 18m vertical drop) so every selectable run skis smoothly downhill!
-        if (h_start - h_end) < 18.0:
+        if (h_start - h_end) < (3.0 if tr.get("connector") else 18.0):
             continue
 
         pts_3d = []
@@ -859,7 +864,7 @@ def compile_single_resort(cfg, all_osm_ways, all_osm_nodes):
             "en": tname,
             "difficulty": diff,
             "grooming": tr["grooming"],
-            "pisteType": "downhill",
+            "pisteType": "connector" if tr.get("connector") else "downhill",
             "width": tr["width"],
             "featured": is_feat,
             "desc": f"{cfg['shortName']}实测地形 · {desc_groom} · 落差 {round(h_start - h_end)}m",
@@ -1192,8 +1197,7 @@ def build_china_atlas_json(compiled_summaries):
         "plannedResorts": PLANNED_CHINA_RESORTS,
     }
     out_p = os.path.join(ROOT, "public", "data", "china_atlas.json")
-    with open(out_p, "w", encoding="utf-8") as f:
-        json.dump(atlas, f, ensure_ascii=False)
+    write_atlas(out_p, atlas)
     print(f"Saved china_atlas.json ({os.path.getsize(out_p) / 1024:.1f} KB): {len(provinces)} provinces, {len(xj_prefectures)} XJ prefectures, {len(active_resorts)} lit resorts, {len(PLANNED_CHINA_RESORTS)} planned resorts.")
 
 

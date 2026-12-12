@@ -1,0 +1,168 @@
+{
+  "dates": [
+    "20250124",
+    "20250213",
+    "20260104",
+    "20260203",
+    "20260213"
+  ],
+  "satellite": {
+    "layers": [
+      {
+        "date": "2026-02-13",
+        "path": "/data/resorts/jl_wanfeng/sentinel_20260213.png"
+      },
+      {
+        "date": "2026-11-25",
+        "path": "/data/resorts/jl_wanfeng/sentinel_20261125.png"
+      }
+    ],
+    "sideM": 3200
+  },
+  "widths": {
+    "C1": {
+      "medianM": 34.0,
+      "middle50M": [
+        30.25,
+        36.0
+      ],
+      "modelM": 36,
+      "samples": 42
+    },
+    "C2": {
+      "medianM": 34.0,
+      "middle50M": [
+        31.0,
+        38.0
+      ],
+      "modelM": 36,
+      "samples": 35
+    },
+    "C3": {
+      "medianM": 38.0,
+      "middle50M": [
+        31.0,
+        46.0
+      ],
+      "modelM": 36,
+      "samples": 47
+    },
+    "C4": {
+      "medianM": 28.5,
+      "middle50M": [
+        26.0,
+        30.5
+      ],
+      "modelM": 30,
+      "samples": 32
+    },
+    "D1": {
+      "medianM": 36.0,
+      "middle50M": [
+        34.0,
+        40.0
+      ],
+      "modelM": 36,
+      "samples": 68
+    },
+    "D2": {
+      "medianM": 36.0,
+      "middle50M": [
+        34.0,
+        38.0
+      ],
+      "modelM": 36,
+      "samples": 49
+    },
+    "D3": {
+      "medianM": 23.0,
+      "middle50M": [
+        20.0,
+        25.25
+      ],
+      "modelM": 25,
+      "samples": 124
+    },
+    "D4": {
+      "medianM": 28.0,
+      "middle50M": [
+        26.0,
+        32.0
+      ],
+      "modelM": 30,
+      "samples": 45
+    },
+    "D6": {
+      "medianM": 26.0,
+      "middle50M": [
+        24.75,
+        27.25
+      ],
+      "modelM": 25,
+      "samples": 12
+    },
+    "D7": {
+      "medianM": 28.0,
+      "middle50M": [
+        24.0,
+        32.0
+      ],
+      "modelM": 30,
+      "samples": 21
+    },
+    "E1": {
+      "medianM": 24.0,
+      "middle50M": [
+        20.5,
+        26.0
+      ],
+      "modelM": 25,
+      "samples": 30
+    },
+    "E2": {
+      "medianM": 34.0,
+      "middle50M": [
+        32.0,
+        38.0
+      ],
+      "modelM": 36,
+      "samples": 74
+    },
+    "E3": {
+      "medianM": 32.0,
+      "middle50M": [
+        30.0,
+        36.0
+      ],
+      "modelM": 36,
+      "samples": 74
+    },
+    "E4": {
+      "medianM": 28.0,
+      "middle50M": [
+        28.0,
+        30.0
+      ],
+      "modelM": 30,
+      "samples": 21
+    },
+    "E5": {
+      "medianM": 40.0,
+      "middle50M": [
+        37.5,
+        46.0
+      ],
+      "modelM": 36,
+      "samples": 16
+    },
+    "E6": {
+      "medianM": 34.0,
+      "middle50M": [
+        30.0,
+        37.0
+      ],
+      "modelM": 36,
+      "samples": 31
+    }
+  }
+}

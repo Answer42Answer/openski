@@ -1,11 +1,12 @@
 import React from 'react';
 import { CableCar, Camera, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
-import type { CameraMode, NearbyLiftInfo, RideStyle, SkiTelemetry, TechniqueMode } from '../types';
+import type { CameraMode, NearbyLiftInfo, RideStyle, SkiTelemetry, TechniqueMode, TrailData } from '../types';
 import type { ChallengeStatus } from '../engine/ChallengeSystem';
-import { DIFFICULTY_INFO } from '../types';
+import { gradeInfo } from '../types';
 
 interface SkiHUDProps {
   telemetry: SkiTelemetry;
+  gradeScale?: TrailData['gradeScale'];
   cameraMode: CameraMode;
   rideStyle: RideStyle;
   technique: TechniqueMode;
@@ -30,6 +31,7 @@ interface SkiHUDProps {
  */
 export const SkiHUD: React.FC<SkiHUDProps> = ({
   telemetry,
+  gradeScale,
   cameraMode,
   rideStyle,
   technique,
@@ -50,7 +52,7 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
     const s = sec % 60;
     return m > 0 ? `${m}分${s.toString().padStart(2, '0')}秒` : `${s}秒`;
   };
-  const diffInfo = telemetry.currentTrailDiff ? DIFFICULTY_INFO[telemetry.currentTrailDiff] : null;
+  const diffInfo = telemetry.currentTrailDiff ? gradeInfo(telemetry.currentTrailDiff, gradeScale) : null;
   const speedRatio = Math.min(1, telemetry.speedKmh / 100);
   const compassDirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const dirLabel = compassDirs[Math.round(telemetry.headingDeg / 45) % 8];
@@ -80,7 +82,7 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
             {diffInfo && (
               <span
                 className={`w-2 h-2 rotate-45 shrink-0 ${
-                  telemetry.currentTrailDiff === 'expert' ? 'border border-white/85' : ''
+                  diffInfo.outline ? 'border border-white/85' : ''
                 }`}
                 style={{ backgroundColor: diffInfo.color }}
               />
@@ -125,7 +127,7 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
               {diffInfo && (
                 <span
                   className={`w-2 h-2 rotate-45 ${
-                    telemetry.currentTrailDiff === 'expert' ? 'border border-white/85' : ''
+                    diffInfo.outline ? 'border border-white/85' : ''
                   }`}
                   style={{ backgroundColor: diffInfo.color }}
                 />

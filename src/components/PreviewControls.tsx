@@ -1,7 +1,7 @@
 import React from 'react';
 import { Play, Compass, Sparkles, Camera } from 'lucide-react';
 import type { TrailData } from '../types';
-import { DIFFICULTY_INFO } from '../types';
+import { gradeInfo } from '../types';
 import type { PreviewPointInfo } from '../engine/SkiEngine';
 
 interface PreviewControlsProps {
@@ -25,7 +25,7 @@ export const PreviewControls: React.FC<PreviewControlsProps> = ({
   onStartSkiHere,
   onBackOverview,
 }) => {
-  const diff = DIFFICULTY_INFO[trail.difficulty] ?? DIFFICULTY_INFO.intermediate;
+  const diff = gradeInfo(trail.difficulty, trail.gradeScale);
 
   return (
     <div className={`fixed ${compact ? 'bottom-2.5' : 'bottom-6'} left-1/2 -translate-x-1/2 z-30 w-[min(94vw,740px)] pointer-events-auto`}>
@@ -35,7 +35,7 @@ export const PreviewControls: React.FC<PreviewControlsProps> = ({
           <div className="flex items-center gap-2">
             <span
               className={`w-2.5 h-2.5 rotate-45 ${
-                trail.difficulty === 'expert' ? 'border border-white/85' : ''
+                diff.outline ? 'border border-white/85' : ''
               }`}
               style={{ backgroundColor: diff.color }}
             />

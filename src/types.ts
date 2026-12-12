@@ -63,6 +63,8 @@ export interface TerrainMeta {
   treelineMinElev?: number;
   treelineMaxElev?: number;
   forestDensity?: number;
+  mappedForest?: boolean;
+  calibratedTrailHeights?: boolean;
   valleyBuildingMaxElev?: number;
 }
 
@@ -158,6 +160,10 @@ export interface ChinaAtlasData {
 
 export interface TrailData {
   id: string;
+  code?: string;
+  gradeScale?: 'green-blue-navy';
+  widthSamples?: number;
+  park?: { kind: 'park' | 'rollers' | 'mini_pipe'; start: number; end: number };
   name: string;
   en: string;
   difficulty: Difficulty;
@@ -184,10 +190,15 @@ export interface LiftData {
   baseElevation: number;
   topElevation: number;
   pylons: [number, number, number][];
+  /** Published ratings. Station elevations remain anchored to the terrain. */
+  detachable?: { speedMs: number; seats: number; capacityPph: number; riseM: number };
+  followTerrain?: boolean;
+  unload?: { trailId: string; point: number };
 }
 
 export interface LandmarkData {
   id: string;
+  liftId?: string;
   name: string;
   en: string;
   kind: string;
@@ -196,6 +207,10 @@ export interface LandmarkData {
 }
 
 export interface ResortData {
+  season?: string;
+  satellite?: { sideM: number; layers: { date: string; path: string }[] };
+  overview?: { position: [number, number, number]; target: [number, number, number] };
+  attribution?: { label: string; url: string }[];
   resort: {
     name: string;
     en: string;
@@ -302,6 +317,18 @@ export interface LiftRideStatus {
 
 /** Authentic real-world Jiangjunshan operating speed classification (Doppelmayr D-Line / fixed-grip / magic carpet) */
 export function getLiftSpec(lift: LiftData): LiftSpec {
+  if (lift.detachable) {
+    const { seats, speedMs } = lift.detachable;
+    const gondola = lift.type === 'gondola';
+    const carrier = gondola ? '吊厢' : '吊椅';
+    return {
+      category: gondola ? 'express_gondola' : 'express_chair',
+      categoryLabel: `${seats} 人高速脱挂${carrier}`,
+      shortTag: `${seats}人${carrier} ${speedMs.toFixed(1)}m/s`,
+      speedMs,
+      detachable: true,
+    };
+  }
   if (lift.type === 'magic_carpet') {
     return {
       category: 'magic_carpet',
@@ -361,7 +388,7 @@ export function getLiftSpec(lift: LiftData): LiftSpec {
 
 export const DIFFICULTY_INFO: Record<
   Difficulty,
-  { label: string; en: string; color: string; hex: number; badgeClass: string }
+  { label: string; en: string; color: string; hex: number; badgeClass: string; outline?: boolean }
 > = {
   novice: {
     label: '新手绿道',
@@ -396,6 +423,22 @@ export const DIFFICULTY_INFO: Record<
     en: 'EXPERT',
     color: '#0e1117',
     hex: 0x11151f,
+    outline: true,
     badgeClass: 'bg-zinc-950/90 text-white border-white/60',
   },
 };
+
+// Some resorts sign advanced runs navy and have no separate expert class.
+const SIGNED_GRADES = {
+  easy: { ...DIFFICULTY_INFO.easy, label: '初级滑道', color: '#92c51e', hex: 0x92c51e },
+  intermediate: { ...DIFFICULTY_INFO.intermediate, label: '中级滑道', color: '#1664ff', hex: 0x1664ff },
+  advanced: { ...DIFFICULTY_INFO.advanced, label: '高级滑道', color: '#142768', hex: 0x142768, outline: true,
+    badgeClass: 'bg-blue-950/90 text-white border-blue-300/60' },
+};
+
+export function gradeInfo(difficulty: Difficulty, scale?: TrailData['gradeScale']) {
+  if (scale === 'green-blue-navy' && difficulty !== 'expert') {
+    return SIGNED_GRADES[difficulty === 'novice' ? 'easy' : difficulty];
+  }
+  return DIFFICULTY_INFO[difficulty] ?? DIFFICULTY_INFO.intermediate;
+}

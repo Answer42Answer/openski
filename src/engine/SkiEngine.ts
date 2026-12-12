@@ -64,6 +64,7 @@ import {
 
 export interface ScreenPin {
   id: string;
+  liftId?: string;
   name: string;
   sub: string;
   kind: string;
@@ -596,8 +597,14 @@ export class SkiEngine {
     const groundAtCam = this.terrain.getBaseHeight(camX, camZ);
     const camY = Math.max(cy + camLift, groundAtCam + 380);
 
-    this.overviewLookPos.set(cx, cy + 40, cz);
-    this.overviewCamPos.set(camX, camY, camZ);
+    const overview = resortData.overview;
+    if (overview) {
+      this.overviewLookPos.fromArray(overview.target);
+      this.overviewCamPos.fromArray(overview.position);
+    } else {
+      this.overviewLookPos.set(cx, cy + 40, cz);
+      this.overviewCamPos.set(camX, camY, camZ);
+    }
     this.overviewShadowCenter.set(cx, cy, cz);
     this.overviewShadowRadius = THREE.MathUtils.clamp(span * 0.65, 1800, 4200);
   }
@@ -1106,11 +1113,22 @@ export class SkiEngine {
     });
 
     if (track && this.resortData) {
+      // Short conveyors may end midway down a shared practice run.
+      const exit = track.lift.unload;
+      if (exit) {
+        const run = this.resortData.trails.find(t => t.id === exit.trailId);
+        if (run && exit.point >= 0 && exit.point < run.points.length - 1) {
+          this.callbacks.onModeAutoChange?.('ski');
+          // spawnOnTrail floors the fractional index.
+          this.startSkiing(run, (exit.point + 0.5) / (run.points.length - 1), false);
+          return;
+        }
+      }
       // Find the closest ski trail starting near this lift's summit unloading plaza!
       let bestTrail: TrailData | null = null;
       let bestDist = 170;
       for (const tr of this.resortData.trails) {
-        if (tr.points.length < 3) continue;
+        if (tr.points.length < 3 || tr.pisteType === 'connector') continue;
         const p0 = tr.points[0];
         const d = Math.hypot(p0[0] - track.topPos.x, p0[2] - track.topPos.z);
         if (d < bestDist) {
@@ -1417,6 +1435,7 @@ export class SkiEngine {
   }
 
   private handleResize(): void {
+    this.lastOverviewPinSig = '';
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
@@ -1602,7 +1621,8 @@ export class SkiEngine {
     const v = new THREE.Vector3();
 
     for (const lm of this.resortData.landmarks as LandmarkData[]) {
-      v.set(lm.pos[0], lm.pos[1] + 45, lm.pos[2]);
+      // Station leader lines are anchored at the actual lift endpoints.
+      v.set(lm.pos[0], lm.pos[1] + (lm.liftId ? 0 : 45), lm.pos[2]);
       v.project(this.camera);
       const sx = (v.x * 0.5 + 0.5) * w;
       const sy = (-v.y * 0.5 + 0.5) * h;
@@ -1611,9 +1631,12 @@ export class SkiEngine {
       const maxX = this.mobilePerf ? w - 56 : w - 210;
       const minY = this.mobilePerf ? 54 : 95;
       const maxY = this.mobilePerf ? h - 54 : h - 85;
-      const visible = v.z < 1 && sx > minX && sx < maxX && sy > minY && sy < maxY;
+      const visible = v.z >= -1 && v.z < 1 && (lm.liftId
+        ? sx > 0 && sx < w && sy > 0 && sy < h
+        : sx > minX && sx < maxX && sy > minY && sy < maxY);
       pins.push({
         id: lm.id,
+        liftId: lm.liftId,
         name: lm.name,
         sub: lm.kind === 'city' ? '距雪场 1.6km' : lm.name.includes('m)') ? '' : `${lm.elev}m`,
         kind: lm.kind,

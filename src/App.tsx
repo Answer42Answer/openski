@@ -48,10 +48,12 @@ import type {
   TrailData,
   WeatherMode,
 } from './types';
-import { DIFFICULTY_INFO } from './types';
+import { gradeInfo } from './types';
 import { installDebugBridge } from './utils/debugBridge';
 import { TopBar } from './components/TopBar';
 import { TrailSidebar } from './components/TrailSidebar';
+import { SatelliteCompare } from './components/SatelliteCompare';
+import { StationLabels } from './components/StationLabels';
 import { PreviewControls } from './components/PreviewControls';
 import { SkiHUD } from './components/SkiHUD';
 import { Minimap } from './components/Minimap';
@@ -145,6 +147,7 @@ export function App() {
     detail: '准备下载卫星高程 DEM 与 3D 模型',
   });
   const [resort, setResort] = useState<ResortData | null>(null);
+  const [satelliteOpen, setSatelliteOpen] = useState(false);
   const [challengeDefs, setChallengeDefs] = useState<ChallengeDef[]>(CHALLENGES);
   const [mode, setMode] = useState<SimMode>('overview');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('sunset');
@@ -175,6 +178,8 @@ export function App() {
   const [previewInfo, setPreviewInfo] = useState<PreviewPointInfo>(INITIAL_PREVIEW);
   const [focalMm, setFocalMm] = useState<24 | 35 | 50>(35);
   const [pins, setPins] = useState<ScreenPin[]>([]);
+  const [focusedLift, setFocusedLift] = useState<string | null>(null);
+  const hasStations = pins.some(p => p.liftId);
 
   const getSharedAudio = useCallback((): AlpineAudio => {
     if (!sharedAudioRef.current) {
@@ -308,11 +313,16 @@ export function App() {
               if (disposed) return;
               setResort(data);
               setChallengeDefs(created.challenges.getDefinitions());
+              const compare = Boolean(data.satellite && q.get('satellite') === '1' && q.get('autostart') !== '1');
+              const qTrail = q.get('trail');
+              const requested = qTrail ? data.trails.find(t => t.name === qTrail || t.code === qTrail || t.id === qTrail) : undefined;
               const def =
+                (compare && requested) ||
                 data.trails.find((t) => t.name === '金光大道') ||
                 data.trails.find((t) => t.featured) ||
                 data.trails[0];
               setSelectedTrail(def);
+              setSatelliteOpen(compare);
               if (def) {
                 setTelemetry((prev) => ({
                   ...prev,
@@ -332,11 +342,9 @@ export function App() {
               const qWeather = q.get('weather') as WeatherMode | null;
               if (qWeather) created.setWeatherMode(qWeather);
               if (q.get('autostart') === '1') {
-                const qTrail = q.get('trail');
-                const trail = qTrail ? data.trails.find((t) => t.name === qTrail || t.id === qTrail) : def;
                 setMode('ski');
                 setDrawerOpen(false);
-                created.startSkiing(trail ?? def, Number(q.get('progress') ?? 0.04), q.get('cruise') === '1');
+                created.startSkiing(requested ?? def, Number(q.get('progress') ?? 0.04), q.get('cruise') === '1');
                 if (q.get('freeze') === '1') {
                   window.setTimeout(() => created.setPaused(true), Number(q.get('freezeDelay') ?? 1500));
                 }
@@ -610,7 +618,11 @@ export function App() {
       {!viewport.isPortraitBlocked && (
         <>
           {/* Minimalist Topographic 3D Landmark Callouts (Overview Mode Only) */}
-      {!loading && mode === 'overview' && (
+      {!loading && mode === 'overview' && hasStations && (
+        <StationLabels pins={pins} width={viewport.width} height={viewport.height}
+          compact={viewport.isCompactLandscape} focusedLift={focusedLift} />
+      )}
+      {!loading && mode === 'overview' && !hasStations && (
         <div className="fixed inset-0 pointer-events-none z-10 overflow-hidden">
           {pins.map(
             (pin) =>
@@ -1336,7 +1348,7 @@ export function App() {
             </div>
             <div className="grid grid-cols-2 gap-1">
               {quickDropTrails.map((tr) => {
-                const di = DIFFICULTY_INFO[tr.difficulty] ?? DIFFICULTY_INFO.intermediate;
+                const di = gradeInfo(tr.difficulty, tr.gradeScale);
                 return (
                   <button
                     key={tr.id}
@@ -1345,7 +1357,7 @@ export function App() {
                   >
                     <span
                       className={`w-1.5 h-1.5 rotate-45 shrink-0 ${
-                        tr.difficulty === 'expert' ? 'border border-white/85' : ''
+                        di.outline ? 'border border-white/85' : ''
                       }`}
                       style={{ backgroundColor: di.color }}
                     />
@@ -1376,6 +1388,10 @@ export function App() {
       {!loading && resort && mode === 'overview' && (
         <>
           <TrailSidebar
+            onFocusLift={hasStations ? setFocusedLift : undefined}
+            onSatellite={resort.satellite ? () => setSatelliteOpen(true) : undefined}
+            season={resort.season}
+            attribution={resort.attribution}
             trails={resort.trails}
             lifts={resort.lifts}
             selectedTrail={selectedTrail}
@@ -1386,6 +1402,14 @@ export function App() {
             onRideLift={(liftId) => handleRideLift(liftId)}
           />
 
+          {satelliteOpen && resort.satellite && selectedTrail && (
+            <SatelliteCompare
+              resort={resort} satellite={resort.satellite} active={selectedTrail}
+              onSelect={setSelectedTrail}
+              onClose={() => { setSatelliteOpen(false); handleSelectTrail(selectedTrail); }}
+              onSki={trail => { setSatelliteOpen(false); handleSkiTrail(trail); }}
+            />
+          )}
           {selectedTrail && (
             <div
               className={`fixed ${
@@ -1397,9 +1421,9 @@ export function App() {
               <div className="text-xs flex items-center gap-2 min-w-0">
                 <span
                   className={`w-2 h-2 rotate-45 shrink-0 ${
-                    selectedTrail.difficulty === 'expert' ? 'border border-white/85' : ''
+                    gradeInfo(selectedTrail.difficulty, selectedTrail.gradeScale).outline ? 'border border-white/85' : ''
                   }`}
-                  style={{ backgroundColor: (DIFFICULTY_INFO[selectedTrail.difficulty] ?? DIFFICULTY_INFO.intermediate).color }}
+                  style={{ backgroundColor: gradeInfo(selectedTrail.difficulty, selectedTrail.gradeScale).color }}
                 />
                 <span className="font-bold tracking-wider text-white truncate max-w-[140px] md:max-w-none">
                   {selectedTrail.name}
@@ -1558,6 +1582,7 @@ export function App() {
       {!loading && resort && mode === 'ski' && (
         <SkiHUD
           telemetry={telemetry}
+          gradeScale={resort.trails[0]?.gradeScale}
           cameraMode={cameraMode}
           rideStyle={rideStyle}
           technique={technique}

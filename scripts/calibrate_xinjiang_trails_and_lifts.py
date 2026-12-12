@@ -21,6 +21,8 @@ import os
 import numpy as np
 from PIL import Image, ImageDraw
 
+from atlas_io import write_atlas
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "public", "data")
 RESORTS_DIR = os.path.join(DATA_DIR, "resorts")
@@ -681,8 +683,7 @@ def main():
             rd = json.load(f)
         r["totalTrails"] = len(rd["trails"])
         r["totalLifts"] = len(rd["lifts"])
-    with open(os.path.join(DATA_DIR, "china_atlas.json"), "w", encoding="utf-8") as f:
-        json.dump(atlas, f, ensure_ascii=False)
+    write_atlas(os.path.join(DATA_DIR, "china_atlas.json"), atlas)
     print("Synced china_atlas.json trail & lift counts across all 10 resorts!")
 
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Map, X } from 'lucide-react';
 import type { TrailData } from '../types';
-import { DIFFICULTY_INFO } from '../types';
+import { gradeInfo } from '../types';
 
 interface MinimapProps {
   trails: TrailData[];
@@ -141,7 +141,7 @@ export const Minimap: React.FC<MinimapProps> = ({
 
         {trails.map((t) => {
           if (t.points.length < 2) return null;
-          const info = DIFFICULTY_INFO[t.difficulty] ?? DIFFICULTY_INFO.intermediate;
+          const info = gradeInfo(t.difficulty, t.gradeScale);
           const active = t.id === selectedTrailId;
           const d = t.points
             .filter((_, i) => i % 2 === 0 || i === t.points.length - 1)
@@ -150,7 +150,7 @@ export const Minimap: React.FC<MinimapProps> = ({
               return `${idx === 0 ? 'M' : 'L'}${sx.toFixed(1)},${sy.toFixed(1)}`;
             })
             .join(' ');
-          const isBlack = t.difficulty === 'expert';
+          const isBlack = info.outline;
           return (
             <g key={t.id}>
               {isBlack && !active && (

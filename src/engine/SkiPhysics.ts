@@ -81,7 +81,7 @@ export class SkiPhysics {
   private allTrails: TrailData[] = [];
   private resortShortName = '雪场';
   private liftTerminals: { x: number; z: number }[] = [];
-  private trailGrid = new Map<string, { trail: TrailData; x: number; z: number }[]>();
+  private trailGrid = new Map<string, { trail: TrailData; x: number; z: number; inPark?: boolean }[]>();
   private readonly trailGridCell = 96;
   private cruiseIndex = 0;
   private cruisePhase = 0;
@@ -163,7 +163,8 @@ export class SkiPhysics {
     }
     this.trailGrid.clear();
     for (const tr of trails) {
-      for (let i = 0; i < tr.points.length; i += 2) {
+      const last = tr.points.length - 1;
+      for (let i = 0; i < tr.points.length; i += tr.park ? 1 : 2) {
         const px = tr.points[i][0];
         const pz = tr.points[i][2];
         const cx = Math.floor(px / this.trailGridCell);
@@ -174,7 +175,8 @@ export class SkiPhysics {
           list = [];
           this.trailGrid.set(key, list);
         }
-        list.push({ trail: tr, x: px, z: pz });
+        const inPark = tr.park && i >= Math.round(last * tr.park.start) && i <= Math.round(last * tr.park.end);
+        list.push({ trail: tr, x: px, z: pz, inPark });
       }
     }
   }
@@ -1201,6 +1203,7 @@ export class SkiPhysics {
 
     // O(1) spatial-grid trail lookup (eliminates per-frame O(32 * N) brute-force scan!)
     let nearestTrail = this.activeTrail;
+    let insideZone = false;
     let bestDist = 95;
     const gcx = Math.floor(this.pos.x / this.trailGridCell);
     const gcz = Math.floor(this.pos.z / this.trailGridCell);
@@ -1214,6 +1217,7 @@ export class SkiPhysics {
           if (d < bestDist) {
             bestDist = d;
             nearestTrail = item.trail;
+            insideZone = item.inPark === true;
           }
         }
       }
@@ -1222,7 +1226,7 @@ export class SkiPhysics {
     const speedMs = Math.hypot(this.vel.x, this.vel.z);
     const elevM = this.pos.y + this.terrain.meta.baseElev;
     const headingDeg = ((THREE.MathUtils.radToDeg(-this.headingRad) % 360) + 360) % 360;
-    const inPark = Boolean(
+    const inPark = nearestTrail?.park ? insideZone && bestDist <= nearestTrail.width / 2 : Boolean(
       nearestTrail &&
         (nearestTrail.name.includes('PARK') ||
           nearestTrail.name.includes('公园') ||

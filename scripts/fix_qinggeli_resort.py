@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from atlas_io import write_atlas  # noqa: E402
 import build_xinjiang_atlas_and_resorts as XJ  # noqa: E402
 
 RDIR = os.path.join(ROOT, "public", "data", "resorts", "qinggeli")
@@ -347,8 +348,7 @@ def main():
             r["tagline"] = "阿勒泰四大雪场之一，A/B双区高速吊箱索道，含3公里B区1号道与全国最陡39.9°狼王道"
             r["highlights"] = ["39.9°全国最陡狼王道", "3km B区1号主道", "A/B双区8人吊箱索道", "人少雪好西北狼园"]
             break
-    with open(ATLAS_PATH, "w", encoding="utf-8") as f:
-        json.dump(atlas, f, ensure_ascii=False)
+    write_atlas(ATLAS_PATH, atlas)
 
     # Sanity check every trail!
     print("\n=== Qinggeli Calibration Check ===")

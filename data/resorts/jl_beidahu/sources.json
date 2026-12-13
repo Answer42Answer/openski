@@ -45,5 +45,15 @@
   "场地参考": [
     "https://www.beidahu.com/about/6.html",
     "https://www.jl.gov.cn/yaowen/202604/t20260410_3622551.html"
-  ]
+  ],
+  "建筑参考": {
+    "雪道与园区图": "https://66ski.com/pages/guides/beidahuguide.html",
+    "新华社·大厅正面约第6秒": "https://www.news.cn/sports/20241211/5e070ae5c7ad4bea8f6eb7b52433c503/c.html",
+    "大厅照片": "https://k.sina.cn/article_1249458720_4a793a200200115ma.html",
+    "北美时光": "https://www.trip.com/hotels/yongji-hotel-detail-4846803/bdh-beimei-shiguang-apartment-hotel/",
+    "Club Med": "https://cn.tripadvisor.com/Hotel_Review-g494936-d11709732-Reviews-Club_Med_Beidahu-Jilin_Jilin.html",
+    "山顶餐饮游记": "https://post.smzdm.com/p/awwdk2e4/",
+    "说明": "G 索上站附近有餐饮记录，咖啡区借用站侧建筑示意，具体铺位、立面未证实。"
+  },
+  "建筑还原": "resort_data.json 的 footprints 按 OSM way 编号记录原始轮廓（本地米制 X/Z）。模型按分翼近似，层高、进深、材质、积雪、站房及局部位置依据影像估算，并非实测。"
 }

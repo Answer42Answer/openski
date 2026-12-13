@@ -34,5 +34,14 @@
   "地标定位": "按 osmWay 建筑轮廓中心、osmNode 标注点和提升线两端定位。未标海拔的地点使用地形取样。",
   "场地参考": [
     "https://www.jl.gov.cn/szfzt/jlyhyshjjxs/dxzf/202611/t20261116_3686321.html"
-  ]
+  ],
+  "建筑参考": {
+    "雪道图": "https://www.summitskitour.com/blogs/ski-destinations/lake-songhua-resort-%E2%80%94-a-premium-family-ski-destination-in-northeast-china",
+    "山顶与雪道": "https://www.princehotels.co.jp/syoukako/ski.html",
+    "雪场与吊厢": "https://www.seibuprince.com/lake-songhua-ski-resort",
+    "新华社·度假区航拍": "https://www.news.cn/20250731/7fe331336be042048c22809bfe75b4c0/c.html",
+    "王子酒店": "https://summitskitour.com/products/松花湖王子酒店",
+    "森之舞台": "https://archinect.com/news/gallery/150052120/14/meta-project-s-triangular-lookout-offers-breathtaking-views-of-the-songhua-lake-resort"
+  },
+  "建筑还原": "resort_data.json 的 footprints 按 OSM way 编号记录原始轮廓（本地米制 X/Z）。模型按分翼近似，层高、进深、材质、积雪、站房及局部位置依据影像估算，并非实测。"
 }

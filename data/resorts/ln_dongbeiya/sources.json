@@ -16,7 +16,17 @@
       "magic_carpet": 4
     }
   },
-  "建模方法": "只合并同名同节点分段。高度按 DEM 采样，对局部逆坡做保序拟合。道宽缺数据时按等级估算。塔架补点、站房外形、建筑高度、运速、客流与天气回退值为模拟值。",
+  "建模方法": "高度按 DEM 采样，对局部逆坡做保序拟合。publishedLength 和 publishedDrop 为资料值，length 和 verticalDrop 为当前建模段。widthSource 为 estimate 时按难度估宽。未列 ratedSpeed 的运速、补点塔架、站房造型、缺少数据的楼高、客流和降雪状态为模拟值。",
+  "离线气象": "Open-Meteo / Copernicus ERA5 + ERA5-Land，2023、2024、2025 年 12 月 1 日至次年 2 月 28 日共 270 天。气温、体感、湿度、风速、气压取日均值的平均，风向为每日主导方向的圆均值。非实时观测。https://open-meteo.com/en/docs/historical-weather-api",
+  "参数参考": {
+    "六人索道速度与小时运力": "https://tyj.ln.gov.cn/tyj/xxgk/ywdt/2026010616091085596/index.shtml",
+    "总运力采用2023年升级后公开值": "https://www.ln.gov.cn/web/spzb/2023nxwfbh/2023112915521056019/index.shtml"
+  },
+  "索道设备资料": {
+    "6人缆车": "https://tyj.ln.gov.cn/tyj/xxgk/ywdt/2026010616091085596/index.shtml"
+  },
+  "总运力来源": "参考公布数据",
+  "地标定位": "按 osmWay 建筑轮廓中心、osmNode 标注点和提升线两端定位。未标海拔的地点使用地形取样。",
   "场地参考": [
     "https://tyj.shenyang.gov.cn/gzssqly/tyxxfb/202612/t20261207_5129330.html",
     "https://finance.sina.com.cn/jjxw/2026-03-06/doc-inhpytzc2814163.shtml",

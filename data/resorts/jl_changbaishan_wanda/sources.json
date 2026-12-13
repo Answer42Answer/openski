@@ -17,7 +17,21 @@
       "magic_carpet": 3
     }
   },
-  "建模方法": "只合并同名同节点分段。高度按 DEM 采样，对局部逆坡做保序拟合。道宽缺数据时按等级估算。塔架补点、站房外形、建筑高度、运速、客流与天气回退值为模拟值。",
+  "建模方法": "高度按 DEM 采样，对局部逆坡做保序拟合。publishedLength 和 publishedDrop 为资料值，length 和 verticalDrop 为当前建模段。widthSource 为 estimate 时按难度估宽。未列 ratedSpeed 的运速、补点塔架、站房造型、缺少数据的楼高、客流和降雪状态为模拟值。",
+  "离线气象": "Open-Meteo / Copernicus ERA5 + ERA5-Land，2023、2024、2025 年 12 月 1 日至次年 2 月 28 日共 270 天。气温、体感、湿度、风速、气压取日均值的平均，风向为每日主导方向的圆均值。非实时观测。https://open-meteo.com/en/docs/historical-weather-api",
+  "参数参考": {
+    "等级与淑女索采用官网和地图，排除第三方 M 吊厢参数": "https://www.wandaresorts.com/cn/snow/",
+    "分区雪道图": "https://66ski.com/pages/guides/changbaishanguide.html"
+  },
+  "索道设备资料": {
+    "帅索（S）": "https://www.skiresort.info/ski-resort/changbaishan-wanda/ski-lifts/l100890/",
+    "将军索（G）": "https://www.skiresort.info/ski-resort/changbaishan-wanda/ski-lifts/l100889/",
+    "龙索（L）": "https://www.skiresort.info/ski-resort/changbaishan-wanda/ski-lifts/l99635/",
+    "绅士索（F）": "https://www.skiresort.info/ski-resort/changbaishan-wanda/ski-lifts/l99634/",
+    "白虎索（E）": "https://www.skiresort.info/ski-resort/changbaishan-wanda/ski-lifts/l99633/"
+  },
+  "总运力来源": "模拟值",
+  "地标定位": "按 osmWay 建筑轮廓中心、osmNode 标注点和提升线两端定位。未标海拔的地点使用地形取样。",
   "场地参考": [
     "https://www.wandaresorts.com/cn/snow/"
   ]

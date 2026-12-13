@@ -17,7 +17,31 @@
       "magic_carpet": 4
     }
   },
-  "建模方法": "只合并同名同节点分段。高度按 DEM 采样，对局部逆坡做保序拟合。道宽缺数据时按等级估算。塔架补点、站房外形、建筑高度、运速、客流与天气回退值为模拟值。",
+  "建模方法": "高度按 DEM 采样，对局部逆坡做保序拟合。publishedLength 和 publishedDrop 为资料值，length 和 verticalDrop 为当前建模段。widthSource 为 estimate 时按难度估宽。未列 ratedSpeed 的运速、补点塔架、站房造型、缺少数据的楼高、客流和降雪状态为模拟值。",
+  "离线气象": "Open-Meteo / Copernicus ERA5 + ERA5-Land，2023、2024、2025 年 12 月 1 日至次年 2 月 28 日共 270 天。气温、体感、湿度、风速、气压取日均值的平均，风向为每日主导方向的圆均值。非实时观测。https://open-meteo.com/en/docs/historical-weather-api",
+  "参数参考": {
+    "总运力约 35000 人次/小时，UU 已改吊厢，排除旧吊椅参数": "https://www.jl.gov.cn/yaowen/202611/t20261117_3686608.html",
+    "A索与新UU索载客量": "https://www.thepaper.cn/newsDetail_forward_34488092",
+    "雪道表中与现有线段差异较大的长度、落差不套用": "https://www.beidahu.com/about/6.html"
+  },
+  "索道设备资料": {
+    "M索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l124675/",
+    "O索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l124676/",
+    "G索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l94418/",
+    "K索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113253/",
+    "D索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l105958/",
+    "E索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113252/",
+    "J索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113254/",
+    "5索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113255/",
+    "H索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113257/",
+    "C索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l94417/",
+    "B索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113251/",
+    "M5": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113262/",
+    "M3": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113260/",
+    "M2": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113259/"
+  },
+  "总运力来源": "参考公布数据",
+  "地标定位": "按 osmWay 建筑轮廓中心、osmNode 标注点和提升线两端定位。未标海拔的地点使用地形取样。",
   "场地参考": [
     "https://www.beidahu.com/about/6.html",
     "https://www.jl.gov.cn/yaowen/202604/t20260410_3622551.html"

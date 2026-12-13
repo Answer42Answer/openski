@@ -1,0 +1,25 @@
+{
+  "雪场": "吉林北大湖滑雪度假区",
+  "覆盖范围": "公开地图可定位的雪道及提升线路。实际开放范围、道宽、标高和设备可能变化，不用于导航或安全判断。",
+  "数据时点": "2026-12-13T05:08:17Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "雪道和设施": "resort_data.json 的 osmWays 列出雪道原始 way 编号，索道 id 即 way 编号。可在 https://www.openstreetmap.org/way/ 后加编号查阅。",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 / Z11 · https://registry.opendata.aws/terrain-tiles/",
+  "雪况底图": "Contains modified Copernicus Sentinel data (2026) · Sentinel-2 L2A SCL 20m",
+  "影像": "S2B_51TYJ_20260104_0_L2A",
+  "地表覆盖": "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+  "地表许可": "https://esa-worldcover.org/en/data-access · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/",
+  "线路计数": {
+    "trails": 69,
+    "lifts": {
+      "gondola": 10,
+      "chair_lift": 4,
+      "magic_carpet": 4
+    }
+  },
+  "建模方法": "只合并同名同节点分段。高度按 DEM 采样，对局部逆坡做保序拟合。道宽缺数据时按等级估算。塔架补点、站房外形、建筑高度、运速、客流与天气回退值为模拟值。",
+  "场地参考": [
+    "https://www.beidahu.com/about/6.html",
+    "https://www.jl.gov.cn/yaowen/202604/t20260410_3622551.html"
+  ]
+}

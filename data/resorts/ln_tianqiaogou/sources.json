@@ -1,0 +1,26 @@
+{
+  "雪场": "辽宁丹东天桥沟滑雪场",
+  "省区": "辽宁省 · 丹东市 · 宽甸县",
+  "数据时点": "2026-12-14T19:13:36Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (513x513) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 4.59,
+    "OpenSkiMap_lifts": 4,
+    "SkiResort_info": null,
+    "官方或公开链接": []
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 4,
+    "lifts": {
+      "chair_lift": 1,
+      "magic_carpet": 3
+    },
+    "buildings": 15,
+    "roads": 31,
+    "rivers": 7,
+    "landmarks": 2
+  },
+  "冬季落日方位": "西南偏西 (SW) 234.4° (41.05°N 球面天文模型)"
+}

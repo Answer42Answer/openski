@@ -1,0 +1,25 @@
+{
+  "雪场": "甘肃临夏松鸣岩国际滑雪场",
+  "省区": "甘肃省 · 临夏州 · 和政县",
+  "数据时点": "2026-12-14T19:06:33Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (513x513) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 2.33,
+    "OpenSkiMap_lifts": 1,
+    "SkiResort_info": null,
+    "官方或公开链接": []
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 6,
+    "lifts": {
+      "chair_lift": 1
+    },
+    "buildings": 58,
+    "roads": 111,
+    "rivers": 5,
+    "landmarks": 6
+  },
+  "冬季落日方位": "西偏南 (WSW) 238.2° (35.26°N 球面天文模型)"
+}

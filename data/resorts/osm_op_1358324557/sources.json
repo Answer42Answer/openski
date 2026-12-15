@@ -1,0 +1,28 @@
+{
+  "雪场": "铭湖滑雪场",
+  "省区": "辽宁省 · 辽宁",
+  "数据时点": "2026-12-14T19:04:26Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (513x513) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 1.3,
+    "OpenSkiMap_lifts": 4,
+    "SkiResort_info": null,
+    "官方或公开链接": [
+      "https://www.dlmhjq.com/Scenicfacilities1.html"
+    ]
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 4,
+    "lifts": {
+      "gondola": 1,
+      "magic_carpet": 3
+    },
+    "buildings": 19,
+    "roads": 28,
+    "rivers": 0,
+    "landmarks": 4
+  },
+  "冬季落日方位": "西南偏西 (SW) 235.6° (39.50°N 球面天文模型)"
+}

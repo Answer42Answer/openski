@@ -1,0 +1,25 @@
+{
+  "雪场": "河北保定狼牙山滑雪场",
+  "省区": "河北省 · 保定市 · 易县",
+  "数据时点": "2026-12-14T19:05:28Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (513x513) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 1.01,
+    "OpenSkiMap_lifts": 5,
+    "SkiResort_info": null,
+    "官方或公开链接": []
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 7,
+    "lifts": {
+      "magic_carpet": 5
+    },
+    "buildings": 0,
+    "roads": 24,
+    "rivers": 2,
+    "landmarks": 16
+  },
+  "冬季落日方位": "西南偏西 (SW) 235.8° (39.13°N 球面天文模型)"
+}

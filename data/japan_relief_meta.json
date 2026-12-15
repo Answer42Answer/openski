@@ -3,9 +3,9 @@
   "lonMax": 146.5,
   "latMin": 30.0,
   "latMax": 46.0,
-  "width": 512,
-  "height": 448,
-  "runtimeWidth": 512,
-  "runtimeHeight": 448,
+  "width": 1024,
+  "height": 896,
+  "runtimeWidth": 1024,
+  "runtimeHeight": 896,
   "maxElev": 3800.0
 }

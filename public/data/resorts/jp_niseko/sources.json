@@ -1,0 +1,24 @@
+{
+  "雪场": "二世谷联合滑雪场",
+  "英文名": "Niseko United",
+  "地区": "北海道 · 俱知安町 / 二世谷町",
+  "数据时点": "2026-12-15T14:56:16Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (1025x1025, 8400m) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "官方参考": [
+    "https://www.niseko.ne.jp/"
+  ],
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 55,
+    "lifts": {
+      "gondola": 7,
+      "chair_lift": 21
+    },
+    "buildings": 220,
+    "roads": 120,
+    "rivers": 35,
+    "landmarks": 22
+  },
+  "冬季落日方位": "西南偏西 (SW) 233.0° (42.86°N 球面天文模型)"
+}

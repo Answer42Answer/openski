@@ -77,7 +77,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
             className={`game-surface ${compact ? 'min-h-[34px] px-2.5 py-1.5 text-[10.5px]' : 'px-3 py-1.5 text-[11px]'} flex items-center gap-1 font-bold tracking-[0.08em] text-white/90 hover:text-white hover:bg-[#e63b2e]/90 hover:border-[#e63b2e] transition-colors shadow-lg whitespace-nowrap`}
           >
             <Globe className="w-3.5 h-3.5 text-[#e63b2e] shrink-0" />
-            <span>{compact ? '版图' : '全国版图'}</span>
+            <span>{compact ? '版图' : '雪域版图'}</span>
           </button>
         )}
         <div

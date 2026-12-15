@@ -1,0 +1,25 @@
+{
+  "雪场": "星野 TOMAMU 滑雪场",
+  "英文名": "Hoshino Resorts Tomamu",
+  "地区": "北海道 · 占冠村",
+  "数据时点": "2026-12-15T15:03:21Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (1025x1025, 6400m) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "官方参考": [
+    "https://www.snowtomamu.jp/"
+  ],
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 33,
+    "lifts": {
+      "chair_lift": 7,
+      "gondola": 1,
+      "magic_carpet": 1
+    },
+    "buildings": 220,
+    "roads": 120,
+    "rivers": 35,
+    "landmarks": 12
+  },
+  "冬季落日方位": "西南偏西 (SW) 232.8° (43.06°N 球面天文模型)"
+}

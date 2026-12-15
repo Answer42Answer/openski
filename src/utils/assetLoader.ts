@@ -1,6 +1,6 @@
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { ChinaAtlasData, EarthCountriesVectors, WorldAtlasData } from '../types';
+import type { ChinaAtlasData, EarthCountriesVectors, JapanAtlasData, WorldAtlasData } from '../types';
 import { assetUrl } from './assetUrl';
 
 export interface LoadingProgress {
@@ -30,6 +30,15 @@ export interface ChinaAtlasBundle {
   outerBorderData: { segments: [number, number, number, number][] };
 }
 
+export interface JapanAtlasBundle {
+  atlas: JapanAtlasData;
+  reliefMeta: ChinaReliefMeta;
+  demBuf: ArrayBuffer;
+  albedoImg: HTMLImageElement;
+  mask2kImg: HTMLImageElement;
+  outerBorderData: { segments: [number, number, number, number][]; rings?: [number, number][][] };
+}
+
 export interface WorldEarthBundle {
   worldAtlas: WorldAtlasData;
   countriesVectors: EarthCountriesVectors;
@@ -41,6 +50,7 @@ type ByteProgressCb = (loaded: number, total: number) => void;
 
 const rawBufferCache = new Map<string, Promise<ArrayBuffer>>();
 let cachedAtlasBundlePromise: Promise<ChinaAtlasBundle> | null = null;
+let cachedJapanAtlasBundlePromise: Promise<JapanAtlasBundle> | null = null;
 let cachedWorldEarthPromise: Promise<WorldEarthBundle> | null = null;
 
 export function formatBytesMB(bytes: number): string {
@@ -371,7 +381,7 @@ export function loadWorldEarthBundle(
 
   const promise = Promise.all([
     fetchJsonWithProgress<WorldAtlasData>(
-      assetUrl('/data/earth/world_atlas.json?v=1'),
+      assetUrl('/data/earth/world_atlas.json?v=jp1'),
       9_000,
       tracker.makeReporter('worldAtlas')
     ),
@@ -406,5 +416,96 @@ export function loadWorldEarthBundle(
     });
 
   cachedWorldEarthPromise = promise;
+  return promise;
+}
+
+/**
+ * Single-wave parallel loader & memory cache for the 3D Japan Winter Satellite Ski Atlas.
+ */
+export function loadJapanAtlasBundle(
+  onProgress?: (progress: LoadingProgress) => void
+): Promise<JapanAtlasBundle> {
+  if (cachedJapanAtlasBundlePromise) {
+    cachedJapanAtlasBundlePromise
+      .then(() => {
+        onProgress?.({ percent: 90, stage: '正在恢复日本 3D 雪域地形视图', detail: '已命中本地内存缓存' });
+      })
+      .catch(() => {});
+    return cachedJapanAtlasBundlePromise;
+  }
+
+  const tracker = new ParallelProgressTracker(
+    {
+      atlas: 28_000,
+      meta: 300,
+      dem: 458_752,
+      albedo: 160_000,
+      mask2k: 60_000,
+      border: 42_000,
+    },
+    (loaded, total, doneCount, totalCount) => {
+      const ratio = Math.min(1, loaded / total);
+      const pct = Math.min(88, Math.max(5, Math.round(5 + ratio * 83)));
+      onProgress?.({
+        percent: pct,
+        stage: ratio < 0.6 ? '正在加载日本列岛高程 DEM 与冬季卫星影像' : '正在解码日本精选雪场与海岸线矢量',
+        detail: `${formatBytesMB(loaded)} / ${formatBytesMB(total)} · 资源 ${doneCount}/${totalCount}`,
+      });
+    }
+  );
+
+  onProgress?.({
+    percent: 5,
+    stage: '正在加载日本 3D 雪域实景版图',
+    detail: '拉取北海道、长野阿尔卑斯与东北豪雪带数据',
+  });
+
+  const promise = Promise.all([
+    fetchJsonWithProgress<JapanAtlasData>(
+      assetUrl('/data/japan_atlas.json?v=1'),
+      28_000,
+      tracker.makeReporter('atlas')
+    ),
+    fetchJsonWithProgress<ChinaReliefMeta>(
+      assetUrl('/data/japan_relief_meta.json?v=1'),
+      300,
+      tracker.makeReporter('meta')
+    ),
+    fetchArrayBufferWithProgress(
+      assetUrl('/data/japan_relief_dem_512.bin?v=1'),
+      458_752,
+      tracker.makeReporter('dem')
+    ),
+    fetchImageWithProgress(
+      assetUrl('/data/japan_relief_albedo.webp?v=1'),
+      160_000,
+      tracker.makeReporter('albedo')
+    ),
+    fetchImageWithProgress(
+      assetUrl('/data/japan_relief_mask_2k.png?v=1'),
+      60_000,
+      tracker.makeReporter('mask2k')
+    ),
+    fetchJsonWithProgress<{ segments: [number, number, number, number][]; rings?: [number, number][][] }>(
+      assetUrl('/data/japan_outer_border.json?v=1'),
+      42_000,
+      tracker.makeReporter('border')
+    ),
+  ])
+    .then(([atlas, reliefMeta, demBuf, albedoImg, mask2kImg, outerBorderData]) => {
+      tracker.emit(true);
+      onProgress?.({
+        percent: 90,
+        stage: '正在构建日本 3D 卫星地形网格',
+        detail: '生成北海道与日本阿尔卑斯立体山脉',
+      });
+      return { atlas, reliefMeta, demBuf, albedoImg, mask2kImg, outerBorderData };
+    })
+    .catch((err) => {
+      cachedJapanAtlasBundlePromise = null;
+      throw err;
+    });
+
+  cachedJapanAtlasBundlePromise = promise;
   return promise;
 }

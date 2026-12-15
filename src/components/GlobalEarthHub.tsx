@@ -74,13 +74,18 @@ const CHINA_TEN_DASH_GLOBE: [[number, number], [number, number]][] = [
   [[121.6, 20.6], [122.4, 22.8]],
 ];
 
-/** Approximate anchors for China's 5 glowing ski regions visible on the Earth globe */
-const CHINA_REGION_BEACONS: { id: string; lon: number; lat: number }[] = [
-  { id: 'xinjiang', lon: 88.2, lat: 47.4 },
-  { id: 'chongli', lon: 115.4, lat: 40.9 },
-  { id: 'northeast', lon: 126.8, lat: 43.4 },
-  { id: 'west', lon: 105.6, lat: 32.5 },
-  { id: 'central', lon: 111.5, lat: 33.0 },
+/** Approximate anchors for lit countries' ski regions visible as pulsing beacons on the Earth globe */
+const LIT_REGION_BEACONS: { countryId: string; id: string; lon: number; lat: number }[] = [
+  // China (5 regions)
+  { countryId: 'china', id: 'xinjiang', lon: 88.2, lat: 47.4 },
+  { countryId: 'china', id: 'chongli', lon: 115.4, lat: 40.9 },
+  { countryId: 'china', id: 'northeast', lon: 126.8, lat: 43.4 },
+  { countryId: 'china', id: 'west', lon: 105.6, lat: 32.5 },
+  { countryId: 'china', id: 'central', lon: 111.5, lat: 33.0 },
+  // Japan (3 regions)
+  { countryId: 'japan', id: 'hokkaido', lon: 141.3, lat: 43.0 },
+  { countryId: 'japan', id: 'nagano', lon: 138.1, lat: 36.8 },
+  { countryId: 'japan', id: 'tohoku_niigata', lon: 140.4, lat: 38.5 },
 ];
 
 function buildPolylinesGeometry(polylines: [number, number][][], radius: number): THREE.BufferGeometry {
@@ -285,13 +290,13 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
     flyActiveRef.current = true;
   };
 
-  const triggerDiveIntoChina = () => {
-    if (diveTargetRef.current) return;
-    setSelectedCountryId('china');
-    selectedIdRef.current = 'china';
-    diveTargetRef.current = 'china';
-    setDivingIntoCountry('china');
-    const dir = lonLatToSphere(chinaCountry.lon, chinaCountry.lat, 1.0).normalize();
+  const triggerDiveIntoCountry = (country: WorldCountryEntry) => {
+    if (diveTargetRef.current || country.status !== 'lit') return;
+    setSelectedCountryId(country.id);
+    selectedIdRef.current = country.id;
+    diveTargetRef.current = country.id;
+    setDivingIntoCountry(country.id);
+    const dir = lonLatToSphere(country.lon, country.lat, 1.0).normalize();
     flyDirGoalRef.current.copy(dir);
     flyDistGoalRef.current = 14.2;
     flyActiveRef.current = true;
@@ -469,14 +474,16 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
     scene.add(new THREE.LineSegments(worldBorderGeo, worldBorderMat));
     disposables.push(worldBorderGeo, worldBorderMat);
 
-    // 6. Highlightable Planned Global Ski Country Borders
+    // 6. Highlightable Global Ski Country Borders (lit countries like Japan glow crimson; planned countries crisp blue)
+    const litIsoSet = new Set(countries.filter((c) => c.status === 'lit').map((c) => c.iso));
     const skiCountryBorderMats = new Map<string, THREE.LineBasicMaterial>();
     for (const [iso, rings] of Object.entries(bundle.countriesVectors.skiCountryRings)) {
-      const g = buildPolylinesGeometry(rings, EARTH_RADIUS * 1.0075);
+      const isLitIso = litIsoSet.has(iso);
+      const g = buildPolylinesGeometry(rings, EARTH_RADIUS * (isLitIso ? 1.012 : 1.0075));
       const m = new THREE.LineBasicMaterial({
-        color: 0x0284c7,
+        color: isLitIso ? 0xe63b2e : 0x0284c7,
         transparent: true,
-        opacity: 0.68,
+        opacity: isLitIso ? 0.98 : 0.68,
         depthWrite: false,
       });
       scene.add(new THREE.LineSegments(g, m));
@@ -527,7 +534,7 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
     const normalTmp = new THREE.Vector3();
     const zAxis = new THREE.Vector3(0, 0, 1);
 
-    for (const rb of CHINA_REGION_BEACONS) {
+    for (const rb of LIT_REGION_BEACONS) {
       const p = lonLatToSphere(rb.lon, rb.lat, EARTH_RADIUS * 1.022);
       const dot = new THREE.Mesh(dotGeo, litDotMat);
       dot.position.copy(p);
@@ -598,8 +605,8 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
           }
         }
         if (best) {
-          if (best.id === 'china' && selectedIdRef.current === 'china') {
-            triggerDiveIntoChina();
+          if (best.status === 'lit' && selectedIdRef.current === best.id) {
+            triggerDiveIntoCountry(best);
           } else {
             flyToCountry(best);
             if (panelsRef.current.compact) {
@@ -688,14 +695,19 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
         (ring.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.68;
       }
 
-      // Highlight selected ski country border smoothly (crisp vibrant cyan/blue readable against white snow!)
+      // Highlight selected ski country border smoothly (lit countries keep alpine crimson; planned countries bright cyan!)
       const selId = selectedIdRef.current;
       const selCountryObj = countries.find((c) => c.id === selId);
       const selIso = selCountryObj?.iso ?? '';
       skiCountryBorderMats.forEach((mat, iso) => {
         const active = iso === selIso;
-        mat.color.setHex(active ? 0x0ea5e9 : 0x2563eb);
-        mat.opacity = active ? 0.98 : 0.54;
+        if (litIsoSet.has(iso)) {
+          mat.color.setHex(active ? 0xff4d5a : 0xe63b2e);
+          mat.opacity = active ? 1.0 : 0.88;
+        } else {
+          mat.color.setHex(active ? 0x0ea5e9 : 0x2563eb);
+          mat.opacity = active ? 0.98 : 0.54;
+        }
       });
       chinaBorderMat.opacity = selId === 'china' ? 1.0 : 0.82;
       chinaHaloMat.opacity = 0.32 + 0.16 * Math.sin(elapsed * 2.4);
@@ -814,7 +826,7 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
                 const target = countries.find((c) => c.id === p.id);
                 if (!target) return;
                 if (isLit && isSelected) {
-                  triggerDiveIntoChina();
+                  triggerDiveIntoCountry(target);
                 } else {
                   flyToCountry(target);
                   if (compact) {
@@ -824,7 +836,8 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
                 }
               }}
               onDoubleClick={() => {
-                if (isLit) triggerDiveIntoChina();
+                const target = countries.find((c) => c.id === p.id);
+                if (target && isLit) triggerDiveIntoCountry(target);
               }}
               style={{
                 transform: `translate3d(${Math.round(p.x)}px, ${Math.round(p.y)}px, 0) translate(-50%, -125%)`,
@@ -904,7 +917,7 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
               </div>
               {!compact && (
                 <div className="hidden lg:block text-[10px] font-mono tracking-[0.1em] text-white/65 mt-1">
-                  全球选国 → 地区 → 精选实景雪场 · 当前已点亮中国 {chinaCountry.activeResortCount} 座知名大雪场
+                  全球选国 → 地区 → 精选实景雪场 · 已点亮 {litCountries.map((c) => `${c.name}(${c.activeResortCount}座)`).join(' · ')}
                 </div>
               )}
             </div>
@@ -980,7 +993,7 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
           className="fixed top-12 z-20 min-h-[34px] game-panel px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-white pointer-events-auto shadow-xl"
         >
           <Globe className="w-3.5 h-3.5 text-[#e63b2e]" />
-          <span>国家目录 · 已点亮 1 国</span>
+          <span>国家目录 · 已点亮 {litCountries.length} 国</span>
           <ChevronRight className="w-3.5 h-3.5 text-white/70" />
         </button>
       ) : (
@@ -1048,11 +1061,11 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        triggerDiveIntoChina();
+                        triggerDiveIntoCountry(c);
                       }}
                       className="mt-2.5 w-full game-cta py-1.5 text-[11px] font-bold tracking-wider flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
-                      <span>进入中国雪域 · 选择地区</span>
+                      <span>进入{c.name}雪域 · 选择地区</span>
                       <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
                   </div>
@@ -1112,10 +1125,15 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
         >
           <button
             type="button"
-            onClick={triggerDiveIntoChina}
+            onClick={() =>
+              triggerDiveIntoCountry(selectedCountry.status === 'lit' ? selectedCountry : chinaCountry)
+            }
             className="min-h-[36px] game-cta px-3.5 py-1.5 text-[11.5px] font-bold tracking-wider flex items-center gap-1.5 shadow-xl"
           >
-            <span>进入中国雪域 ({chinaCountry.activeResortCount}座)</span>
+            <span>
+              进入{(selectedCountry.status === 'lit' ? selectedCountry : chinaCountry).name}雪域 (
+              {(selectedCountry.status === 'lit' ? selectedCountry : chinaCountry).activeResortCount}座)
+            </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -1169,10 +1187,10 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
                 {selectedCountry.status === 'lit' ? (
                   <button
                     type="button"
-                    onClick={triggerDiveIntoChina}
+                    onClick={() => triggerDiveIntoCountry(selectedCountry)}
                     className="w-full min-h-[36px] game-cta py-2 text-[11.5px] font-bold tracking-wider flex items-center justify-center gap-1.5"
                   >
-                    <span>进入中国 · 选择地区</span>
+                    <span>进入{selectedCountry.name} · 选择地区</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 ) : (
@@ -1261,10 +1279,10 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
               {selectedCountry.status === 'lit' ? (
                 <button
                   type="button"
-                  onClick={triggerDiveIntoChina}
+                  onClick={() => triggerDiveIntoCountry(selectedCountry)}
                   className="w-full game-cta py-2.5 text-[12px] font-bold tracking-[0.12em] uppercase flex items-center justify-center gap-2 shadow-lg"
                 >
-                  <span>进入中国雪域 · 选择地区</span>
+                  <span>进入{selectedCountry.name}雪域 · 选择地区</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               ) : (
@@ -1302,10 +1320,12 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 game-surface px-3.5 py-1.5 text-[10px] font-mono tracking-wider text-white/75 pointer-events-none flex items-center gap-3 whitespace-nowrap">
           <span className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-[#ff4d5a]" />
-            <span>已点亮国家：中国 ({chinaCountry.activeResortCount} 座精选雪场)</span>
+            <span>
+              已点亮国家：{litCountries.map((c) => `${c.name} ${c.activeResortCount}座`).join(' · ')}
+            </span>
           </span>
           <span className="text-white/30">|</span>
-          <span>拖拽旋转 3D 地球 · 滚轮缩放 · 点击中国进入地区选择</span>
+          <span>拖拽旋转 3D 地球 · 滚轮缩放 · 点击高亮国家进入选区</span>
           <span className="text-white/30">|</span>
           <span className="text-sky-200/80">NASA Blue Marble · Terra MODIS Snow · Natural Earth 50m</span>
         </div>

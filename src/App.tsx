@@ -36,6 +36,8 @@ import type {
   ChinaRegionId,
   CrowdLevel,
   CrowdRecommendationReport,
+  JapanAtlasData,
+  JapanRegionId,
   LiftRideStatus,
   LiveWeatherInfo,
   NearbyLiftInfo,
@@ -60,6 +62,7 @@ import { PreviewControls } from './components/PreviewControls';
 import { SkiHUD } from './components/SkiHUD';
 import { Minimap } from './components/Minimap';
 import { China3DMapHub } from './components/China3DMapHub';
+import { Japan3DMapHub } from './components/Japan3DMapHub';
 import { GlobalEarthHub } from './components/GlobalEarthHub';
 import { LandscapeGuard, useDeviceViewport } from './components/LandscapeGuard';
 import { MobileTouchControls } from './components/MobileTouchControls';
@@ -67,8 +70,10 @@ import { trackSkiEvent, useSiteTraffic } from './utils/siteAnalytics';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import {
   loadChinaAtlasBundle,
+  loadJapanAtlasBundle,
   loadWorldEarthBundle,
   type ChinaAtlasBundle,
+  type JapanAtlasBundle,
   type LoadingProgress,
   type WorldEarthBundle,
 } from './utils/assetLoader';
@@ -150,13 +155,36 @@ export function App() {
     stage: '正在连接资源服务器并拉取中国雪域版图',
     detail: '准备下载卫星高程与精选雪场数据',
   });
+
+  const [japanAtlas, setJapanAtlas] = useState<JapanAtlasData | null>(null);
+  const [japanBundle, setJapanBundle] = useState<JapanAtlasBundle | null>(null);
+  const [japanReady, setJapanReady] = useState(false);
+  const [japanProgress, setJapanProgress] = useState<LoadingProgress>({
+    percent: 4,
+    stage: '正在加载日本 3D 雪域实景版图',
+    detail: '准备下载北海道与日本阿尔卑斯数据',
+  });
+
+  const [activeCountry, setActiveCountry] = useState<'china' | 'japan'>(() => {
+    const qCountry = new URLSearchParams(window.location.search).get('country');
+    if (qCountry === 'japan') return 'japan';
+    const qResort = new URLSearchParams(window.location.search).get('resort');
+    if (qResort?.startsWith('jp_')) return 'japan';
+    return 'china';
+  });
   const [initialAtlasRegion, setInitialAtlasRegion] = useState<ChinaRegionId | null>(() => {
     const qReg = new URLSearchParams(window.location.search).get('region') as ChinaRegionId | null;
     return qReg && ['xinjiang', 'chongli', 'northeast', 'west', 'central'].includes(qReg) ? qReg : null;
   });
+  const [initialJapanRegion, setInitialJapanRegion] = useState<JapanRegionId | null>(() => {
+    const qReg = new URLSearchParams(window.location.search).get('region') as JapanRegionId | null;
+    return qReg && ['hokkaido', 'nagano', 'tohoku_niigata'].includes(qReg) ? qReg : null;
+  });
   const [screen, setScreen] = useState<'globe' | 'atlas' | 'resort'>(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('country') === 'china' || params.get('region')) return 'atlas';
+    if (params.get('country') === 'china' || params.get('country') === 'japan' || params.get('region')) {
+      return 'atlas';
+    }
     return 'globe';
   });
   const [activeResortMeta, setActiveResortMeta] = useState<ResortRegistryItem | null>(null);
@@ -276,10 +304,46 @@ export function App() {
         });
     };
 
-    if (hasDeepLinkResort || screen === 'atlas') {
+    const startJapanLoad = () => {
+      loadJapanAtlasBundle((p) => {
+        if (!cancelled) setJapanProgress(p);
+      })
+        .then((bundle) => {
+          if (cancelled) return;
+          setJapanBundle(bundle);
+          setJapanAtlas(bundle.atlas);
+          const qResort = params.get('resort');
+          if (qResort && qResort.startsWith('jp_')) {
+            const matched = bundle.atlas.activeResorts.find((r) => r.id === qResort);
+            if (matched) {
+              setActiveCountry('japan');
+              setActiveResortMeta(matched);
+              setTimeOfDay(defaultResortTimeOfDay(matched.id));
+              setScreen('resort');
+            }
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to load Japan 3D Ski Atlas:', err);
+          if (!cancelled) setJapanReady(true);
+        });
+    };
+
+    const qResortInit = params.get('resort');
+    if (qResortInit?.startsWith('jp_') || params.get('country') === 'japan') {
+      startJapanLoad();
+      const tidC = window.setTimeout(startChinaLoad, 800);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(tidC);
+      };
+    } else if (hasDeepLinkResort || screen === 'atlas') {
       startChinaLoad();
     } else {
-      const tid = window.setTimeout(startChinaLoad, 350);
+      const tid = window.setTimeout(() => {
+        startChinaLoad();
+        startJapanLoad();
+      }, 350);
       return () => {
         cancelled = true;
         window.clearTimeout(tid);
@@ -512,7 +576,28 @@ export function App() {
   );
 
   const handleEnterCountry = useCallback((countryId: string) => {
+    if (countryId === 'japan') {
+      setActiveCountry('japan');
+      setInitialJapanRegion(null);
+      setJapanReady(false);
+      setJapanProgress({
+        percent: 88,
+        stage: '正在展开日本 3D 雪域实景版图',
+        detail: '准备进入北海道、长野与东北三大雪域',
+      });
+      setScreen('atlas');
+      if (!japanBundle) {
+        loadJapanAtlasBundle((p) => setJapanProgress(p))
+          .then((bundle) => {
+            setJapanBundle(bundle);
+            setJapanAtlas(bundle.atlas);
+          })
+          .catch(() => setJapanReady(true));
+      }
+      return;
+    }
     if (countryId !== 'china') return;
+    setActiveCountry('china');
     setInitialAtlasRegion(null);
     setAtlasReady(false);
     setAtlasProgress({
@@ -529,7 +614,7 @@ export function App() {
         })
         .catch(() => setAtlasReady(true));
     }
-  }, [atlasBundle]);
+  }, [atlasBundle, japanBundle]);
 
   const handleBackToGlobe = useCallback(() => {
     document.title = 'OpenSki — Open-Source 3D Alpine Ski Simulator | 开源 3D 实景滑雪场模拟器';
@@ -544,7 +629,32 @@ export function App() {
 
   const handleReturnToAtlas = useCallback(() => {
     document.title = 'OpenSki — Open-Source 3D Alpine Ski Simulator | 开源 3D 实景滑雪场模拟器';
-    setInitialAtlasRegion(activeResortMeta?.mapRegion ?? null);
+    const isJp = activeResortMeta?.country === 'japan' || activeResortMeta?.id.startsWith('jp_');
+    if (isJp) {
+      setActiveCountry('japan');
+      const jr = activeResortMeta?.mapRegion;
+      setInitialJapanRegion(
+        jr === 'hokkaido' || jr === 'nagano' || jr === 'tohoku_niigata' ? jr : null
+      );
+      setJapanReady(false);
+      setScreen('atlas');
+      if (!japanBundle) {
+        loadJapanAtlasBundle((p) => setJapanProgress(p))
+          .then((bundle) => {
+            setJapanBundle(bundle);
+            setJapanAtlas(bundle.atlas);
+          })
+          .catch(() => setJapanReady(true));
+      }
+      return;
+    }
+    setActiveCountry('china');
+    const cr = activeResortMeta?.mapRegion;
+    setInitialAtlasRegion(
+      cr === 'xinjiang' || cr === 'chongli' || cr === 'northeast' || cr === 'west' || cr === 'central'
+        ? cr
+        : null
+    );
     setAtlasReady(false);
     setAtlasProgress({
       percent: 90,
@@ -552,7 +662,7 @@ export function App() {
       detail: '从本地缓存重建 3D 卫星版图',
     });
     setScreen('atlas');
-  }, [activeResortMeta]);
+  }, [activeResortMeta, japanBundle]);
 
   const handleGlobalCycleBgm = useCallback(() => {
     const audio = getSharedAudio();
@@ -711,8 +821,44 @@ export function App() {
   }
 
   // ============================================================================
-  // SCREEN 1: 3D CHINA SKI ATLAS (国家 → 地区 → 精选雪场)
+  // SCREEN 1: 3D COUNTRY SKI ATLAS (中国 / 日本 · 国家 → 地区 → 精选雪场)
   // ============================================================================
+  if (screen === 'atlas' && activeCountry === 'japan') {
+    return (
+      <>
+        {japanAtlas && japanBundle && (
+          <div className={viewport.isPortraitBlocked ? 'w-full h-full invisible pointer-events-none' : 'w-full h-full'}>
+            <Japan3DMapHub
+              atlas={japanAtlas}
+              bundle={japanBundle}
+              initialResortId={activeResortMeta?.id?.startsWith('jp_') ? activeResortMeta.id : 'jp_niseko'}
+              initialRegion={initialJapanRegion}
+              compact={viewport.isCompactLandscape}
+              bgmTrackId={bgmTrackId}
+              muted={muted}
+              trafficStats={trafficStats}
+              onBackToGlobe={handleBackToGlobe}
+              onSelectAndEnterResort={handleEnterResort}
+              onCycleBgm={handleGlobalCycleBgm}
+              onToggleMute={handleGlobalToggleMute}
+              onProgress={setJapanProgress}
+              onReady={() => setJapanReady(true)}
+            />
+          </div>
+        )}
+        {!japanReady && !viewport.isPortraitBlocked && (
+          <LoadingOverlay
+            title="日本 3D JAPOW 雪域版图"
+            subtitle="HOKKAIDO · NAGANO ALPS · TOHOKU · 12 ICONIC RESORTS"
+            progress={japanProgress}
+            hint="正在加载日本列岛 3D 地形"
+          />
+        )}
+        <LandscapeGuard viewport={viewport} />
+      </>
+    );
+  }
+
   if (screen === 'atlas') {
     return (
       <>

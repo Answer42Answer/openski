@@ -169,7 +169,9 @@ function lonLatToMapXZ(lon: number, lat: number): [number, number] {
 }
 
 function getResortRegionId(r: ResortRegistryItem): ChinaRegionId {
-  if (r.mapRegion) return r.mapRegion;
+  if (r.mapRegion && CHINA_REGIONS.some((reg) => reg.id === r.mapRegion)) {
+    return r.mapRegion as ChinaRegionId;
+  }
   for (const reg of CHINA_REGIONS) {
     if (reg.provinces.includes(r.province)) return reg.id;
   }

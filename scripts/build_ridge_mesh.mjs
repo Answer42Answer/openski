@@ -107,7 +107,14 @@ function build(h,area) {
   return Buffer.concat([header,flags.subarray(0,Math.ceil(cursor/16)*2),Buffer.from(new Uint16Array(heights).buffer)]);
 }
 
-for(const {id} of read('public/data/china_atlas.json').activeResorts){
+const allIds = new Set(read('public/data/china_atlas.json').activeResorts.map(r => r.id));
+if (existsSync('public/data/japan_atlas.json')) {
+  for (const r of read('public/data/japan_atlas.json').activeResorts) allIds.add(r.id);
+}
+if (process.argv[2] && process.argv[2] !== 'all' && existsSync('public/data/resorts/' + process.argv[2] + '/terrain_meta.json')) {
+  allIds.add(process.argv[2]);
+}
+for(const id of allIds){
   if(process.argv[2]&&process.argv[2]!=='all'&&id!==process.argv[2])continue;
   const root='public/data/resorts/'+id+'/';
   const meta=read(root+'terrain_meta.json'),area=read(root+'outer_vista_meta.json');

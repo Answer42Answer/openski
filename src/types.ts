@@ -105,12 +105,23 @@ export interface ResortRegistryItem {
   /** Whether this resort is featured on the curated public map (filters out minor 1–4 trail hills) */
   featuredOnMap?: boolean;
   /** Canonical macro region bucket for the Country -> Region -> Resort hierarchy */
-  mapRegion?: ChinaRegionId;
+  mapRegion?: string;
+  /** Country identifier ('china' | 'japan' | ...) */
+  country?: string;
   /** Curated display order within the national & regional showcase */
   curatedRank?: number;
 }
 
 export type ChinaRegionId = 'xinjiang' | 'chongli' | 'northeast' | 'west' | 'central';
+export type JapanRegionId = 'hokkaido' | 'nagano' | 'tohoku_niigata';
+
+export interface JapanAtlasData {
+  country: 'japan';
+  name: string;
+  en: string;
+  sources: string[];
+  activeResorts: ResortRegistryItem[];
+}
 
 export interface WorldCountryEntry {
   id: string;

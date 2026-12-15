@@ -107,6 +107,7 @@ export interface AnimInput {
   wipedOut: boolean;
   wipeoutTime: number;
   landingImpact: number;
+  powderDepth?: number;    // 0 = groomed corduroy, 1 = deep fluffy off-piste powder
   slopeNormal: THREE.Vector3;
   headingRad: number;
 }
@@ -1131,16 +1132,16 @@ export class SkiCharacterRig {
     this.contactShadow.scale.setScalar(1.0 + inp.airHeight * 0.14);
 
     const speedFactor = THREE.MathUtils.clamp(inp.speedMs / 24.0, 0, 1.25);
-    // Natural living snow-chatter & breathing micro-rhythm (never frozen!)
+    const pow = THREE.MathUtils.clamp(inp.powderDepth ?? 0, 0, 1);
+    // Natural living snow-chatter on groomed corduroy vs plush, muffled undulating float in thick off-piste powder!
     const breathe = Math.sin(inp.elapsed * 2.4) * 0.035;
-    // Integrate the varying rate. Multiplying it by absolute scene
-    // time turned a small acceleration late in a run into a phase jump.
     this.chatterPhase=(this.chatterPhase+dt*(9.5+speedFactor*8))%(Math.PI*2);
-    const snowChatter =
+    const groomedChatter =
       (Math.sin(this.chatterPhase) * 0.8 + Math.sin(inp.elapsed * 16.3) * 0.45) *
       speedFactor *
-      (1 - air) *
-      (1 - grind);
+      (1 - 0.82 * pow);
+    const powderBillow = Math.sin(inp.elapsed * 3.6) * 0.32 * pow * Math.min(1, speedFactor + 0.25);
+    const snowChatter = (groomedChatter + powderBillow) * (1 - air) * (1 - grind);
 
     if (this.style === 'ski' && this.skierRig) {
       this.animateSkier(
@@ -1162,7 +1163,18 @@ export class SkiCharacterRig {
         // Correct the whole visual chain together. Leave the physical COM,
         // flight path, rail tricks and deliberately lifted boards unchanged.
         const slack=inp.buttering>.01||this.trickGroup.position.y>.05?0:.025;
-        const delta=THREE.MathUtils.clamp(.002-gap,-slack,.28);
+        let delta=THREE.MathUtils.clamp(.002-gap,-slack,.28);
+        // Real deep off-piste powder immersion: skis/board sink 9–20 cm into thick loose snow
+        // (deeper when slow, planing higher at fast surfing speed) with subtle nose-up float!
+        if (pow > 0.01 && inp.buttering < 0.05) {
+          const planing = THREE.MathUtils.smoothstep(inp.speedMs, 3.0, 19.0);
+          const sinkM = pow * (this.style === 'snowboard' ? THREE.MathUtils.lerp(0.18, 0.095, planing) : THREE.MathUtils.lerp(0.21, 0.115, planing));
+          const undulate = Math.sin(inp.elapsed * 3.2 + this.container.position.x * 0.28) * 0.022 * pow;
+          delta -= sinkM + undulate;
+          // Gentle powder-surfing nose/tip lift (+4°..+7.5° pitch back onto tail so nose floats over snow!)
+          const noseLift = pow * (0.068 + 0.055 * planing) * (1 - air);
+          this.container.rotateX(noseLift);
+        }
         this.container.position.y+=delta;
         this.contactShadow.position.y-=delta;
       }

@@ -995,13 +995,17 @@ export class TerrainField {
           // Macro alpine aspect shading: north-facing slopes read cooler glacier-blue
           float northAspect = clamp(dot(vWorldNorm, normalize(vec3(0.25, 0.15, -0.95))), 0.0, 1.0);
 
-          // 1. OFF-PISTE FLUFFY ALTAY POWDER ("蓬松粉雪"): soft pillow domes, airy powdery micro-grain, matte diffuse contrast!
-          float pNearFade = 1.0 - smoothstep(14.0, 72.0, camD);
-          float pPillow = mix(0.5, flakeField.y, pNearFade);
-          float pMicroGrain = mix(.5,pPillow,1.-smoothstep(6.,30.,camD));
-          vec3 powderHollow = mix(vec3(0.56, 0.65, 0.78), vec3(0.49, 0.59, 0.75), northAspect * 0.55);
-          vec3 powderPuff = vec3(0.90, 0.92, 0.96);
-          float puffMix = clamp(nMacro * 0.34 + nMid * 0.24 + pPillow * 0.34 + (pMicroGrain - 0.5) * 0.14, 0.0, 1.0);
+          // 1. OFF-PISTE FLUFFY ALTAY POWDER ("蓬松厚实野雪"): deep 2-octave billowy snow cushions & soft drifted pillows!
+          float pNearFade = 1.0 - smoothstep(18.0, 96.0, camD);
+          float pPillowBroad = powderPillowH(vWorldPos.xz * 0.38 + vec2(nMacro * 0.9, -nMacro * 0.7));
+          float pPillowSmall = powderPillowH(vWorldPos.xz * 1.15 - vec2(nMid * 0.6, nMacro * 0.5));
+          float pPillowMid = mix(0.5, flakeField.y, pNearFade);
+          float pPillow = mix(pPillowBroad, pPillowSmall * 0.6 + pPillowMid * 0.4, 0.58 * pNearFade);
+          float pMicroGrain = mix(.5, pPillowMid, 1. - smoothstep(8., 38., camD));
+          vec3 powderHollow = mix(vec3(0.49, 0.62, 0.82), vec3(0.41, 0.55, 0.77), northAspect * 0.55);
+          vec3 powderPuff = vec3(0.96, 0.98, 1.00);
+          float pillowDome = smoothstep(0.16, 0.84, pPillow * 0.58 + pPillowBroad * 0.42);
+          float puffMix = clamp(nMacro * 0.18 + nMid * 0.16 + pillowDome * 0.58 + (pMicroGrain - 0.5) * 0.16, 0.0, 1.0);
           vec3 powderSnow = mix(powderHollow, powderPuff, puffMix);
 
           // 2. GROOMED PISTE CORDUROY ("机压面条雪"): pure, uniform curve-aligned combed ribs (100% fwidth AA, ZERO coarse zebra lane bands!)
@@ -1089,30 +1093,37 @@ export class TerrainField {
             steel=cutField.a*inside;
           }
           float groove=imprint.x;
-          float compress=smoothstep(.016,.55,abs(groove)+.35*steel);
-          float cordPhase = signedLat * 93.1 + 1.94*dust + .63*(nFine-.5);
-          float seam = 1. - smoothstep(.008,.06,abs(fract(signedLat / 4.6 + .5) - .5)*4.6);
-          seam *= (1.-smoothstep(6.,28.,camD)) * flowPiste;
-          float cordAA = (1.-smoothstep(.6,2.8,fwidth(cordPhase))) * (1.-smoothstep(10.,40.,camD))
-            * smoothstep(.20,.71,flowPiste) * (1.-.91*wear);
+          float compress=smoothstep(.014,.46,abs(groove)+.35*steel);
+          // Crisp PistenBully 10.8cm combed "面条雪" corduroy ribs + 4.6m snowcat pass seams (100% fwidth anti-aliased!)
+          float cordPhase = signedLat * 58.0 + 1.35*dust + .45*(nFine-.5);
+          float passBand = sin(floor(signedLat / 4.6) * 2.13) * 0.5 + 0.5;
+          float seam = 1. - smoothstep(.012,.095,abs(fract(signedLat / 4.6 + .5) - .5)*4.6);
+          seam *= (1.-smoothstep(10.,58.,camD)) * flowPiste;
+          float cordAA = (1.-smoothstep(.55,2.55,fwidth(cordPhase))) * (1.-smoothstep(16.,64.,camD))
+            * smoothstep(.18,.68,flowPiste) * (1.-.38*wear);
           cordAA*=1.-compress;
           float cordWave = sin(cordPhase);
+          // Sharper combed ridge profile: crisp sunlit crests with distinct V-troughs (100% NaN-safe!)
+          float cordRib = sign(cordWave) * pow(max(abs(cordWave), 0.0001), 0.78);
           float cordSlope = cos(cordPhase);
 
-          // Tactile combed corduroy rib highlight vs cool recessed groove shadow (uniform matte snow, NO dark/light zebra blocks!)
-          float cordTone = mix(0.5, cordWave * 0.5 + 0.5, cordAA);
-          vec3 cordGrooveCol = vec3(0.84, 0.88, 0.93);
-          vec3 cordCrestCol = vec3(0.95, 0.96, 0.98);
-          vec3 pisteBase = mix(cordGrooveCol, cordCrestCol, clamp(0.46 + 0.44 * cordTone, 0.0, 1.0));
+          // Tactile combed corduroy rib highlight vs cool recessed groove shadow (unmistakable fresh "面条雪"!)
+          float cordTone = mix(0.5, cordRib * 0.5 + 0.5, cordAA);
+          vec3 cordGrooveCol = vec3(0.75, 0.81, 0.90);
+          vec3 cordCrestCol = vec3(0.97, 0.98, 1.00);
+          vec3 pisteBase = mix(cordGrooveCol, cordCrestCol, clamp(0.26 + 0.74 * cordTone, 0.0, 1.0));
+          // Subtle alternating snowcat grooming-pass reflectance band visible down the whole run
+          float passFade = (1. - smoothstep(22., 120., camD)) * smoothstep(.24, .72, flowPiste);
+          pisteBase *= 1.0 + (passBand - 0.5) * 0.036 * passFade;
           // Only subtle scraped blue-snow tint on extreme >32 deg black-diamond steeps
           float steepScrape = (1.-smoothstep(.743145,.857167,vWorldNorm.y))*pisteMask;
           vec3 pisteSnow = mix(pisteBase, vec3(0.76, 0.84, 0.94), steepScrape * 0.22);
 
-          pisteSnow *= 1.0 + .055 * (nFine - .5) + .075 * (pMicroGrain - .5) - .068 * seam;
-          // Distinct cool-shaded snowcat shoulder berm where groomed corduroy meets fluffy off-piste powder!
+          pisteSnow *= 1.0 + .048 * (nFine - .5) + .062 * (pMicroGrain - .5) - .095 * seam;
+          // Distinct cool-shaded snowcat shoulder berm where crisp groomed corduroy meets thick off-piste powder!
           float pisteEdge = smoothstep(.07,.43,flowPiste)*(1.-smoothstep(.43,.9,flowPiste))*nearSnow;
           vec3 col = mix(powderSnow, pisteSnow, smoothstep(0.20, 0.62, pisteMask));
-          col = mix(col, vec3(.58,.68,.82), pisteEdge*(.23+.31*nFine));
+          col = mix(col, vec3(.55,.66,.82), pisteEdge*(.28+.34*nFine));
           // Snow remains mottled beyond the range of individual grooves.
           col *= 1.+(.58*deposit-.033)*pisteMask*(1.-nearSnow);
 
@@ -1216,11 +1227,15 @@ export class TerrainField {
           }
           col = mix(col, riverCol, isRiver * 0.95);
           float crust=smoothstep(.26,.69,nFine*.49+flakeField.y*.51+1.27*dust);
-          // Compression changes the grain and specular lobe more than
-          // albedo. Let the opposing slopes of the cut take the light.
-          float scuff=groove*(.04+.48*crust)+steel*(.03+.85*crust);
-          col*=1.-scuff*vec3(.197,.183,.143);
-          col*=1.+compress*clamp(dust*.81+wearLine,-.15,.13);
+          // Crisp ski/board carve tracks: deep blue-shaded concave groove + bright pushed-up snow rim!
+          // Even deeper, darker trough contrast in soft off-piste powder vs crisp sliced rails on corduroy!
+          float offPisteImprint = 1.0 - smoothstep(0.18, 0.60, pisteMask);
+          float cutTrough = max(0., groove);
+          float cutBankLip = max(0., -groove);
+          float scuff = cutTrough*(.34+.46*crust+.42*offPisteImprint) + steel*(.14+.78*crust);
+          col *= 1. - clamp(scuff, 0., 1.15) * vec3(.34, .29, .21);
+          col += cutBankLip * (.07 + .09 * offPisteImprint) * vec3(.92, .96, 1.02);
+          col *= 1. + compress * clamp(dust*.65 + wearLine*.8, -.14, .12);
 
           // 6. Optional interactive Slope Steepness Heatmap
           if (uHeatmapOpacity > 0.01) {
@@ -1242,19 +1257,28 @@ export class TerrainField {
           // 1) 3D Combed "面条雪" Corduroy Rib Normal Perturbation along exact curve-aligned trailPerp!
           vec2 snowN = mix(powderScan.rg-.5,mat2(.882,-.471,.471,.882)*(packedScan.rg-.5),traffic);
           vec3 worldBump = vec3(snowN.x,0.,-snowN.y)*nearSnow*(.53+.42*traffic);
-          worldBump*=1.-.46*compress;
-          worldBump.xz+=imprint.yz*(.33+.19*steel+.13*crust)+.45*lipSlope-tooth*(1.-.81*compress);
+          worldBump*=1.-.58*compress;
+          float powderMask = (1.0 - smoothstep(0.15, 0.60, pisteMask)) * (1.0 - cliffMix);
+          worldBump.xz+=imprint.yz*(.64+.38*powderMask+.24*steel+.16*crust)+.45*lipSlope-tooth*(1.-.85*compress);
           vec2 fissures = (rockSample.rg-.5)*.79+(strataSample.rg-.5)*.48;
           worldBump += vec3(fissures.x,0.,-fissures.y)*outside*(.32+.74*cliffMix);
           worldBump += vec3(erosionSlope.x,0.,erosionSlope.y)*outside;
           if (cordAA > 0.01) {
-            float ribGrad = cordSlope * cordAA * .112 + (pMicroGrain - .5) * .064;
+            float ribGrad = cordSlope * cordAA * .34 + (pMicroGrain - .5) * .058;
             worldBump += vec3(trailPerp.x, 0.0, trailPerp.y) * ribGrad;
           }
 
-          // 2) Off-Piste Fluffy Snow-Pillow 3D Normal Perturbation (billowy soft pillows < 68m!)
-          float powderMask = (1.0 - smoothstep(0.15, 0.60, pisteMask)) * (1.0 - cliffMix);
-          worldBump += vec3(powderScan.r-.5,0.,.5-powderScan.g)*powderMask*pNearFade*.52;
+          // 2) Off-Piste Thick Billowy Snow-Pillow 3D Normal Perturbation (2-octave soft drifted cushions < 92m!)
+          if (powderMask > 0.02 && pNearFade > 0.01) {
+            float pH0 = pPillowBroad;
+            float pHx = powderPillowH((vWorldPos.xz + vec2(0.85, 0.0)) * 0.38 + vec2(nMacro * 0.9, -nMacro * 0.7));
+            float pHz = powderPillowH((vWorldPos.xz + vec2(0.0, 0.85)) * 0.38 + vec2(nMacro * 0.9, -nMacro * 0.7));
+            float pSx = powderPillowH((vWorldPos.xz + vec2(0.32, 0.0)) * 1.15 - vec2(nMid * 0.6, nMacro * 0.5));
+            float pSz = powderPillowH((vWorldPos.xz + vec2(0.0, 0.32)) * 1.15 - vec2(nMid * 0.6, nMacro * 0.5));
+            vec2 pillowGrad = vec2(pH0 - pHx, pH0 - pHz) * 3.1 + vec2(pPillowSmall - pSx, pPillowSmall - pSz) * 1.65;
+            worldBump += vec3(pillowGrad.x, 0.0, pillowGrad.y) * powderMask * pNearFade * (1.0 - 0.65 * compress);
+            worldBump += vec3(powderScan.r-.5,0.,.5-powderScan.g)*powderMask*pNearFade*.92*(1.0 - 0.5 * compress);
+          }
 
           // 3) Mid-to-Far Surrounding Mountain Crag, Couloir & Wind-Sculpted Ridge Normal Relief (40m..6500m!)
           // Eliminates blurry smooth surrounding hills by chiseling granite rock faces & alpine snow ridges at every distance!
@@ -1300,25 +1324,25 @@ export class TerrainField {
           float camDist = camD;
           vec3 viewDirW = toCamW / max(camDist, 0.001);
 
-          // 1) Soft velvety powder sheen (Oren-Nayar / fuzzy snow edge transmission on fluffy off-piste pillows!)
+          // 1) Soft velvety powder sheen (Oren-Nayar / fuzzy snow edge transmission on thick fluffy off-piste pillows!)
           vec3 surfaceN=normalize(vWorldNorm);
-          float rimFresnel = pow(max(1.0 - max(dot(surfaceN, viewDirW), 0.0), 0.0001), 2.4);
+          float rimFresnel = pow(max(1.0 - max(dot(surfaceN, viewDirW), 0.0), 0.0001), 2.0);
           float fluffyPowderRim = (1.0 - smoothstep(0.20, 0.65, pisteMask)) * (1.0 - cliffMix) * rimFresnel * (1.0 - uNightFactor * 0.78);
-          gl_FragColor.rgb += mix(vec3(0.86, 0.91, 0.98), uSunColor, 0.25) * fluffyPowderRim * 0.12 * tlSunVis;
+          gl_FragColor.rgb += mix(vec3(0.84, 0.91, 1.00), uSunColor, 0.28) * fluffyPowderRim * 0.22 * tlSunVis;
 
           // 2) Golden-Hour Grazing Sheen & Subsurface Scatter on 3D Corduroy & Powder Crests (Altay "橘子海夕阳" snow glow!)
           float lowSun = (1.0 - smoothstep(0.03, 0.30, uSunDir.y)) * (1.0 - smoothstep(0.50, 0.92, uNightFactor));
           float sunBacklit = pow(max(dot(-viewDirW, uSunDir), 0.0001), 4.2);
-          float snowSSS = sunBacklit * (0.22 + 0.68 * rimFresnel) * (1.0 - uNightFactor * 0.85);
+          float snowSSS = sunBacklit * (0.24 + 0.72 * rimFresnel) * (1.0 - uNightFactor * 0.85);
           // Warm champagne-gold grazing reflection along 3D combed corduroy ribs when skiing toward the setting sun
           vec3 reflSun = reflect(-uSunDir, surfaceN);
           float grazeSpec = 0.;
-          if(lowSun>0.)grazeSpec=pow(clamp(dot(reflSun,viewDirW),.0001,1.),5.5)*lowSun*(.35+.65*cordTone);
+          if(lowSun>0.)grazeSpec=pow(clamp(dot(reflSun,viewDirW),.0001,1.),5.0)*lowSun*(.24+.86*cordTone);
           vec3 sunsetGold = mix(uSunColor, vec3(1.0, 0.62, 0.32), lowSun * 0.42);
-          gl_FragColor.rgb += sunsetGold * (snowSSS * (0.09 + lowSun * 0.10) + grazeSpec * 0.11 * (1.0 - cliffMix)) * tlSunVis;
+          gl_FragColor.rgb += sunsetGold * (snowSSS * (0.10 + lowSun * 0.11) + grazeSpec * 0.15 * (1.0 - cliffMix)) * tlSunVis;
 
-          // 3) Tiny circular pinpoint dry-snow crystal micro-sparkles (~1.9cm, NEVER blocky squares!)
-          if (camDist < 42.0 && tlSunVis>.001 && uNightFactor<.999) {
+          // 3) Tiny circular pinpoint dry-snow crystal micro-sparkles (~1.9cm, richer in untracked fluffy powder!)
+          if (camDist < 44.0 && tlSunVis>.001 && uNightFactor<.999) {
             vec2 spCoord = vWorldPos.xz * 52.0;
             vec2 cell = floor(spCoord);
             vec2 localF = fract(spCoord) - 0.5;
@@ -1327,9 +1351,9 @@ export class TerrainField {
             vec3 halfRaw = uSunDir + viewDirW;
             vec3 halfVec = halfRaw / max(length(halfRaw), 0.001);
             float specAlign = pow(clamp(dot(surfaceN, halfVec), 0.0001,1.), 10.0);
-            float sparkleThresh = mix(0.976, 0.986, smoothstep(0.2, 0.7, pisteMask));
-            float sparkle = step(sparkleThresh, rnd) * dotShape * (0.35 + 0.65 * specAlign) * (1.0 - camDist / 42.0) * (1.0 - uNightFactor * 0.78);
-            gl_FragColor.rgb += vec3(1.0, 0.97, 0.92) * sparkle * 0.69 * tlSunVis *
+            float sparkleThresh = mix(0.962, 0.986, smoothstep(0.2, 0.7, pisteMask));
+            float sparkle = step(sparkleThresh, rnd) * dotShape * (0.38 + 0.62 * specAlign) * (1.0 - camDist / 44.0) * (1.0 - uNightFactor * 0.78);
+            gl_FragColor.rgb += vec3(1.0, 0.98, 0.94) * sparkle * 0.74 * tlSunVis *
               smoothstep(.02,.26,dot(surfaceN,uSunDir)) * (1. - uNightFactor);
           }
 

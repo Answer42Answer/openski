@@ -2203,6 +2203,7 @@ export class SkiEngine {
         wipedOut: this.physics.wipedOut,
         wipeoutTime: this.physics.wipeoutTime,
         landingImpact: this.physics.landingImpact,
+        powderDepth: this.physics.powderDepth,
         slopeNormal: slopeN,
         ground: chuteNormal ? undefined : this.terrain,
         headingRad: this.physics.headingRad,
@@ -2237,8 +2238,9 @@ export class SkiEngine {
         this.nightAheadLight.intensity = 0;
       }
 
-      // Deeper 2x powder spray in Backcountry off-piste & during Butter Spins / Wipeouts!
-      const extraSpray = (telemetry.inBackcountry ? 0.55 : 0) + (telemetry.buttering ? 0.75 : 0) + (telemetry.wipedOut ? 1.8 : 0);
+      // Surface-aware spray: groomed corduroy throws crisp directional edge fans,
+      // while thick off-piste powder erupts towering billowing bow-wave & tail clouds!
+      const extraSpray = (telemetry.buttering ? 0.75 : 0) + (telemetry.wipedOut ? 1.8 : 0);
       this.vfx.update(
         dt,
         this.camera.position,
@@ -2251,7 +2253,8 @@ export class SkiEngine {
         this.physics.landingImpact,
         this.physics.style,
         true,
-        telemetry.grinding, this.character.contact.left, this.character.contact.right
+        telemetry.grinding, this.character.contact.left, this.character.contact.right,
+        this.physics.powderDepth
       );
       this.feedback.step(dt,telemetry,this.physics.landingImpact,this.character.contact.edge);
       if (this.prevAirborneAudio && !telemetry.airborne) {

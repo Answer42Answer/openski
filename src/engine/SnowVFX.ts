@@ -145,25 +145,24 @@ export class SnowVFX {
             return;
           }
           float t=age/aLife;
-          // Diameter distinguishes single crystals, aggregates and dust.
+          // Diameter distinguishes crisp groomed ice/snow chips, directional edge-shave sheets, and thick buoyant powder clouds.
           float grain=1.-step(.092,aSize);
-          // A narrow band of dense powder travels with the board for
-          // its first few centimetres, before separating into the wake.
           float sheet=step(.092,aSize)-step(.14,aSize);
           float clump=step(.05,aSize)*grain;
+          float billow=smoothstep(.24,.38,aSize);
           // A suspended cloud takes longer to form than a broken chip.
           // Fade near the base before the cloud crosses the ski silhouette.
-          float formation=smoothstep(.001,.084-.065*grain-.052*sheet,age);
-          vAlpha=(1.-smoothstep(.095,.96,t))*formation*(.112+.415*grain+.147*sheet);
+          float formation=smoothstep(.001,.084-.065*grain-.052*sheet-.025*billow,age);
+          vAlpha=(1.-smoothstep(.095+.08*billow,.97,t))*formation*(.112+.415*grain+.147*sheet+.115*billow);
           vSwirl = vec2(aLife*9.17+t*.043,aSize*10.31+t*.14);
           float seed=fract(127.33*aLife+159.2*aSize);
           vIce=vec4(grain,seed,clump,smoothstep(.012,.29,age));
           vAlpha*=mix(1.,mix(.34+.61*seed,.94,clump),grain);
-          // Integrate in a local tangent plane. Slope height uses the
-          // same drag as lateral travel. Ballistic chips bounce once while
-          // the finer suspended fraction curls out into the wake.
-          float drag=mix(2.81,1.21,grain)+.54*fract(73.*aLife)+2.32*sheet;
-          float g=mix(3.21,9.81,grain)+2.55*sheet;
+          // Integrate in a local tangent plane. Thick off-piste powder clouds stay cohesive and
+          // cascade in a dense waist-high billowing wave (never detaching into stray cotton balls),
+          // while groomed chips fly crisp, low & ballistic!
+          float drag=mix(mix(2.81,2.25,billow),1.21,grain)+.54*fract(73.*aLife)+2.32*sheet;
+          float g=mix(mix(3.21,2.45,billow),9.81,grain)+2.55*sheet;
           float att=exp(-drag*age);
           float run=(1.-att)/drag;
           vec3 travel=aVelocity*vec3(run,age,run);
@@ -175,10 +174,11 @@ export class SnowVFX {
           // Adjacent suspended crystals share a turbulent eddy.
           // Its phase is tied to the snow bed at the point of release.
           float swirl=sin(9.2*age+dot(position.xz,vec2(2.81,-1.35))+.49*seed);
-          travel.xz+=volume*age*vec2(.39+.94*swirl,-.27+.87*cos(8.*age+dot(position.xz,vec2(1.71,2.39))));
-          travel.y=aSlope*run+max(lift,rebound)+volume*(.043+.091*t+.047*swirl);
-          vAlpha*=1.-smoothstep(.015,mix(.18,.073,grain)+.25*flight,sink);
-          vAlpha*=mix(.83,1.25,grain);
+          float eddyScale=1.+.28*billow;
+          travel.xz+=volume*age*eddyScale*vec2(.39+.94*swirl,-.27+.87*cos(8.*age+dot(position.xz,vec2(1.71,2.39))));
+          travel.y=aSlope*run+max(lift,rebound)+volume*(.043+.091*t+.047*swirl+.11*billow*smoothstep(0.,.65,t));
+          vAlpha*=1.-smoothstep(.015,mix(.18+.10*billow,.073,grain)+.25*flight,sink);
+          vAlpha*=mix(.85+.20*billow,1.25,grain);
           vec4 wp = modelMatrix * vec4(position+travel, 1.0);
           // Directional scattering is constant over a single point.
           vec3 eye=wp.xyz-cameraPosition;
@@ -200,13 +200,13 @@ export class SnowVFX {
               sweep=.5*uBufferHeight*delta*min(.44,.005/uInterval);
             }
           }
-          // Project metres with this camera's focal length. Small grains
-          // pick up a short glint while dust spreads across a larger area.
-          float grow = mix(.56+.37*sheet+(1.61-.49*sheet)*smoothstep(0.,.76,t),1.-.21*t+.33*clump*vIce.w,grain);
+          // Project metres with this camera's focal length. Small groomed grains
+          // pick up sharp glints while deep off-piste powder clouds billow into a cohesive soft wave!
+          float grow = mix(.56+.37*sheet+(1.61-.49*sheet+.45*billow)*smoothstep(0.,.78,t),1.-.21*t+.33*clump*vIce.w,grain);
           float focal=.5*uBufferHeight*projectionMatrix[1][1];
           float diameter=aSize*grow*focal/max(1.65,-mvPos.z);
           float trail=min(length(sweep),mix(4.,9.,grain));
-          float span=min(74.,diameter+trail);
+          float span=min(74.+26.*billow,diameter+trail);
           float spanRatio=max(1.,span/max(1.12,diameter))+
             smoothstep(.43,3.,trail)*(.54*sheet+.19*(1.-grain));
           vAxis=vec3(sweep/max(.0001,length(sweep)),spanRatio);
@@ -457,7 +457,8 @@ export class SnowVFX {
     landingImpact: number,
     style: RideStyle,
     skiModeActive: boolean,
-    grinding = false, leftSki = -.12, rightSki = .12
+    grinding = false, leftSki = -.12, rightSki = .12,
+    powderDepth = 0
   ): void {
     const safeDt = Math.min(dt, 0.05);
 
@@ -466,16 +467,21 @@ export class SnowVFX {
     const start=this.uploadStart;
     if (skiModeActive && (!airborne || grinding)) {
       const speed = Math.hypot(riderVel.x, riderVel.z);
+      const pow = grinding ? 0 : THREE.MathUtils.clamp(powderDepth, 0, 1);
       const intensity = Math.abs(edgeAngle) * 1.35 + braking * 2.8 + landingImpact * 3.4 + (grinding ? 2.0 : 0);
-      // Discharge per metre travelled. Mix ballistic chips with lingering powder.
+      // Discharge per metre travelled:
+      // - Groomed corduroy (pow=0): crisp directional ice/snow chips + tight edge-shave fan tied to edge bite & braking.
+      // - Deep off-piste powder (pow=1): lush, billowing bow-wave & towering face-shot powder clouds even at steady surf speeds!
       const slip = Math.abs(riderVel.x*Math.cos(headingRad)-riderVel.z*Math.sin(headingRad));
-      const scuff = Math.min(1, .19*slip+intensity*1.14+Math.min(.108,speed*.007));
-      const load=Math.min(1,scuff*.74+landingImpact+braking*.45);
+      const scuff = Math.min(1, .19*slip+intensity*1.14+Math.min(.108,speed*.007)+.22*pow);
+      const load=Math.min(1,scuff*.74+landingImpact+braking*.45+.26*pow);
       this.wake+=(load-this.wake)*(1-Math.exp(-safeDt*(load>this.wake?17:5.2)));
       const loose=looseSnow(riderPos.x,riderPos.z);
-      const bed=.37+.89*loose;
+      const bed=(.37+.89*loose)*(1.0 + 0.55*pow);
       const backwash=THREE.MathUtils.clamp(.47*this.wake+.41*scuff+.13*bed,.055,1);
-      const emitCount=this.budget.take(safeDt,speed>1.8?speed*(22+backwash*154)*bed:0,this.mobilePerf);
+      // Groomed corduroy emits brisk crisp fans; deep powder erupts ~1.85x denser cohesive billowing snow waves!
+      const rateScale = 1.12 + 0.80 * pow;
+      const emitCount=this.budget.take(safeDt,speed>1.8?speed*(22+backwash*164)*bed*rateScale:0,this.mobilePerf);
 
       const right = this.right.set(Math.cos(headingRad), 0, -Math.sin(headingRad));
       const sprayDir = -Math.tanh(6.2*edgeAngle);
@@ -489,58 +495,91 @@ export class SnowVFX {
       const normal=this.terrain.getNormal(riderPos.x,riderPos.z,this.bedNormal,.72);
       const crossSlope=-(normal.x*right.x+normal.z*right.z)/Math.max(normal.y,.37);
       const along=-(normal.x*riderVel.x+normal.z*riderVel.z)/Math.max(normal.y,.37);
-      // A sustained carve throws a thin sheet away from the loaded
-      // contact. Its granular part has a low launch angle. Finer dust
-      // sheds off later, and loses downhill speed first.
-      const fracture=.013+.082*scuff+.023*loose;
+      const fracture=.013+.082*scuff+.023*loose+.045*pow;
       const ridge=Math.tanh(edgeAngle*3.7);
-      const fanSpeed=(.73+.43*speed)*(.29+.68*chips)+.58*slip;
-      const shearHeight=.24+1.46*scuff+.91*braking+1.51*landingImpact;
+      // Groomed piste ejects faster sideways at a sharper low arc; deep powder cascades higher & fuller!
+      const fanSpeed=((.84+.48*speed)*(.32+.70*chips)+.66*slip)*(1.0 - 0.14*pow);
+      const shearHeight=(.26+1.46*scuff+.92*braking+1.52*landingImpact)*(1.0 + 0.36*pow);
       const pulse=.86+.22*Math.sin(5.21*riderPos.x+2.17*riderPos.z)+.37*loose;
       for (let k = 0; k < emitCount; k++) {
-        const grade=this.budget.grain(this.wake,fracture);
-        // A compact sheet at the blade breaks into a drifting powder
-        // wake. Its fine fraction is advected together before it fans out.
+        let grade=this.budget.grain(this.wake,fracture);
+        // Surface-driven particle personality:
+        // - In deep off-piste powder: convert most fine groomed ice-chips into dense billowing powder clouds (grade=3) & soft clumps (grade=0)!
+        // - On groomed corduroy: keep crisp sparkling ice-chips (grade=1) & tight directional edge-shave ribbons (grade=2)!
+        let bowWave = false;
+        if (pow > 0.15) {
+          const rPow = Math.random();
+          if (grade === 1 && rPow < pow * 0.80) {
+            grade = rPow < pow * 0.18 ? 0 : 3;
+          } else if (grade === 2 && rPow < pow * 0.52) {
+            grade = 3;
+          }
+          if (grade === 3 && Math.random() < 0.30 * pow) {
+            bowWave = true;
+          }
+        } else if (grade === 3 && Math.random() < 0.45) {
+          // On hard groomed corduroy, favor crisp fine spray & sharp directional ribbons over fluffy clouds!
+          grade = Math.random() < 0.58 ? 1 : 2;
+        }
         const chip=grade<2,clump=grade===0;
         const ribbon=grade===2;
-        const side=this.budget.choose(grade,.5+.455*scuff*sprayDir,Math.random())?1:-1;
+        const isPowderCloud = grade === 3 && pow > 0.15;
+        // Bow waves split symmetrically off both sides of the board nose / ski tips!
+        const side = bowWave
+          ? (Math.random() < 0.5 ? 1 : -1)
+          : (this.budget.choose(grade,.5+.455*scuff*sprayDir,Math.random())?1:-1);
         const track = style === 'ski' ?
           (this.budget.choose(4+grade,.5+.38*scuff*sprayDir,Math.random()) ? rightSki : leftSki)+.036*ridge :
-          .106*ridge+side*.1*(1.-Math.abs(ridge));
+          .106*ridge+side*(.1*(1.-Math.abs(ridge)) + (bowWave ? .14 : 0));
         const age=safeDt*(k+.5)/emitCount;
-        // The cutting edge starts ahead of the boot. Follow its
-        // whole wetted length, loading the tail as the edge bites.
         const run=Math.random();
-        const tail=THREE.MathUtils.lerp(chip?-.5:ribbon?.04:.61,style==='ski'?1.37:1.21,
-          run*(1.+(.76*scuff+.22)*(1.-run)));
+        const tail = bowWave
+          ? THREE.MathUtils.lerp(-0.85, -0.15, run)
+          : THREE.MathUtils.lerp(chip?-.5:ribbon?.04:.45,style==='ski'?1.35:1.22,
+              run*(1.+(.76*scuff+.22)*(1.-run)));
         pPos.set(riderPos.x + tailX*tail + track*right.x-age*riderVel.x,
-          riderPos.y + (behindY-riderPos.y)*tail + crossSlope*track + .026 + Math.random()*.038-age*along,
+          riderPos.y + (behindY-riderPos.y)*Math.max(-0.4, tail) + crossSlope*track + .026 + (isPowderCloud ? .06*Math.random() : Math.random()*.038) - age*along,
           riderPos.z + tailZ*tail + track*right.z-age*riderVel.z);
-        // A short sheet of snow shears off the tail. The suspended
-        // fraction lags the board, then expands in the lee of that sheet.
         const speedFraction=Math.random();
         const sheet=.48+.21*loose+.16*Math.sin(5.28*pPos.z+3.16*pPos.x);
-        const outSpeed=fanSpeed*pulse*(chip?(.32+speedFraction*1.12)*(clump?.64:1.)
-          :ribbon?.39*sheet+.33*speedFraction:sheet+speedFraction*(.17+.37*scuff));
-        // Fine snow is entrained and carries downhill momentum. It
-        // spreads past the binding before rising into the wake.
-        const momentum=(ribbon?.49:.17)+Math.random()*(chip?.31:.144);
+        const outSpeed=fanSpeed*pulse*(
+          bowWave ? (.52 + speedFraction * .58)
+          : chip ? (.38+speedFraction*1.22)*(clump?.68:1.)
+          : ribbon ? .46*sheet+.38*speedFraction
+          : isPowderCloud ? (.44 + speedFraction*(.34+.38*scuff))
+          : sheet+speedFraction*(.17+.37*scuff)
+        );
+        const momentum=(ribbon?.52:isPowderCloud?.30:.17)+Math.random()*(chip?.32:isPowderCloud?.24:.144);
         const tangent=along*momentum+crossSlope*side*outSpeed;
+        const vertBoost = isPowderCloud
+          ? (bowWave ? 0.96 : 1.06)
+          : (clump ? (.86 + .25*pow) : chip ? 1.38 : ribbon ? .62 : .72);
         pVel.set(
           riderVel.x*momentum + right.x*side*outSpeed,
-          .18+(.16+Math.random()**1.72)*(.62+shearHeight)*(.68+.53*speedFraction)*bed*
-            (clump?.86:chip?1.43:ribbon?.58:.76),
+          .18 + (.16+Math.random()**1.72)*(.58+shearHeight)*(.65+.50*speedFraction)*bed*vertBoost,
           riderVel.z*momentum + right.z*side*outSpeed
         );
-        const diameter=clump?.05+Math.random()**2.64*.034:
-          chip?.0046+Math.random()**1.78*.023:ribbon?.095+Math.random()*.041:
-          .146+Math.random()**1.4*(.15+.24*backwash*bed);
-        this.spawnParticle(pPos,pVel,diameter,
-          chip ? .26+Math.random()*.36 : ribbon?.23+Math.random()*.15:.47+Math.random()*.48,age,tangent);
+        const diameter = clump
+          ? (.052 + Math.random()**2.2 * (.032 + .026*pow))
+          : chip
+          ? (.0050 + Math.random()**1.75 * .024)
+          : ribbon
+          ? (.096 + Math.random() * .042)
+          : isPowderCloud
+          ? (.24 + Math.random()**1.2 * (.18 + .16*backwash*pow))
+          : (.142 + Math.random()**1.4 * (.13 + .18*backwash));
+        const life = chip
+          ? (.24 + Math.random()*.32)
+          : ribbon
+          ? (.24 + Math.random()*.16)
+          : isPowderCloud
+          ? (.56 + Math.random()*.48)
+          : (.42 + Math.random()*.38);
+        this.spawnParticle(pPos,pVel,diameter,life,age,tangent);
       }
 
       if (grinding) this.tracks.break();
-      else this.tracks.stamp(riderPos, headingRad, style, Math.min(1, intensity),edgeAngle,leftSki,rightSki);
+      else this.tracks.stamp(riderPos, headingRad, style, Math.min(1, intensity + 0.35 * pow), edgeAngle, leftSki, rightSki, pow);
     } else {
       this.tracks.break();
     }

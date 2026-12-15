@@ -37,7 +37,7 @@ export class SnowImprint{
     this.field.needsUpdate=true;
   }
   stamp(x:number,z:number,rx:number,rz:number,ski:boolean,left:number,right:number,
-      edge:number,slip:number,load:number,join:boolean){
+      edge:number,slip:number,load:number,join:boolean,powderDepth=0){
     const n=this.size,mask=n-1,a=this.pixels,S=1/this.pitch;
     const X=Math.floor(x*S)-n/2,Z=Math.floor(z*S)-n/2;
     const dx=X-this.x0,dz=Z-this.z0;
@@ -53,23 +53,24 @@ export class SnowImprint{
     }
     this.x0=X;this.z0=Z;
     this.origin.set((X+n/2)/S,(Z+n/2)/S,S/n);
+    const pow=Math.min(1,Math.max(0,powderDepth));
     const bite=Math.tanh(edge*3.36);
     const shear=Math.min(1,slip*3.35);
     const powder=looseSnow(x,z);
-    // Fully weighted edges compress even wind-packed patches. Snow
-    // variation matters most when the base is flat and almost unloaded.
+    // Fully weighted edges compress even wind-packed patches. Off-piste deep
+    // powder yields much wider and deeper even when gliding flat!
     const packed=(powder-.5)*(1-.92*load);
-    const spread=((ski?.048:.108)*(1-.81*Math.abs(bite))+shear*(ski?.069:.143))*(1+.85*packed);
+    const spread=((ski?.052:.116)*(1-.76*Math.abs(bite))+shear*(ski?.074:.152))*(1+.82*packed)*(1+.92*pow);
     const radius=spread*S;
     for(let i=0;i<(ski?2:1);i++){
       const across=(ski?(i?right:left):0)+(ski?.04:.105)*bite;
       const u=(x+rx*across)*S-.5,v=(z+rz*across)*S-.5;
-      const weight=Math.min(1,(.23+load*.58+Math.abs(bite)*.37+(ski?(i?-1:1)*bite*.32:0))*(1+1.09*packed));
+      const weight=Math.min(1,((.30+load*.58+Math.abs(bite)*.37+(ski?(i?-1:1)*bite*.32:0))*(1+.85*packed)+.42*pow));
       if(join){
         const wx=this.ends[i*2],wz=this.ends[i*2+1];
         const ax=u-wx,az=v-wz;
         const last=this.previousPressure[i],base=this.previousRadius;
-        const r=Math.max(radius,base)*1.57+2+3.4*Math.abs(bite);
+        const r=Math.max(radius,base)*(1.62+.45*pow)+2.2+3.4*Math.abs(bite);
         const lengthSq=Math.max(.00001,ax*ax+az*az);
         const x1=Math.ceil(Math.min(wx,u)-r),x2=Math.max(wx,u)+r;
         const z1=Math.ceil(Math.min(wz,v)-r),z2=Math.max(wz,v)+r;
@@ -91,9 +92,9 @@ export class SnowImprint{
 
           // The downhill lip collapses in irregular chunks and covers
           // several ribs. Keep the steel mark on the original cut line.
-          const swept=outer*(.24+.62*shear+.41*load);
+          const swept=(outer*(.24+.62*shear+.41*load)+.38*pow);
           const tumble=(.94+.74*pack)*swept;
-          const q=(distance-w)/1.42;
+          const q=(distance-w)/(1.42+.55*pow);
           const shoulder=q/(1+tumble);
           if(shoulder>1.14)continue;
           const id=(j&mask)*n+(k&mask);
@@ -104,16 +105,17 @@ export class SnowImprint{
           // snow. The fourth channel carries its load to the terrain.
           const lateral=ex*rx+ez*rz;
           const rail=Math.max(0,1-Math.abs(Math.abs(lateral)-w*.78)/1.14);
-          const hold=rail*(.59+.41*pack)*(.65+.35*Math.abs(bite))*(1-.58*outer);
-          const polish=ski?1:.47+(.32*Math.abs(bite)+.13*shear)*(.84+.53*pack);
-          const zeta=(depth*(.84+.15*pack)*polish-(.21+.69*outer)*(.98+.23*pack)*ridge)*pressure;
+          const hold=rail*(.59+.41*pack)*(.65+.35*Math.abs(bite))*(1-.58*outer)*(1-.45*pow);
+          const polish=ski?1:(.58+.38*pow)+(.30*Math.abs(bite)+.14*shear)*(.84+.45*pack);
+          const ridgeBoost=1+1.15*pow;
+          const zeta=(depth*(.88+.14*pack)*polish-(.24+.72*outer)*(.98+.23*pack)*ridge*ridgeBoost)*pressure;
           const stored=(128-(a[id]&255))/128;
           if(zeta>0?stored>=zeta:stored>0||stored<=zeta)continue;
           const bank=THREE.MathUtils.clamp((.57-shoulder)*4.7,-1,1);
-          const g=(.67*Math.max(0,1-(q+.12)**2*1.92)+(.37+.29*outer)*bank*ridge)*pressure/Math.max(.17,distance);
-          const shade=128-Math.round(zeta*121);
+          const g=(.72*(1+.35*pow)*Math.max(0,1-(q+.12)**2*1.92)+(.42+.32*outer)*ridgeBoost*bank*ridge)*pressure/Math.max(.17,distance);
+          const shade=128-Math.round(THREE.MathUtils.clamp(zeta,-1,1)*121);
           const steel=Math.round(255*pressure*hold);
-          a[id]=shade|((128+Math.round(119*g*ex))<<8)|((128+Math.round(119*g*ez))<<16)|(steel<<24);
+          a[id]=shade|((128+Math.round(THREE.MathUtils.clamp(g*ex,-1,1)*119))<<8)|((128+Math.round(THREE.MathUtils.clamp(g*ez,-1,1)*119))<<16)|(steel<<24);
         }
       }
       this.ends[2*i]=u;this.ends[2*i+1]=v;

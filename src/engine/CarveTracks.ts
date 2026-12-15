@@ -83,11 +83,11 @@ export class CarveTracks {
         diffuseColor.rgb *= .76+.26*flake.r+.26*grains;
         float breakup=smoothstep(.19,.64,grains*.55+crumble*.45);
         float crumbs=smoothstep(.36,.68,patchWear*.5+grains*.29+flake.r*.21);
-        float compact=diffuseColor.a*(.105+.62*crumbs)*(.29+.82*breakup);
-        float loose=smoothstep(1.02,1.79,diffuseColor.a+.27*(crumble-.5)+.54*(grains-.51));
-        loose*=.51+.42*flake.r;
-        diffuseColor.a=mix(min(compact,.46),loose,step(1.,diffuseColor.a))
-          *(1.-smoothstep(12.,54.,length(vViewPosition)));
+        float compact=diffuseColor.a*(.22+.64*crumbs)*(.42+.76*breakup);
+        float loose=smoothstep(1.02,1.74,diffuseColor.a+.27*(crumble-.5)+.54*(grains-.51));
+        loose*=.58+.42*flake.r;
+        diffuseColor.a=mix(min(compact,.72),loose,step(1.,diffuseColor.a))
+          *(1.-smoothstep(22.,92.,length(vViewPosition)));
       `).replace('#include <opaque_fragment>',`
         // Narrow triangles may nearly graze the camera at a high edge
         // angle. Reject non-finite samples before alpha compositing.
@@ -108,7 +108,7 @@ export class CarveTracks {
     this.mesh.geometry.setDrawRange(0,0);
   }
 
-  public stamp(p: THREE.Vector3, heading: number, style: RideStyle, load: number, edge = 0, left = -.12, right = .12) {
+  public stamp(p: THREE.Vector3, heading: number, style: RideStyle, load: number, edge = 0, left = -.12, right = .12, powderDepth = 0) {
     if (this.style !== style) this.break();
     this.style = style;
     const travel = this.last.distanceToSquared(p);
@@ -121,14 +121,15 @@ export class CarveTracks {
     const tint = this.mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
     const rx = Math.cos(heading), rz = -Math.sin(heading);
     const ski = style === 'ski';
+    const pow = THREE.MathUtils.clamp(powderDepth, 0, 1);
     const carve = Math.tanh(Math.abs(edge)*3.6);
     // A sideslip scuffs a wider patch than an edge following its own cut.
     const slip=append? Math.abs((p.x-this.last.x)*rx+(p.z-this.last.z)*rz)/stride : 0;
-    this.terrain.imprint?.stamp(p.x,p.z,rx,rz,ski,left,right,edge,slip,load,append);
+    this.terrain.imprint?.stamp(p.x,p.z,rx,rz,ski,left,right,edge,slip,load,append,pow);
     const yieldFactor=looseSnow(p.x,p.z);
     const scrape = .39*Math.sin(p.x*13.7 + p.z*21.3) + 1.22*(yieldFactor-.5);
-    const width = (ski ? .039 : .077) * (1-.8*carve) * (1+.44*scrape)
-      + Math.min(ski?.081:.174,slip*(ski?.23:.41));
+    const width = ((ski ? .044 : .086) * (1-.74*carve) * (1+.40*scrape)
+      + Math.min(ski?.088:.185,slip*(ski?.24:.42))) * (1 + .88 * pow);
     const groove = (ski ? .038 : .113) * Math.tanh(edge*4.2);
     const n = this.terrain.getNormal(p.x,p.z,this.slope,.34);
     const centre = this.terrain.getHeight(p.x,p.z);
@@ -138,7 +139,7 @@ export class CarveTracks {
       const pressure = Math.tanh(edge*4)*(ski ? j<PROFILE.length ? 1 : -1 : 0);
       const outside = Math.max(0,-fraction*Math.tanh(edge*3.1));
       const scatter = Math.sin(p.z*12.65+p.x*8.41+fraction*5.5+(j<PROFILE.length?0:4.03));
-      const plough = outside*(.011+.062*load+.076*slip)*(.39+1.21*yieldFactor)*(1+.71*scatter);
+      const plough = outside*(.014+.068*load+.082*slip+.065*pow)*(.42+1.15*yieldFactor)*(1+.65*scatter);
       const across = fraction*(width*(1+.29*pressure+.23*scatter)+plough);
       const offset = ski ? (j < PROFILE.length ? left : right) + groove*.65 + across :
         j < PROFILE.length ? groove + across : 0;
@@ -147,13 +148,12 @@ export class CarveTracks {
       // under the outside ski, leaving a broken stroke behind the rider.
       const bed = followsSnow ? this.terrain.getHeight(x,z) :
         p.y - (n.x*rx + n.z*rz)*offset / Math.max(.25,n.y);
-      const height = bed + ridge*(1+.54*load+.35*scrape+.44*outside)*(1+.24*scatter);
+      // Deep off-piste powder pushes up taller fluffy side banks along the carved trench!
+      const height = bed + ridge*(1+.58*load+.35*scrape+.46*outside+1.55*pow)*(1+.24*scatter);
       const a = start+j, b = a+ROW, k = j*6;
-      // Most of the flat running surface only polishes the base.
-      // Concentrate opaque deposits along the loaded lip, with gaps
-      // over hard patches where the blade displaces little snow.
-      const alpha=PROFILE[j%PROFILE.length][4]*(ski?.72:.68)*THREE.MathUtils.clamp(
-        .51+.47*pressure+.39*scatter+.62*scrape+.28*load+.42*outside+.69*slip,.06,1.32)*THREE.MathUtils.smoothstep(this.runLength,0,4);
+      // Visible pressed carve rails on groomed corduroy & bold thick trenches in off-piste powder!
+      const alpha=PROFILE[j%PROFILE.length][4]*(ski?.86:.84)*THREE.MathUtils.clamp(
+        .64+.46*pressure+.32*scatter+.52*scrape+.32*load+.42*outside+.65*slip+.42*pow,.18,1.42)*THREE.MathUtils.smoothstep(this.runLength,0,2.5);
       if (append) {
         tint.setW(a,this.coverage[j]);
         tint.setW(b,alpha);
@@ -164,9 +164,9 @@ export class CarveTracks {
       this.edge[k] = x;
       this.edge[k+1] = height;
       this.edge[k+2] = z;
-      this.edge[k+3] = n.x + rx*tilt;
+      this.edge[k+3] = n.x + rx*tilt*(1+.55*pow);
       this.edge[k+4] = n.y;
-      this.edge[k+5] = n.z + rz*tilt;
+      this.edge[k+5] = n.z + rz*tilt*(1+.55*pow);
       if (append) {
         this.position.setXYZ(b,x,height,z);
         this.normal.setXYZ(b,this.edge[k+3],n.y,this.edge[k+5]);
@@ -174,13 +174,13 @@ export class CarveTracks {
     }
     // The edge throws fragments up and away from the cut. A few lumps
     // settle along the weighted ski or the downhill edge of the board.
-    // Store these in the same ring as the scraped snow, with no extra draw.
+    // In thick powder, larger fluffy snow pillows roll off the trench walls!
     if(append){
       const side=edge<0?1:-1;
       const outer=ski?(side<0?left:right):0;
       const bed=outer+groove*(ski?.65:1);
-      const bite=Math.min(1,load*.42+slip*1.41+carve*.69);
-      const weight=THREE.MathUtils.smoothstep(bite,.09,.83);
+      const bite=Math.min(1,load*.45+slip*1.41+carve*.69+.48*pow);
+      const weight=THREE.MathUtils.smoothstep(bite,.08,.80);
       const base=Math.imul(Math.floor(p.x*53),2654435761)^Math.imul(Math.floor(p.z*53),1597334677);
       for(let m=0;m<LUMPS;m++){
         const seed=base+11*m;
@@ -188,11 +188,11 @@ export class CarveTracks {
         const t=variation(seed+2);
         const theta=variation(seed+3)*6.283185;
         const cx=Math.cos(theta),cz=Math.sin(theta);
-        const offset=bed+side*(width*(.68+.77*variation(seed+4))+(.006+.18*scatter*scatter)*bite);
+        const offset=bed+side*(width*(.68+.77*variation(seed+4))+(.008+.22*scatter*scatter)*bite);
         const x=THREE.MathUtils.lerp(this.last.x,p.x,t)+rx*offset;
         const z=THREE.MathUtils.lerp(this.last.z,p.z,t)+rz*offset;
         const h=this.terrain.getHeight(x,z);
-        const radius=weight*(.011+.061*pack*pack)*(.49+.34*yieldFactor+.45*variation(seed+5));
+        const radius=weight*(.014+.068*pack*pack)*(.52+.34*yieldFactor+.45*variation(seed+5))*(1+.85*pow);
         for(let j=0;j<5;j++){
           const k=start+ROW*2+5*m+j;
           const sx=RIM_X[j]*cx-RIM_Z[j]*cz,sz=RIM_Z[j]*cx+RIM_X[j]*cz;

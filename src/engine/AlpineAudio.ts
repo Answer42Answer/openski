@@ -402,17 +402,17 @@ export class AlpineAudio {
     const baseGlide = sNorm * 0.115;
     const dynamicScrape = sNorm * activeEdge * 0.82;
 
-    const groomedShare = offPiste ? 0.24 : 1.0;
-    const powderShare = offPiste ? 1.15 : 0.28 + brakeIntensity * 0.55;
+    const groomedShare = offPiste ? 0.12 : 1.0;
+    const powderShare = offPiste ? 1.48 : 0.22 + brakeIntensity * 0.50;
 
     const targetCarve = grinding ? 0.0 : (baseGlide + dynamicScrape) * groomedShare;
-    const targetPowder = grinding ? 0.0 : (baseGlide * 0.72 + dynamicScrape * 0.92) * powderShare;
+    const targetPowder = grinding ? 0.0 : (baseGlide * 0.85 + dynamicScrape * 0.98) * powderShare;
 
     this.carveGain.gain.setTargetAtTime(targetCarve, now, 0.04);
-    this.carveFilter.frequency.setTargetAtTime(980 + carveIntensity * 780 + brakeIntensity * 1250, now, 0.045);
+    this.carveFilter.frequency.setTargetAtTime(1040 + carveIntensity * 820 + brakeIntensity * 1280, now, 0.045);
 
     this.powderGain.gain.setTargetAtTime(targetPowder, now, 0.05);
-    this.powderFilter.frequency.setTargetAtTime(offPiste ? 380 + sNorm * 220 : 460 + brakeIntensity * 280, now, 0.055);
+    this.powderFilter.frequency.setTargetAtTime(offPiste ? 290 + sNorm * 210 : 480 + brakeIntensity * 280, now, 0.055);
 
     this.grindGain.gain.setTargetAtTime(grinding ? 0.52 * Math.max(0.35, sNorm) : 0.0, now, 0.03);
   }

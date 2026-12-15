@@ -88,6 +88,8 @@ export class SkiPhysics {
   private cruisePhase = 0;
   public lastSlopeChangeRate = 0;
   public airHeight = 0;
+  /** Smooth 0..1 deep off-piste powder factor (0 = groomed corduroy piste, 1 = deep fluffy backcountry snowpack) */
+  public powderDepth = 0;
   private normalTmp = new THREE.Vector3(0, 1, 0);
   private gravity = 13.6; // Crisp realistic alpine gravity (eliminates floaty moon jumps!)
   private crowdCollider: ((pos: THREE.Vector3, vel: THREE.Vector3, airH: number) => SkierCollisionResult) | null = null;
@@ -500,6 +502,8 @@ export class SkiPhysics {
     const normal = this.terrain.getNormal(this.pos.x, this.pos.z, this.normalTmp, inHalfpipeNow ? 0.75 : 2.2);
     const pisteMask = this.terrain.samplePisteMask(this.pos.x, this.pos.z);
     const onPiste = pisteMask > 0.12 || inHalfpipeNow;
+    const rawPowder = inHalfpipeNow ? 0 : THREE.MathUtils.clamp(1.0 - pisteMask * 2.1, 0, 1);
+    this.powderDepth = THREE.MathUtils.lerp(this.powderDepth, rawPowder, Math.min(1, safeDt * 6.5));
     const isSki = this.style === 'ski';
     const isFreestyle = this.technique === 'freestyle';
 
@@ -717,15 +721,17 @@ export class SkiPhysics {
 
     // 3. STEERING, CARVING & AERIAL FLIP/SPIN ROTATIONS
     const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
-    // Progressive, non-twitchy alpine carving turn rate (prevents abrupt A/D snapping & camera dizziness!)
-    const turnRate = (isSki ? 1.42 : 1.28) * (isFreestyle ? 1.12 : 1.0);
-    const baseSnowFriction = isSki
-      ? (onPiste ? 0.022 : 0.048)
-      : (onPiste ? 0.026 : 0.030); // snowboard glides smoothly through backcountry powder!
+    const pow = this.powderDepth;
+    // Progressive, non-twitchy alpine carving turn rate (silky floaty arcs in deep off-piste powder!)
+    const turnRate = (isSki ? 1.42 : 1.28) * (isFreestyle ? 1.12 : 1.0) * (1.0 - 0.14 * pow);
+    const baseSnowFriction =
+      (isSki
+        ? (onPiste ? 0.022 : 0.056)
+        : (onPiste ? 0.026 : 0.042)) + this.weatherPowderDrag * (0.35 + 0.65 * pow);
     const aeroDrag = tucking ? 0.00055 : 0.00112;
 
     const targetEdge = -steer;
-    const edgeLerpSpeed = steer !== 0 ? (isSki ? 4.6 : 4.0) : (isSki ? 5.6 : 4.8);
+    const edgeLerpSpeed = (steer !== 0 ? (isSki ? 4.6 : 4.0) : (isSki ? 5.6 : 4.8)) * (1.0 - 0.24 * pow);
     this.edgeAngle = THREE.MathUtils.lerp(this.edgeAngle, targetEdge, Math.min(1, safeDt * edgeLerpSpeed));
 
     if (!this.airborne) {
@@ -811,7 +817,7 @@ export class SkiPhysics {
         // Weighty ~0.52s full crouch-and-coil charge (quick tap still triggers crisp small hop!)
         this.ollieCharge = Math.min(1.0, this.ollieCharge + safeDt * 1.95);
       } else if (this.prevJumpHeld && this.ollieCharge > 0.02) {
-        triggerJumpPower = (isFreestyle ? 3.2 : 2.75) + this.ollieCharge * (isFreestyle ? 1.85 : 1.45);
+        triggerJumpPower = ((isFreestyle ? 3.2 : 2.75) + this.ollieCharge * (isFreestyle ? 1.85 : 1.45)) * (1.0 - 0.14 * pow);
         this.ollieCharge = 0;
       } else {
         this.ollieCharge = Math.max(0, this.ollieCharge - safeDt * 6);
@@ -897,14 +903,15 @@ export class SkiPhysics {
         const vFwd = this.vel.x * fwd.x + this.vel.z * fwd.z;
         const vLat = this.vel.x * right.x + this.vel.z * right.z;
 
-        const edgeGrip = braking > 0.1 ? 2.0 : isFreestyle ? 4.6 : isSki ? 7.6 : 6.0;
+        // Deep off-piste powder softens lateral bite into creamy, surfy float turns (vs crisp rail-locked corduroy!)
+        const edgeGrip = (braking > 0.1 ? 2.0 : isFreestyle ? 4.6 : isSki ? 7.6 : 6.0) * (1.0 - 0.42 * pow);
         const newLat = vLat * Math.exp(-edgeGrip * safeDt);
-        const carveBoost = Math.abs(vLat - newLat) * (braking > 0.1 ? 0.0 : isFreestyle ? 0.18 : 0.30);
+        const carveBoost = Math.abs(vLat - newLat) * (braking > 0.1 ? 0.0 : (isFreestyle ? 0.18 : 0.30) * (1.0 - 0.45 * pow));
 
         let newFwd = vFwd + carveBoost;
         const speedNow = Math.hypot(newFwd, newLat);
-        const carveDrag = Math.abs(this.edgeAngle) * (this.technique === 'carve' ? 0.024 : 0.036);
-        const brakeDecel = braking * (isSki ? 14.0 : 16.5);
+        const carveDrag = Math.abs(this.edgeAngle) * (this.technique === 'carve' ? 0.024 : 0.036) * (1.0 + 0.65 * pow);
+        const brakeDecel = braking * (isSki ? 14.0 : 16.5) * (1.0 + 0.22 * pow);
         this.poleElapsed += safeDt;
         // Rhythmic Double-Poling Propulsion for Skiers accelerating on flat/gentle snow (< 16.5 m/s)
         const polingThrust =
@@ -1107,6 +1114,9 @@ export class SkiPhysics {
           }
           // Soften knee shock on clean angled transition re-entry
           this.landingImpact *= 0.65;
+        } else if (pow > 0.15) {
+          // Thick fluffy off-piste powder cushions jump landings like a pillow!
+          this.landingImpact *= 1.0 - 0.38 * pow;
         }
 
         // Evaluate Landing Quality & Award Trick Score (only wipe out if genuinely landing inverted > 79°!)

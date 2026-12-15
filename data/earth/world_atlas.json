@@ -38,22 +38,23 @@
       "name": "日本",
       "en": "Japan",
       "continent": "亚洲",
-      "status": "planned",
+      "status": "lit",
       "lat": 38.5,
       "lon": 138.2,
-      "cameraAlt": 2.45,
-      "mountainRanges": "北海道羊蹄山 · 日本北阿尔卑斯 · 志贺高原",
-      "peakElevation": 2307,
+      "cameraAlt": 2.38,
+      "mountainRanges": "北海道羊蹄山 · 日本北阿尔卑斯 · 志贺高原 · 藏王连峰",
+      "peakElevation": 2000,
       "season": "12月 — 次年5月",
-      "tagline": "世界闻名的 JAPOW 深粉雪天堂，涵盖北海道二世谷、留寿都、富良野及本州白马八方尾根与志贺高原。",
+      "tagline": "世界闻名的 JAPOW 深粉雪天堂，已全量实景建模北海道二世谷/留寿都/富良野/喜乐乐/星野，长野白马/志贺高原/野泽温泉，以及妙高/藏王树冰/安比高原 12 座世界名场。",
       "flagshipPreview": [
         "二世谷 Niseko",
         "白马八方尾根",
         "留寿都 Rusutsu",
-        "志贺高原",
-        "富良野"
+        "藏王温泉 · 树冰",
+        "富良野 Furano",
+        "志贺高原"
       ],
-      "activeResortCount": 0,
+      "activeResortCount": 12,
       "regionCount": 3
     },
     {

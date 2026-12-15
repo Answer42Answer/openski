@@ -1,0 +1,24 @@
+{
+  "雪场": "白马五龙 & 47 滑雪场",
+  "英文名": "Hakuba Goryu & Hakuba47",
+  "地区": "长野县 · 白马村",
+  "数据时点": "2026-12-15T15:04:21Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (1025x1025, 6400m) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "官方参考": [
+    "https://www.hakubaescal.com/"
+  ],
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 32,
+    "lifts": {
+      "gondola": 2,
+      "chair_lift": 15
+    },
+    "buildings": 220,
+    "roads": 120,
+    "rivers": 35,
+    "landmarks": 22
+  },
+  "冬季落日方位": "西偏南 (WSW) 237.4° (36.66°N 球面天文模型)"
+}

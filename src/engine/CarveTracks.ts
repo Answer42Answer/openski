@@ -5,18 +5,21 @@ import { looseSnow } from './SnowImprint';
 import type { RideStyle } from '../types';
 
 // Signed width, 3D snowbank ridge height (m), 3D normal tilt, linear tint, volumetric coverage.
-// Sculpted 3D cross-section: seamless skirt -> thick sunlit snow wall crest -> steep inner trench cliff -> concave trough!
+// Soft rounded 8-point U-channel cross-section: seamless skirt -> rounded broad pillow crest (2 pts!) -> smooth inner curve -> trough!
+// Eliminates sharp single-vertex knife-edge ridges in deep off-piste powder.
 const PROFILE = [
-  [-1.65, .002, -.38, .92, 0],
-  [-1.06, .048, -.28, 1.04, .92],
-  [-.62,  .006,  .58, .54, .74],
-  [ .52,  .006, -.58, .56, .72],
-  [ 1.06, .048,  .28, 1.04, .92],
-  [ 1.65, .002,  .38, .92, 0],
+  [-1.78, .002, -.24, .94, 0],
+  [-1.24, .034, -.16, 1.03, .88],
+  [-.92,  .036,  .12, .98, .90],
+  [-.56,  .005,  .42, .56, .74],
+  [ .48,  .005, -.42, .58, .72],
+  [ .92,  .036, -.12, .98, .90],
+  [ 1.24, .034,  .16, 1.03, .88],
+  [ 1.78, .002,  .24, .94, 0],
 ];
 const SEGMENTS = 384;
 const ROW = PROFILE.length * 2;
-const LUMPS = 5;
+const LUMPS = 3;
 const STRIDE = ROW * 2 + LUMPS * 5;
 const INDICES = (PROFILE.length - 1) * 12 + LUMPS * 12;
 // Integer avalanche, independent of gameplay, particle and crowd RNG.
@@ -139,9 +142,11 @@ export class CarveTracks {
       const [fraction, ridge, tilt] = PROFILE[!ski && j >= PROFILE.length ? 0 : j % PROFILE.length];
       const pressure = Math.tanh(edge*4)*(ski ? j<PROFILE.length ? 1 : -1 : 0);
       const outside = Math.max(0,-fraction*Math.tanh(edge*3.1));
-      const scatter = Math.sin(p.z*12.65+p.x*8.41+fraction*5.5+(j<PROFILE.length?0:4.03));
-      const plough = outside*(.014+.068*load+.082*slip+.065*pow)*(.42+1.15*yieldFactor)*(1+.65*scatter);
-      const across = fraction*(width*(1+.29*pressure+.23*scatter)+plough);
+      // Low-frequency smooth organic swell along the snowbank (zero jagged segment-to-segment sawtooth triangles!)
+      const smoothSwell = Math.sin(p.z * 1.65 + p.x * 1.35 + fraction * 1.1 + (j < PROFILE.length ? 0 : 2.1));
+      const fineGrain = Math.sin(p.z * 5.2 + p.x * 4.1 + fraction * 2.4);
+      const plough = outside*(.014+.058*load+.068*slip+.052*pow)*(.55+.75*yieldFactor)*(1+.18*smoothSwell);
+      const across = fraction*(width*(1+.22*pressure+.09*smoothSwell)+plough);
       const offset = ski ? (j < PROFILE.length ? left : right) + groove*.65 + across :
         j < PROFILE.length ? groove + across : 0;
       const x = p.x + rx*offset, z = p.z + rz*offset;
@@ -149,15 +154,13 @@ export class CarveTracks {
       // under the outside ski, leaving a broken stroke behind the rider.
       const bed = followsSnow ? this.terrain.getHeight(x,z) :
         p.y - (n.x*rx + n.z*rz)*offset / Math.max(.25,n.y);
-      // True 3D sculpted snowbank walls: crisp 5–8 cm snow-shave ridges on groomed corduroy,
-      // and thick 13–19 cm silky rounded pillowy snow walls flanking deep off-piste powder trenches (zero sawtooth spikes!).
-      const smoothSwell = Math.sin(p.z * 2.3 + p.x * 1.9 + fraction * 1.7);
-      const wallScale = Math.min(3.2, (1 + .42*load + .20*scrape + .48*outside) * (1 + 1.85*pow));
-      const height = bed + ridge * wallScale * (1 + .07*smoothSwell);
+      // Silky, rounded pillowy 3D snow walls: 4–7 cm on groomed corduroy, 10–14 cm broad rounded banks in deep powder!
+      const wallScale = Math.min(2.85, (1 + .36*load + .14*scrape + .40*outside) * (1 + 1.55*pow));
+      const height = bed + ridge * wallScale * (1 + .06*smoothSwell);
       const a = start+j, b = a+ROW, k = j*6;
       // Solid volumetric snow banks on crests & bold dark concave trough!
       const alpha=PROFILE[j%PROFILE.length][4]*(ski?.92:.90)*THREE.MathUtils.clamp(
-        .74+.42*pressure+.26*scatter+.44*scrape+.32*load+.46*outside+.58*slip+.55*pow,.24,1.55)*THREE.MathUtils.smoothstep(this.runLength,0,1.8);
+        .74+.38*pressure+.16*fineGrain+.36*scrape+.30*load+.42*outside+.54*slip+.50*pow,.24,1.50)*THREE.MathUtils.smoothstep(this.runLength,0,1.8);
       if (append) {
         tint.setW(a,this.coverage[j]);
         tint.setW(b,alpha);
@@ -168,7 +171,7 @@ export class CarveTracks {
       this.edge[k] = x;
       this.edge[k+1] = height;
       this.edge[k+2] = z;
-      const tiltBoost = 1 + .45*pow;
+      const tiltBoost = 1 + .30*pow;
       const nx = n.x + rx*tilt*tiltBoost, nz = n.z + rz*tilt*tiltBoost;
       const nInv = 1 / Math.hypot(nx, n.y, nz);
       this.edge[k+3] = nx * nInv;
@@ -179,14 +182,13 @@ export class CarveTracks {
         this.normal.setXYZ(b,this.edge[k+3],this.edge[k+4],this.edge[k+5]);
       }
     }
-    // The edge throws chunks up and away from the cut. Soft rounded 3D snow clods settle
-    // along the weighted edge — larger pillowy snowballs in thick off-piste powder!
+    // Soft, low-profile tumbled snow crumbs along the cut (rounded, never sharp pointed pyramids!)
     if(append){
       const side=edge<0?1:-1;
       const outer=ski?(side<0?left:right):0;
       const bed=outer+groove*(ski?.65:1);
-      const bite=Math.min(1,load*.45+slip*1.41+carve*.69+.55*pow);
-      const weight=THREE.MathUtils.smoothstep(bite,.06,.75);
+      const bite=Math.min(1,load*.45+slip*1.41+carve*.69+.35*pow);
+      const weight=THREE.MathUtils.smoothstep(bite,.08,.80);
       const base=Math.imul(Math.floor(p.x*53),2654435761)^Math.imul(Math.floor(p.z*53),1597334677);
       for(let m=0;m<LUMPS;m++){
         const seed=base+11*m;
@@ -194,19 +196,19 @@ export class CarveTracks {
         const t=variation(seed+2);
         const theta=variation(seed+3)*6.283185;
         const cx=Math.cos(theta),cz=Math.sin(theta);
-        const offset=bed+side*(width*(.72+.82*variation(seed+4))+(.012+.24*scatter*scatter)*bite);
+        const offset=bed+side*(width*(.82+.72*variation(seed+4))+(.010+.18*scatter*scatter)*bite);
         const x=THREE.MathUtils.lerp(this.last.x,p.x,t)+rx*offset;
         const z=THREE.MathUtils.lerp(this.last.z,p.z,t)+rz*offset;
         const h=this.terrain.getHeight(x,z);
-        const radius=weight*(.018+.068*pack*pack)*(.54+.34*yieldFactor+.42*variation(seed+5))*(1+.65*pow);
+        const radius=weight*(.012+.042*pack*pack)*(.54+.32*yieldFactor+.36*variation(seed+5))*(1+.28*pow);
         for(let j=0;j<5;j++){
           const k=start+ROW*2+5*m+j;
           const sx=RIM_X[j]*cx-RIM_Z[j]*cz,sz=RIM_Z[j]*cx+RIM_X[j]*cz;
-          const dx=sx*rx-sz*rz*(1+scatter),dz=sx*rz+sz*rx*(1+scatter);
-          const depth=j===4?.44+.32*variation(seed+6):-.06;
+          const dx=sx*rx-sz*rz*(1+.45*scatter),dz=sx*rz+sz*rx*(1+.45*scatter);
+          const depth=j===4?.26+.18*variation(seed+6):-.04;
           const dh=depth-(n.x*dx+n.z*dz)/Math.max(.25,n.y);
           this.position.setXYZ(k,x+dx*radius,h+dh*radius,z+dz*radius);
-          this.normal.setXYZ(k,n.x+.75*dx,n.y,n.z+.75*dz);
+          this.normal.setXYZ(k,n.x+.38*dx,n.y,n.z+.38*dz);
         }
       }
     }

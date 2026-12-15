@@ -581,18 +581,6 @@ export class TerrainField {
           }
         }
       }
-      // Sculpt real physical 3D undulating wind-drifted powder pillows (±0.28m) on off-piste snow slopes
-      // BEFORE PisteSurface, buildings, trees & lifts are placed -> 100% synced physics & 0.0mm clipping!
-      if (bestDistNorm > 1.32) {
-        const sp = this.sampleSplat(vx, vz);
-        const snowOpen = (1 - Math.min(1, sp[0] * 2.5)) * (1 - Math.min(1, sp[1] * 2.2)) * (1 - Math.min(1, sp[3] * 3.0));
-        if (snowOpen > 0.05) {
-          const driftBlend = THREE.MathUtils.smoothstep(bestDistNorm, 1.32, 2.05) * snowOpen;
-          const d1 = Math.sin(vx * 0.068 + vz * 0.043) * Math.cos(vx * 0.039 - vz * 0.061);
-          const d2 = Math.sin(vx * 0.145 - vz * 0.118 + d1 * 1.4);
-          newY += (d1 * 0.22 + d2 * 0.12) * driftBlend;
-        }
-      }
       if (Math.abs(newY - rawY) > 0.002) {
         pos.setY(i, newY);
         this.meshVertexHeights[i] = newY;
@@ -1020,10 +1008,10 @@ export class TerrainField {
             vec3 surfN = normalize(vWorldNorm);
             vec3 vToCam = (cameraPosition - vWorldPos) / max(camD, 0.001);
             float nDotV = max(dot(surfN, vToCam), 0.28);
-            // Tangent-plane ray direction going INTO the snowpack away from camera
+            // Tangent-plane ray direction going INTO the snowpack away from camera (smoothly capped for zero grazing tearing!)
             vec2 rayDirXZ = (-vToCam.xz + surfN.xz * dot(vToCam, surfN)) / nDotV;
             float rayLen = length(rayDirXZ);
-            if (rayLen > 2.6) rayDirXZ *= 2.6 / rayLen;
+            if (rayLen > 1.85) rayDirXZ *= 1.85 / rayLen;
 
             float pomPiste = smoothstep(0.18, 0.62, pisteMask);
             float pomPow = 1.0 - pomPiste;
@@ -1034,13 +1022,13 @@ export class TerrainField {
 
             // Physical snow relief thickness:
             // - Groomed corduroy: 6.5 cm corrugated ridges + 13 cm carved trench depth
-            // - Off-piste deep powder: 32 cm thick billowy snow cushions + 30 cm deep powder trench!
-            float reliefDepth = (mix(0.32, 0.068, pomPiste) + nearCut * mix(0.10, 0.08, pomPiste)) * pomFade;
+            // - Off-piste deep powder: 20 cm silky rounded billowy snow cushions + 26 cm deep powder trench!
+            float reliefDepth = (mix(0.20, 0.065, pomPiste) + nearCut * mix(0.08, 0.075, pomPiste)) * pomFade;
             vec2 driftShift1 = vec2(nMacro * 0.9, -nMacro * 0.7);
             vec2 driftShift2 = vec2(nMid * 0.6, nMacro * 0.5);
             vec2 maxOff = rayDirXZ * reliefDepth;
 
-            const int POM_STEPS = ${this.mobilePerf ? 4 : 6};
+            const int POM_STEPS = ${this.mobilePerf ? 5 : 8};
             float layerStep = 1.0 / float(POM_STEPS);
             float curLayer = 1.0;
             float prevLayer = 1.0;
@@ -1054,9 +1042,9 @@ export class TerrainField {
               curLayer = 1.0 - frac;
               curOff = maxOff * frac;
               vec2 pXZ = vWorldPos.xz + curOff;
-              // Evaluate unified 3D snow heightfield (0 = trough bottom, 1 = snow crest)
-              float hPow = 0.62 * powderPillowH(pXZ * 0.38 + driftShift1)
-                         + 0.38 * powderPillowH(pXZ * 1.15 - driftShift2);
+              // Evaluate smooth rounded 3D snow heightfield (0 = trough bottom, 1 = snow crest)
+              float hPow = 0.68 * powderPillowH(pXZ * 0.34 + driftShift1)
+                         + 0.32 * powderPillowH(pXZ * 0.78 - driftShift2);
               float sLat = signedLat + dot(curOff, trailPerp);
               float cWave = sin(sLat * 58.0);
               float hCord = 0.5 + 0.5 * sign(cWave) * pow(max(abs(cWave), 0.0001), 0.78);
@@ -1065,7 +1053,7 @@ export class TerrainField {
                 vec4 cf = texture2D(uCutMap, pXZ * uCutOrigin.z);
                 float gCut = (0.50196 - cf.r) * 2.0 * nearCut;
                 // Carve deeply DOWN into the snowpack where gCut > 0, and pile snow UP on lips where gCut < 0!
-                hSnow = clamp(hSnow - max(0.0, gCut) * mix(0.78, 0.62, pomPiste) + max(0.0, -gCut) * 0.32, 0.0, 1.0);
+                hSnow = clamp(hSnow - max(0.0, gCut) * mix(0.75, 0.62, pomPiste) + max(0.0, -gCut) * 0.28, 0.0, 1.0);
               }
               if (hSnow >= curLayer || stepIdx == POM_STEPS) {
                 float dAfter = hSnow - curLayer;
@@ -1088,14 +1076,14 @@ export class TerrainField {
             if (uSunDir.y > 0.04 && uNightFactor < 0.85) {
               vec2 sunRayXZ = uSunDir.xz / max(uSunDir.y, 0.26);
               float sLen = length(sunRayXZ);
-              if (sLen > 3.2) sunRayXZ *= 3.2 / sLen;
+              if (sLen > 3.0) sunRayXZ *= 3.0 / sLen;
               float occ = 0.0;
               for (int sh = 1; sh <= 2; sh++) {
                 float sf = float(sh) * 0.44;
                 vec2 sOff = sunRayXZ * reliefDepth * sf;
                 vec2 spXZ = snowXZ + sOff;
-                float shPow = 0.62 * powderPillowH(spXZ * 0.38 + driftShift1)
-                            + 0.38 * powderPillowH(spXZ * 1.15 - driftShift2);
+                float shPow = 0.68 * powderPillowH(spXZ * 0.34 + driftShift1)
+                            + 0.32 * powderPillowH(spXZ * 0.78 - driftShift2);
                 float shLat = hitLat + dot(sOff, trailPerp);
                 float shWave = sin(shLat * 58.0);
                 float shCord = 0.5 + 0.5 * sign(shWave) * pow(max(abs(shWave), 0.0001), 0.78);
@@ -1103,18 +1091,18 @@ export class TerrainField {
                 if (nearCut > 0.01) {
                   vec4 scf = texture2D(uCutMap, spXZ * uCutOrigin.z);
                   float sg = (0.50196 - scf.r) * 2.0 * nearCut;
-                  shH = clamp(shH - max(0.0, sg) * mix(0.78, 0.62, pomPiste) + max(0.0, -sg) * 0.32, 0.0, 1.0);
+                  shH = clamp(shH - max(0.0, sg) * mix(0.75, 0.62, pomPiste) + max(0.0, -sg) * 0.28, 0.0, 1.0);
                 }
-                occ = max(occ, (shH - (hitH + sf * 0.62)) * (1.85 / float(sh)));
+                occ = max(occ, (shH - (hitH + sf * 0.62)) * (1.75 / float(sh)));
               }
-              snowSelfShadow = 1.0 - clamp(occ, 0.0, 1.0) * pomFade * (0.48 + 0.14 * pomPow) * (1.0 - uNightFactor * 0.85);
+              snowSelfShadow = 1.0 - clamp(occ, 0.0, 1.0) * pomFade * (0.46 + 0.14 * pomPow) * (1.0 - uNightFactor * 0.85);
             }
           }
 
           // 1. OFF-PISTE FLUFFY ALTAY POWDER ("蓬松厚实野雪"): deep 2-octave billowy snow cushions & soft drifted pillows!
           float pNearFade = 1.0 - smoothstep(18.0, 96.0, camD);
-          float pPillowBroad = powderPillowH(snowXZ * 0.38 + vec2(nMacro * 0.9, -nMacro * 0.7));
-          float pPillowSmall = powderPillowH(snowXZ * 1.15 - vec2(nMid * 0.6, nMacro * 0.5));
+          float pPillowBroad = powderPillowH(snowXZ * 0.34 + vec2(nMacro * 0.9, -nMacro * 0.7));
+          float pPillowSmall = powderPillowH(snowXZ * 0.78 - vec2(nMid * 0.6, nMacro * 0.5));
           float pPillowMid = mix(0.5, flakeField.y, pNearFade);
           float pPillow = mix(pPillowBroad, pPillowSmall * 0.6 + pPillowMid * 0.4, 0.58 * pNearFade);
           float pMicroGrain = mix(.5, pPillowMid, 1. - smoothstep(8., 38., camD));
@@ -1387,16 +1375,16 @@ export class TerrainField {
             worldBump += vec3(trailPerp.x, 0.0, trailPerp.y) * ribGrad;
           }
 
-          // 2) Off-Piste Thick Billowy Snow-Pillow 3D Normal Perturbation (2-octave soft drifted cushions at POM snowXZ!)
+          // 2) Off-Piste Thick Billowy Snow-Pillow 3D Normal Perturbation (smooth rounded cushions at POM snowXZ!)
           if (powderMask > 0.02 && pNearFade > 0.01) {
             float pH0 = pPillowBroad;
-            float pHx = powderPillowH((snowXZ + vec2(0.85, 0.0)) * 0.38 + vec2(nMacro * 0.9, -nMacro * 0.7));
-            float pHz = powderPillowH((snowXZ + vec2(0.0, 0.85)) * 0.38 + vec2(nMacro * 0.9, -nMacro * 0.7));
-            float pSx = powderPillowH((snowXZ + vec2(0.32, 0.0)) * 1.15 - vec2(nMid * 0.6, nMacro * 0.5));
-            float pSz = powderPillowH((snowXZ + vec2(0.0, 0.32)) * 1.15 - vec2(nMid * 0.6, nMacro * 0.5));
-            vec2 pillowGrad = vec2(pH0 - pHx, pH0 - pHz) * 3.4 + vec2(pPillowSmall - pSx, pPillowSmall - pSz) * 1.85;
+            float pHx = powderPillowH((snowXZ + vec2(0.85, 0.0)) * 0.34 + vec2(nMacro * 0.9, -nMacro * 0.7));
+            float pHz = powderPillowH((snowXZ + vec2(0.0, 0.85)) * 0.34 + vec2(nMacro * 0.9, -nMacro * 0.7));
+            float pSx = powderPillowH((snowXZ + vec2(0.42, 0.0)) * 0.78 - vec2(nMid * 0.6, nMacro * 0.5));
+            float pSz = powderPillowH((snowXZ + vec2(0.0, 0.42)) * 0.78 - vec2(nMid * 0.6, nMacro * 0.5));
+            vec2 pillowGrad = vec2(pH0 - pHx, pH0 - pHz) * 3.1 + vec2(pPillowSmall - pSx, pPillowSmall - pSz) * 1.35;
             worldBump += vec3(pillowGrad.x, 0.0, pillowGrad.y) * powderMask * pNearFade * (1.0 - 0.65 * compress);
-            worldBump += vec3(powderScan.r-.5,0.,.5-powderScan.g)*powderMask*pNearFade*.95*(1.0 - 0.5 * compress);
+            worldBump += vec3(powderScan.r-.5,0.,.5-powderScan.g)*powderMask*pNearFade*.88*(1.0 - 0.5 * compress);
           }
 
           // 3) Mid-to-Far Surrounding Mountain Crag, Couloir & Wind-Sculpted Ridge Normal Relief (40m..6500m!)

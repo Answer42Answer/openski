@@ -4,18 +4,19 @@ import type { TerrainField } from './TerrainField';
 import { looseSnow } from './SnowImprint';
 import type { RideStyle } from '../types';
 
-// Signed width, ridge height (m), normal tilt, linear tint, coverage.
+// Signed width, 3D snowbank ridge height (m), 3D normal tilt, linear tint, volumetric coverage.
+// Sculpted 3D cross-section: seamless skirt -> thick sunlit snow wall crest -> steep inner trench cliff -> concave trough!
 const PROFILE = [
-  [-1.4, .002, -.14, .88, 0],
-  [-1,   .015,  .05, .95, .75],
-  [-.69, .004,  .15, .63, .56],
-  [ .46, .004, -.17, .65, .53],
-  [ 1,   .015, -.05, .95, .75],
-  [ 1.4, .002,  .14, .88, 0],
+  [-1.65, .002, -.38, .92, 0],
+  [-1.06, .048, -.28, 1.04, .92],
+  [-.62,  .006,  .58, .54, .74],
+  [ .52,  .006, -.58, .56, .72],
+  [ 1.06, .048,  .28, 1.04, .92],
+  [ 1.65, .002,  .38, .92, 0],
 ];
 const SEGMENTS = 384;
 const ROW = PROFILE.length * 2;
-const LUMPS = 3;
+const LUMPS = 5;
 const STRIDE = ROW * 2 + LUMPS * 5;
 const INDICES = (PROFILE.length - 1) * 12 + LUMPS * 12;
 // Integer avalanche, independent of gameplay, particle and crowd RNG.
@@ -83,11 +84,11 @@ export class CarveTracks {
         diffuseColor.rgb *= .76+.26*flake.r+.26*grains;
         float breakup=smoothstep(.19,.64,grains*.55+crumble*.45);
         float crumbs=smoothstep(.36,.68,patchWear*.5+grains*.29+flake.r*.21);
-        float compact=diffuseColor.a*(.22+.64*crumbs)*(.42+.76*breakup);
-        float loose=smoothstep(1.02,1.74,diffuseColor.a+.27*(crumble-.5)+.54*(grains-.51));
-        loose*=.58+.42*flake.r;
-        diffuseColor.a=mix(min(compact,.72),loose,step(1.,diffuseColor.a))
-          *(1.-smoothstep(22.,92.,length(vViewPosition)));
+        float compact=diffuseColor.a*(.34+.62*crumbs)*(.54+.66*breakup);
+        float loose=smoothstep(1.01,1.62,diffuseColor.a+.25*(crumble-.5)+.48*(grains-.51));
+        loose*=.72+.30*flake.r;
+        diffuseColor.a=mix(min(compact,.88),min(loose,.96),step(1.,diffuseColor.a))
+          *(1.-smoothstep(24.,96.,length(vViewPosition)));
       `).replace('#include <opaque_fragment>',`
         // Narrow triangles may nearly graze the camera at a high edge
         // angle. Reject non-finite samples before alpha compositing.
@@ -148,12 +149,15 @@ export class CarveTracks {
       // under the outside ski, leaving a broken stroke behind the rider.
       const bed = followsSnow ? this.terrain.getHeight(x,z) :
         p.y - (n.x*rx + n.z*rz)*offset / Math.max(.25,n.y);
-      // Deep off-piste powder pushes up taller fluffy side banks along the carved trench!
-      const height = bed + ridge*(1+.58*load+.35*scrape+.46*outside+1.55*pow)*(1+.24*scatter);
+      // True 3D sculpted snowbank walls: crisp 5–8 cm snow-shave ridges on groomed corduroy,
+      // and thick 13–19 cm silky rounded pillowy snow walls flanking deep off-piste powder trenches (zero sawtooth spikes!).
+      const smoothSwell = Math.sin(p.z * 2.3 + p.x * 1.9 + fraction * 1.7);
+      const wallScale = Math.min(3.2, (1 + .42*load + .20*scrape + .48*outside) * (1 + 1.85*pow));
+      const height = bed + ridge * wallScale * (1 + .07*smoothSwell);
       const a = start+j, b = a+ROW, k = j*6;
-      // Visible pressed carve rails on groomed corduroy & bold thick trenches in off-piste powder!
-      const alpha=PROFILE[j%PROFILE.length][4]*(ski?.86:.84)*THREE.MathUtils.clamp(
-        .64+.46*pressure+.32*scatter+.52*scrape+.32*load+.42*outside+.65*slip+.42*pow,.18,1.42)*THREE.MathUtils.smoothstep(this.runLength,0,2.5);
+      // Solid volumetric snow banks on crests & bold dark concave trough!
+      const alpha=PROFILE[j%PROFILE.length][4]*(ski?.92:.90)*THREE.MathUtils.clamp(
+        .74+.42*pressure+.26*scatter+.44*scrape+.32*load+.46*outside+.58*slip+.55*pow,.24,1.55)*THREE.MathUtils.smoothstep(this.runLength,0,1.8);
       if (append) {
         tint.setW(a,this.coverage[j]);
         tint.setW(b,alpha);
@@ -164,23 +168,25 @@ export class CarveTracks {
       this.edge[k] = x;
       this.edge[k+1] = height;
       this.edge[k+2] = z;
-      this.edge[k+3] = n.x + rx*tilt*(1+.55*pow);
-      this.edge[k+4] = n.y;
-      this.edge[k+5] = n.z + rz*tilt*(1+.55*pow);
+      const tiltBoost = 1 + .45*pow;
+      const nx = n.x + rx*tilt*tiltBoost, nz = n.z + rz*tilt*tiltBoost;
+      const nInv = 1 / Math.hypot(nx, n.y, nz);
+      this.edge[k+3] = nx * nInv;
+      this.edge[k+4] = n.y * nInv;
+      this.edge[k+5] = nz * nInv;
       if (append) {
         this.position.setXYZ(b,x,height,z);
-        this.normal.setXYZ(b,this.edge[k+3],n.y,this.edge[k+5]);
+        this.normal.setXYZ(b,this.edge[k+3],this.edge[k+4],this.edge[k+5]);
       }
     }
-    // The edge throws fragments up and away from the cut. A few lumps
-    // settle along the weighted ski or the downhill edge of the board.
-    // In thick powder, larger fluffy snow pillows roll off the trench walls!
+    // The edge throws chunks up and away from the cut. Soft rounded 3D snow clods settle
+    // along the weighted edge — larger pillowy snowballs in thick off-piste powder!
     if(append){
       const side=edge<0?1:-1;
       const outer=ski?(side<0?left:right):0;
       const bed=outer+groove*(ski?.65:1);
-      const bite=Math.min(1,load*.45+slip*1.41+carve*.69+.48*pow);
-      const weight=THREE.MathUtils.smoothstep(bite,.08,.80);
+      const bite=Math.min(1,load*.45+slip*1.41+carve*.69+.55*pow);
+      const weight=THREE.MathUtils.smoothstep(bite,.06,.75);
       const base=Math.imul(Math.floor(p.x*53),2654435761)^Math.imul(Math.floor(p.z*53),1597334677);
       for(let m=0;m<LUMPS;m++){
         const seed=base+11*m;
@@ -188,19 +194,19 @@ export class CarveTracks {
         const t=variation(seed+2);
         const theta=variation(seed+3)*6.283185;
         const cx=Math.cos(theta),cz=Math.sin(theta);
-        const offset=bed+side*(width*(.68+.77*variation(seed+4))+(.008+.22*scatter*scatter)*bite);
+        const offset=bed+side*(width*(.72+.82*variation(seed+4))+(.012+.24*scatter*scatter)*bite);
         const x=THREE.MathUtils.lerp(this.last.x,p.x,t)+rx*offset;
         const z=THREE.MathUtils.lerp(this.last.z,p.z,t)+rz*offset;
         const h=this.terrain.getHeight(x,z);
-        const radius=weight*(.014+.068*pack*pack)*(.52+.34*yieldFactor+.45*variation(seed+5))*(1+.85*pow);
+        const radius=weight*(.018+.068*pack*pack)*(.54+.34*yieldFactor+.42*variation(seed+5))*(1+.65*pow);
         for(let j=0;j<5;j++){
           const k=start+ROW*2+5*m+j;
           const sx=RIM_X[j]*cx-RIM_Z[j]*cz,sz=RIM_Z[j]*cx+RIM_X[j]*cz;
           const dx=sx*rx-sz*rz*(1+scatter),dz=sx*rz+sz*rx*(1+scatter);
-          const depth=j===4?.44+.47*variation(seed+6):-.074;
+          const depth=j===4?.44+.32*variation(seed+6):-.06;
           const dh=depth-(n.x*dx+n.z*dz)/Math.max(.25,n.y);
           this.position.setXYZ(k,x+dx*radius,h+dh*radius,z+dz*radius);
-          this.normal.setXYZ(k,n.x+.8*dx,n.y,n.z+.8*dz);
+          this.normal.setXYZ(k,n.x+.75*dx,n.y,n.z+.75*dz);
         }
       }
     }

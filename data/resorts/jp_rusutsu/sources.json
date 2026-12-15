@@ -2,23 +2,23 @@
   "雪场": "留寿都滑雪度假村",
   "英文名": "Rusutsu Resort",
   "地区": "北海道 · 留寿都村",
-  "数据时点": "2026-12-15T15:02:21Z",
+  "数据时点": "2026-12-15T15:58:10Z",
   "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
-  "地形": "AWS Terrain Tiles · Terrarium Z14 (1025x1025, 7600m) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (1025x1025, 8800m) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
   "官方参考": [
     "https://rusutsu.com/"
   ],
   "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
   "线路与环境计数": {
-    "trails": 27,
+    "trails": 37,
     "lifts": {
-      "gondola": 3,
-      "chair_lift": 9
+      "gondola": 4,
+      "chair_lift": 14
     },
     "buildings": 220,
     "roads": 120,
     "rivers": 35,
-    "landmarks": 11
+    "landmarks": 12
   },
-  "冬季落日方位": "西南偏西 (SW) 233.1° (42.75°N 球面天文模型)"
+  "冬季落日方位": "西南偏西 (SW) 233.1° (42.73°N 球面天文模型)"
 }

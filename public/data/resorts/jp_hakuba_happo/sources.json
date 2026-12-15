@@ -10,10 +10,10 @@
   ],
   "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
   "线路与环境计数": {
-    "trails": 55,
+    "trails": 48,
     "lifts": {
-      "gondola": 3,
-      "chair_lift": 25
+      "gondola": 2,
+      "chair_lift": 24
     },
     "buildings": 220,
     "roads": 120,

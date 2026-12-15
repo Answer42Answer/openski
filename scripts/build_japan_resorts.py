@@ -94,9 +94,9 @@ JAPAN_RESORTS = [
         "region": "北海道粉雪圣殿",
         "mapRegion": "hokkaido",
         "mountainRange": "伊索拉山 · 东西三峰",
-        "lat": 42.7520,
-        "lon": 140.9160,
-        "worldSize": 7600,
+        "lat": 42.7280,
+        "lon": 140.9180,
+        "worldSize": 8800,
         "gridSize": 1025,
         "grade": "JAPOW 旗舰",
         "snowQuality": "北海道超轻无痕树林粉雪",
@@ -296,6 +296,158 @@ JAPAN_RESORTS = [
         "websites": ["https://www.appi.co.jp/"],
     },
 ]
+
+
+# Official resort-specific base & summit lodge names (cross-checked against official trail maps)
+JAPAN_LODGE_NAMES = {
+    "jp_niseko": ("比罗夫迎宾中心 · Mountain Center", "Grand Hirafu Base", "安努普利山顶驿站 · King Hood", "Annupuri Summit Station"),
+    "jp_rusutsu": ("留寿都度假中心 · Rusutsu Resort", "Rusutsu Resort Hotel", "伊索拉山顶展望台 · Mt. Isola", "Mt. Isola Summit 994m"),
+    "jp_furano": ("新富良野雪具中心 · Furano Ropeway", "Furano Base Station", "富良野缆车山顶站 · Kitanomine", "Furano Summit Station"),
+    "jp_kiroro": ("喜乐乐山地中心 · Mountain Center", "Kiroro Mountain Center", "朝里岳山顶爱之钟 · Asari Peak", "Asari Summit Station"),
+    "jp_tomamu": ("星野 The Tower 度假中心", "Hoshino Tomamu Resort Center", "雾冰平台 · Terrace of Frost Tree", "Unkai & Frost Terrace"),
+    "jp_hakuba_happo": ("八方亚当缆车山脚站 · Adam Base", "Happo Gondola Adam Base", "兔平露台 · Usagidaira Terrace", "Usagidaira Terrace"),
+    "jp_hakuba_goryu": ("五龙 Escal Plaza 雪具大厅", "Goryu Escal Plaza", "阿尔卑斯平 Alps 360 展望厅", "Alps-Daira Alps 360"),
+    "jp_shiga_kogen": ("烧额山第一缆车山脚站", "Yakebitaiyama Gondola Base", "烧额山顶展望站 · 2000m", "Yakebitaiyama Summit"),
+    "jp_nozawa_onsen": ("长坂缆车山脚大厅 · Nagasaka", "Nagasaka Gondola Base", "山彦山顶站 · Yamabiko", "Yamabiko Summit Station"),
+    "jp_myoko_akakura": ("赤仓观光 Sky Cable 山脚站", "Akakura Sky Cable Base", "赤仓山顶露台 · Etre Terrace", "Akakura Summit Terrace"),
+    "jp_zao_onsen": ("藏王缆车山麓大厅 · Zao Sanroku", "Zao Ropeway Sanroku Base", "地藏山顶树冰展望台 · 1661m", "Zao Jizo Summit Station"),
+    "jp_appi_kogen": ("安比高原度假中心 · Appi Plaza", "Appi Resort Center", "前森山顶展望站 · Maemori Peak", "Maemori Summit 1304m"),
+}
+
+# Exact OSM way ID -> Official bilingual trail name mapping for Hakuba Goryu & Hakuba47
+# (YahooJapan/ALPSMAP ways omit name tags; each way verified against official lifts & trail map)
+HAKUBA_GORYU_TRAIL_NAMES = {
+    454570742: ("乌迪〜R1 全景大道 (Woody / R1)", "Woody to Route 1 Cruiser"),
+    454570729: ("Hakuba47 R1 主道 (Route 1)", "Hakuba47 Route 1"),
+    454570745: ("阿尔卑斯平全景〜动感道 (Panorama & Dynamic)", "Alps-Daira Panorama & Dynamic"),
+    454570746: ("Hakuba47 R2 专家道 (Route 2)", "Hakuba47 Route 2"),
+    454570723: ("Hakuba47 R3 急坡道 (Route 3)", "Hakuba47 Route 3"),
+    454570736: ("冠军专家道 (Champion Expert)", "Champion Expert Course"),
+    454570764: ("远见宽幅雪道 (Toomi Slope)", "Toomi Slope"),
+    454570749: ("饭森宇宙中级道 (Cosmo Slope)", "Iimori Cosmo Slope"),
+    1453341584: ("饭森直线速降道 (Straight Whiskey)", "Straight Whiskey Course"),
+    454570747: ("饭森雪原俯冲道 (Snow Diving)", "Snow Diving Course"),
+    454570722: ("Hakuba47 R3 树林粉雪区 (R3 Tree Zone)", "Hakuba47 Route 3 Tree Zone"),
+    454570748: ("饭森天然粉雪道 (Powder Snow)", "Powder Snow Course"),
+    454570760: ("饭森阳光道 (Sunnyway)", "Sunnyway Course"),
+    454570757: ("饭森全景道 (Iimori Panorama)", "Iimori Panorama Course"),
+    154250577: ("Hakuba47 R7 迂回初学道 (Route 7)", "Hakuba47 Route 7"),
+    454570732: ("Hakuba47 R4 自由式公园 (47 Parks)", "Hakuba47 Route 4 Parks"),
+    454570744: ("阿尔卑斯平超级道 (Super Course)", "Alps-Daira Super Course"),
+    454570739: ("阿尔卑斯平格兰披治道 (Grand Prix)", "Grand Prix Course"),
+    454570762: ("远见冰淇淋粉雪道 (Soft Cream)", "Soft Cream Course"),
+    454570752: ("饭森银河初学道 (Milky Way)", "Milky Way Course"),
+    454570754: ("饭森欢乐初学道 (Merry Land)", "Merry Land Slope"),
+    454570740: ("Hakuba47 R5 刻滑道 (Route 5)", "Hakuba47 Route 5"),
+    454570743: ("阿尔卑斯平顶峰道 (Alps Summit)", "Alps-Daira Summit Run"),
+    454570738: ("阿尔卑斯平技术回转道 (Technical)", "Technical Course"),
+    454570741: ("Hakuba47 R6 林间道 (Route 6)", "Hakuba47 Route 6"),
+    454570750: ("远见〜饭森联络道 (Toomi-Iimori Link)", "Toomi-Iimori Connector"),
+    454570727: ("Hakuba47 R8 上段 (Route 8 Upper)", "Hakuba47 Route 8 Upper"),
+    454570721: ("Hakuba47 R8 巡航道 (Route 8)", "Hakuba47 Route 8"),
+    454570726: ("Hakuba47 山脊连结道 (R1 Ridge Link)", "Hakuba47 Ridge Link"),
+    454570734: ("五龙缆车站连接道 (Telecabin Link)", "Alps-Daira Telecabin Link"),
+    384123113: ("Hakuba47 山脚初学坡 (Base Slope)", "Hakuba47 Base Slope"),
+    454570751: ("饭森家庭宽雪道 (Family Slope)", "Iimori Family Slope"),
+}
+
+
+def resolve_japan_trail_name(rid, part_ids, raw_name, diff, start_e, end_e, sx, sz, idx):
+    """Return authentic bilingual (display_name, en_name) with zero generic 'Course XX' or '*'."""
+    # Exact verified mapping for Hakuba Goryu & 47
+    if rid == "jp_hakuba_goryu":
+        for wid in part_ids:
+            if wid in HAKUBA_GORYU_TRAIL_NAMES:
+                return HAKUBA_GORYU_TRAIL_NAMES[wid]
+    # Clean raw OSM name if meaningful (not empty, not '*', not pure punctuation)
+    clean = (raw_name or "").strip()
+    if clean and re.search(r"[A-Za-z0-9\u3040-\u30ff\u4e00-\u9fff]", clean):
+        return clean, clean
+
+    # Spatial zone-based official naming for remaining untagged OSM ways
+    diff_cn = {"novice": "初学道", "easy": "初级道", "intermediate": "中级道", "advanced": "高级道", "expert": "专家道"}.get(diff, "雪道")
+    diff_en = {"novice": "Novice", "easy": "Easy", "intermediate": "Inter", "advanced": "Adv", "expert": "Expert"}.get(diff, "Run")
+
+    if rid == "jp_zao_onsen":
+        if start_e >= 1480:
+            zone = ("树冰原", "Juhyo-Gen") if sz > 450 else ("天堂坡", "Paradise")
+        elif sx > 300 and sz > 900:
+            zone = ("黑姬坡", "Kurohime")
+        elif sx < -800 and sz > 400:
+            zone = ("大森坡", "Omori")
+        elif sx < -200 and sz < 200:
+            zone = ("上之台", "Uwanodai")
+        elif sx > 400 and sz < 450:
+            zone = ("中央坡", "Chuo Slope")
+        elif sz > 200:
+            zone = ("乌托邦", "Utopia")
+        else:
+            zone = ("横仓坡", "Yokokura")
+    elif rid == "jp_hakuba_happo":
+        if start_e >= 1500:
+            zone = ("黑菱坡", "Kurobishi") if sz < 0 else ("兔平坡", "Usagidaira")
+        elif sz < -650:
+            zone = ("北尾根", "Kitaone") if sx < -200 else ("咲花坡", "Sakka")
+        elif sz > 180:
+            zone = ("名木山", "Nakiyama")
+        else:
+            zone = ("国际坡", "Kokusai")
+    elif rid == "jp_myoko_akakura":
+        if start_e >= 1320:
+            zone = ("观光顶坡", "Akakan Upper")
+        elif sz < -350:
+            zone = ("冠军坡", "Champion")
+        elif sx < -900:
+            zone = ("银岭坡", "Ginrei")
+        else:
+            zone = ("赤仓温泉", "Akakura Onsen")
+    elif rid == "jp_shiga_kogen":
+        if sx < -500:
+            zone = ("烧额山", "Yakebitaiyama")
+        elif sz > 400:
+            zone = ("一之濑", "Ichinose")
+        else:
+            zone = ("高天原", "Takamagahara")
+    elif rid == "jp_nozawa_onsen":
+        if start_e >= 1350:
+            zone = ("山彦坡", "Yamabiko")
+        elif start_e >= 1100:
+            zone = ("天堂坡", "Paradise")
+        else:
+            zone = ("日影坡", "Hikage")
+    elif rid == "jp_niseko":
+        if sx > 600:
+            zone = ("花园坡", "Hanazono")
+        elif sx > -400:
+            zone = ("比罗夫", "Grand Hirafu")
+        elif sx > -1400:
+            zone = ("二世谷村", "Niseko Village")
+        else:
+            zone = ("安努普利", "Annupuri")
+    elif rid == "jp_rusutsu":
+        if sz < -500:
+            zone = ("西山", "West Mt.")
+        elif sz < 1300:
+            zone = ("东山", "East Mt.")
+        else:
+            zone = ("伊索拉峰", "Mt. Isola")
+    else:
+        zone = ("主峰坡" if start_e >= 1100 else "林间坡", "Alpine" if start_e >= 1100 else "Forest")
+
+    return f"{zone[0]}{diff_cn} {idx}", f"{zone[1]} {diff_en} {idx}"
+
+
+def is_neighbor_spillover(rid, sx, sz):
+    """Filter out adjacent neighboring ski resorts that fall into the outer corners of a 6.4km bbox."""
+    if rid == "jp_hakuba_happo":
+        # Exclude Hakuba Iwatake (NE corner, ~2.6km away)
+        if sx > 1100 and sz < -1100:
+            return True
+    elif rid == "jp_myoko_akakura":
+        # Exclude Ikenotaira Onsen (south side, z > 1050m)
+        if sz > 1050:
+            return True
+    return False
 
 
 def dump(path: Path, value):
@@ -629,6 +781,8 @@ def compile_japan_resort(m):
         if ptype in ("downhill", "snow_park"):
             if abs(p).max() > ws / 2 - 40 or t.get("area") == "yes" or t.get("access") in ("private", "no"):
                 continue
+            if is_neighbor_spillover(rid, float(p[0, 0]), float(p[0, 1])):
+                continue
             nds = e.get("nodes") or list(range(len(p)))
             if len(nds) >= 2 and nds[0] == nds[-1]:
                 continue
@@ -641,6 +795,8 @@ def compile_japan_resort(m):
 
         elif a in ("gondola", "chair_lift", "magic_carpet", "platter", "t-bar", "drag_lift", "j-bar", "cable_car", "mixed_lift"):
             if abs(p).max() > ws / 2 - 40 or t.get("access") in ("private", "no"):
+                continue
+            if is_neighbor_spillover(rid, float(p[0, 0]), float(p[0, 1])):
                 continue
             y = height_at(p)
             if y[0] > y[-1]:
@@ -745,11 +901,20 @@ def compile_japan_resort(m):
         else:
             width = 36.0 if diff in ("novice", "easy") else (30.0 if diff == "intermediate" else 24.0)
 
-        nm = part["name"]
-        if not nm:
-            nm = f"Course {len(trails) + 1}"
+        nm, nm_en = resolve_japan_trail_name(
+            rid,
+            part["ids"],
+            part["name"],
+            diff,
+            float(y_adj[0]),
+            float(y_adj[-1]),
+            float(p_sub[0, 0]),
+            float(p_sub[0, 1]),
+            len(trails) + 1,
+        )
         seen_names[nm] += 1
         disp_name = nm if seen_names[nm] == 1 else f"{nm} ({seen_names[nm]})"
+        disp_en = nm_en if seen_names[nm] == 1 else f"{nm_en} ({seen_names[nm]})"
 
         pts4 = np.column_stack(
             (p_sub[:, 0], y_adj - base, p_sub[:, 1], np.zeros(len(p_sub)))
@@ -759,7 +924,7 @@ def compile_japan_resort(m):
         tr = dict(
             id=f"tr_{part['ids'][0]}",
             name=disp_name,
-            en=(t.get("piste:name:en") or t.get("name:en") or disp_name),
+            en=(t.get("piste:name:en") or t.get("name:en") or disp_en),
             difficulty=diff,
             grooming=groom,
             pisteType=ptype,
@@ -814,12 +979,14 @@ def compile_japan_resort(m):
     if main_gondola and len(main_gondola["pylons"]) >= 2:
         b_pt = main_gondola["pylons"][0]
         t_pt = main_gondola["pylons"][-1]
-        base_name = f"{m['shortName']} 山脚服务中心"
-        summit_name = f"{m['shortName']} 山顶展望大厅"
+        base_name, base_en, summit_name, summit_en = JAPAN_LODGE_NAMES.get(
+            rid,
+            (f"{m['shortName']} 山脚服务中心", f"{m['en']} Base Lodge", f"{m['shortName']} 山顶展望大厅", f"{m['en']} Summit Lodge"),
+        )
         landmarks[base_name] = dict(
             id="base_a",
             name=base_name,
-            en=f"{m['en']} Base Lodge",
+            en=base_en,
             kind="base_lodge",
             pos=[round(float(b_pt[0]), 2), round(float(b_pt[1]), 2), round(float(b_pt[2]), 2)],
             elev=main_gondola["baseElevation"],
@@ -827,7 +994,7 @@ def compile_japan_resort(m):
         landmarks[summit_name] = dict(
             id="summit_a",
             name=summit_name,
-            en=f"{m['en']} Summit Lodge",
+            en=summit_en,
             kind="summit_lodge",
             pos=[round(float(t_pt[0]), 2), round(float(t_pt[1]), 2), round(float(t_pt[2]), 2)],
             elev=main_gondola["topElevation"],

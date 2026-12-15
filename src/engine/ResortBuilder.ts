@@ -141,6 +141,8 @@ export class ResortBuilder {
     );
     this.buildAltayCity(city, resort.trails, resort.landmarks);
     this.buildForest(pineGltf.scene, firGltf.scene, resort.trails, resort.lifts, resort.landmarks, chaletZones, city);
+    this.buildSnowMonsters(resort);
+    this.buildSignatureResortLandmarks(resort);
     this.buildAlpineRockOutcrops(resort.trails, resort.lifts);
     this.buildNightFloodlights(resort.trails);
     this.buildCannonSnowPlumes();
@@ -245,6 +247,9 @@ export class ResortBuilder {
     // 3. Instanced Yellow TechnoAlpin Snow Cannons along featured pistes
     const cannonPrimitives = modelParts(cannonScene);
     const cannonMatrices: THREE.Matrix4[] = [];
+
+    // 3b. Trailside Alpine Caution / SLOW Signposts along featured pistes
+    const cautionSignMatrices: THREE.Matrix4[] = [];
 
     // 4. Trailhead Gate Archway materials
     const archFrames: THREE.BufferGeometry[] = [];
@@ -606,6 +611,21 @@ export class ResortBuilder {
               this.collisions.addCircle(cx, cz, 1.0, 'cannon');
               this.snowCannonEmitters.push(new THREE.Vector3(cx, cy + 3.8, cz));
             }
+
+            // Place crisp alpine SLOW / CAUTION signposts every ~230m on the opposite flank of featured trails
+            if (trail.featured && sideDir === -1 && s % 34 === 14) {
+              const sgx = pt.x - side.x * (halfW + 2.2);
+              const sgz = pt.z - side.z * (halfW + 2.2);
+              if (!crossesOtherTrail(trail.id, sgx, sgz)) {
+                const sgy = this.terrain.getBaseHeight(sgx, sgz);
+                dummy.position.set(sgx, sgy, sgz);
+                // Face uphill towards incoming skiers!
+                dummy.rotation.set(0, Math.atan2(-tan.x, -tan.z), 0);
+                dummy.scale.setScalar(1.0);
+                dummy.updateMatrix();
+                cautionSignMatrices.push(dummy.matrix.clone());
+              }
+            }
           }
           flushFenceRun();
         }
@@ -675,6 +695,73 @@ export class ResortBuilder {
       if (mInst.instanceColor) mInst.instanceColor.needsUpdate = true;
       this.staticBatches.push(new StaticVisibility(mInst,96,this.mobilePerf?285:450));
       this.group.add(mInst);
+    }
+
+    if (cautionSignMatrices.length > 0) {
+      // High-DPI alpine safety signboard ("SLOW · 减速慢行") on twin steel posts (2 draw calls total)
+      const signCanvas = document.createElement('canvas');
+      signCanvas.width = 512;
+      signCanvas.height = 384;
+      const sctx = signCanvas.getContext('2d')!;
+      sctx.fillStyle = '#facc15';
+      sctx.fillRect(0, 0, 512, 384);
+      sctx.strokeStyle = '#111827';
+      sctx.lineWidth = 18;
+      sctx.strokeRect(14, 14, 484, 356);
+      // Red alpine caution triangle
+      sctx.beginPath();
+      sctx.moveTo(256, 42);
+      sctx.lineTo(318, 142);
+      sctx.lineTo(194, 142);
+      sctx.closePath();
+      sctx.fillStyle = '#dc2626';
+      sctx.fill();
+      sctx.fillStyle = '#ffffff';
+      sctx.font = 'bold 62px system-ui';
+      sctx.textAlign = 'center';
+      sctx.fillText('!', 256, 130);
+      // Bold SLOW + Chinese bilingual safety text
+      sctx.fillStyle = '#111827';
+      sctx.font = '900 76px system-ui';
+      sctx.fillText('SLOW', 256, 232);
+      sctx.font = 'bold 46px system-ui, "PingFang SC", sans-serif';
+      sctx.fillText('减速慢行 · 注意道口', 256, 306);
+      const signTex = new THREE.CanvasTexture(signCanvas);
+      signTex.colorSpace = THREE.SRGBColorSpace;
+      signTex.anisotropy = 4;
+
+      const boardGeo = new THREE.BoxGeometry(1.55, 1.15, 0.08);
+      boardGeo.translate(0, 2.35, 0);
+      const boardMats = [
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
+        new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.42 }),
+        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 }),
+      ];
+      const boardInst = new THREE.InstancedMesh(boardGeo, boardMats, cautionSignMatrices.length);
+      boardInst.castShadow = !this.mobilePerf;
+      const polePairGeo = mergeGeometries([
+        new THREE.CylinderGeometry(0.055, 0.06, 2.85, 6).translate(-0.52, 1.38, 0),
+        new THREE.CylinderGeometry(0.055, 0.06, 2.85, 6).translate(0.52, 1.38, 0),
+      ]);
+      const poleInst = new THREE.InstancedMesh(
+        polePairGeo,
+        new THREE.MeshStandardMaterial({ color: 0x222936, roughness: 0.45, metalness: 0.4 }),
+        cautionSignMatrices.length
+      );
+      cautionSignMatrices.forEach((m, i) => {
+        boardInst.setMatrixAt(i, m);
+        poleInst.setMatrixAt(i, m);
+      });
+      boardInst.instanceMatrix.needsUpdate = true;
+      poleInst.instanceMatrix.needsUpdate = true;
+      this.staticBatches.push(
+        new StaticVisibility(boardInst, 84, this.mobilePerf ? 260 : 420),
+        new StaticVisibility(poleInst, 84, this.mobilePerf ? 260 : 420)
+      );
+      this.group.add(boardInst, poleInst);
     }
 
     if (cannonMatrices.length > 0) {
@@ -1002,6 +1089,57 @@ export class ResortBuilder {
         this.details.push(new InstanceDetail(this.group, parts, liftProxy(kind), transforms, range * scale, radius));
       }
     }
+
+    // High-visibility padded alpine foam impact mats wrapped around lift pylon bases (1 draw call!)
+    if (pylonMatrices.length > 0) {
+      const padCanvas = document.createElement('canvas');
+      padCanvas.width = 256;
+      padCanvas.height = 256;
+      const pctx = padCanvas.getContext('2d')!;
+      pctx.fillStyle = '#f59e0b';
+      pctx.fillRect(0, 0, 256, 256);
+      // Bold diagonal alpine safety hazard bands & black strap seams
+      pctx.fillStyle = '#ea580c';
+      pctx.fillRect(0, 0, 256, 36);
+      pctx.fillRect(0, 220, 256, 36);
+      pctx.fillStyle = '#18181b';
+      pctx.fillRect(0, 36, 256, 12);
+      pctx.fillRect(0, 208, 256, 12);
+      pctx.fillStyle = '#fef08a';
+      for (let i = -256; i < 512; i += 64) {
+        pctx.beginPath();
+        pctx.moveTo(i, 48);
+        pctx.lineTo(i + 26, 48);
+        pctx.lineTo(i - 22, 208);
+        pctx.lineTo(i - 48, 208);
+        pctx.closePath();
+        pctx.fill();
+      }
+      const padTex = new THREE.CanvasTexture(padCanvas);
+      padTex.wrapS = THREE.RepeatWrapping;
+      padTex.colorSpace = THREE.SRGBColorSpace;
+      const padGeo = new THREE.CylinderGeometry(0.88, 0.96, 2.85, 10);
+      padGeo.translate(0, 1.38, 0);
+      const padMat = new THREE.MeshStandardMaterial({ map: padTex, roughness: 0.72, metalness: 0.04 });
+      const padInst = new THREE.InstancedMesh(padGeo, padMat, pylonMatrices.length);
+      padInst.castShadow = !this.mobilePerf;
+      padInst.receiveShadow = true;
+      const pPos = new THREE.Vector3();
+      const pQuat = new THREE.Quaternion();
+      const pScale = new THREE.Vector3();
+      for (let i = 0; i < pylonMatrices.length; i++) {
+        pylonMatrices[i].decompose(pPos, pQuat, pScale);
+        dummy.position.copy(pPos);
+        dummy.quaternion.copy(pQuat);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        padInst.setMatrixAt(i, dummy.matrix);
+      }
+      padInst.instanceMatrix.needsUpdate = true;
+      this.staticBatches.push(new StaticVisibility(padInst, 90, this.mobilePerf ? 300 : 480));
+      this.group.add(padInst);
+    }
+
     this.updateCabins(0, 0);
   }
 
@@ -1362,6 +1500,271 @@ export class ResortBuilder {
     void jumpTowerGltf;
 
     return placedChalets;
+  }
+
+  /**
+   * Authentic Japanese Snow Monsters ("树冰 / Juhyo") for Zao Onsen & Shiga Kogen high-elevation slopes.
+   * Built as a single GPU-instanced sculpted wind-swept rime-ice monolith geometry (1 draw call!).
+   */
+  private buildSnowMonsters(resort: ResortData): void {
+    const rName = resort.resort?.name ?? '';
+    const isZao = rName.includes('藏王');
+    const isShiga = rName.includes('志贺');
+    if (!isZao && !isShiga) return;
+
+    const minElev = isZao ? 1320 : 1740;
+    const baseElev = this.terrain.meta.baseElev;
+    const maxCount = this.mobilePerf ? 280 : 520;
+
+    // Sculpt a wind-swept organic rime-ice monolith ("Juhyo" snow monster) leaning slightly SE downwind
+    const parts: THREE.BufferGeometry[] = [];
+    const tiers: [number, number, number, number, number][] = [
+      // [y, rx, ry, rz, leanX]
+      [1.1, 1.55, 1.35, 1.45, 0.0],
+      [2.6, 1.38, 1.45, 1.28, 0.22],
+      [4.2, 1.15, 1.35, 1.05, 0.52],
+      [5.6, 0.85, 1.10, 0.80, 0.84],
+      [6.7, 0.52, 0.78, 0.50, 1.12],
+      // Asymmetric wind-crust side shoulder lobes (classic shrimp-tail rime growth!)
+      [2.9, 0.92, 0.85, 0.85, -0.78],
+      [4.5, 0.72, 0.78, 0.68, -0.42],
+    ];
+    for (const [ty, rx, ry, rz, lx] of tiers) {
+      const g = new THREE.IcosahedronGeometry(1.0, 1);
+      const pos = g.attributes.position;
+      const colors = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        const vx = pos.getX(i);
+        const vy = pos.getY(i);
+        const vz = pos.getZ(i);
+        const jitter = 0.86 + 0.24 * Math.sin(vx * 4.3 + ty * 1.9 + vz * 3.7);
+        pos.setXYZ(i, vx * rx * jitter + lx, vy * ry * jitter + ty, vz * rz * jitter);
+        // Bright frosted ice-white top, cool glacier-blue shadowed base
+        const hNorm = Math.min(1, Math.max(0, (vy * ry + ty) / 7.5));
+        colors[i * 3] = 0.84 + 0.15 * hNorm;
+        colors[i * 3 + 1] = 0.90 + 0.09 * hNorm;
+        colors[i * 3 + 2] = 0.97 + 0.03 * hNorm;
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      g.computeVertexNormals();
+      parts.push(g);
+    }
+    const juhyoGeo = mergeGeometries(parts);
+    const juhyoMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.78,
+      metalness: 0.02,
+    });
+
+    const matrices: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+    let seed = 884217;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    // Place Snow Monster groves flanking high-altitude ski runs cleanly outside the groomed ribbon!
+    for (const tr of resort.trails) {
+      if (matrices.length >= maxCount) break;
+      if (tr.startElevation < minElev) continue;
+      for (let i = 0; i < tr.points.length; i += 2) {
+        if (matrices.length >= maxCount) break;
+        const pt = tr.points[i];
+        const absElev = pt[1] + baseElev;
+        if (absElev < minElev) continue;
+        const next = tr.points[Math.min(tr.points.length - 1, i + 1)];
+        const prev = tr.points[Math.max(0, i - 1)];
+        const tx = next[0] - prev[0];
+        const tz = next[2] - prev[2];
+        const len = Math.hypot(tx, tz) || 1;
+        const sx = -tz / len;
+        const sz = tx / len;
+        const halfW = Math.max(14, tr.width * 0.54);
+
+        for (const side of [-1, 1]) {
+          // 2 depth layers of Juhyo monoliths on each side of the ridge trail
+          for (let layer = 0; layer < 2; layer++) {
+            if (matrices.length >= maxCount) break;
+            const dist = halfW + 7.5 + layer * 13.5 + rand() * 9.0;
+            const mx = pt[0] + side * sx * dist + (rand() - 0.5) * 8.0;
+            const mz = pt[2] + side * sz * dist + (rand() - 0.5) * 8.0;
+            if (this.isPointNearTrailOrLift(mx, mz, resort.trails, resort.lifts, 4.5)) continue;
+            const my = this.terrain.getBaseHeight(mx, mz);
+            if (my + baseElev < minElev - 15) continue;
+            const sc = 0.68 + rand() * 0.65;
+            dummy.position.set(mx, my - 0.35, mz);
+            // Prevailing NW Siberian winter wind sculpts all Snow Monsters in a coherent directional lean!
+            dummy.rotation.set((rand() - 0.5) * 0.08, -0.55 + (rand() - 0.5) * 0.45, (rand() - 0.5) * 0.08);
+            dummy.scale.set(sc * (0.88 + rand() * 0.25), sc * (0.92 + rand() * 0.35), sc * (0.88 + rand() * 0.25));
+            dummy.updateMatrix();
+            matrices.push(dummy.matrix.clone());
+          }
+        }
+      }
+    }
+
+    if (matrices.length === 0) return;
+    const inst = new THREE.InstancedMesh(juhyoGeo, juhyoMat, matrices.length);
+    inst.castShadow = !this.mobilePerf;
+    inst.receiveShadow = true;
+    for (let i = 0; i < matrices.length; i++) {
+      inst.setMatrixAt(i, matrices[i]);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    this.staticBatches.push(new StaticVisibility(inst, 180, this.mobilePerf ? 820 : 1450));
+    this.group.add(inst);
+  }
+
+  /**
+   * Iconic signature architectural landmarks for flagship Japan & China resorts:
+   * - Hoshino Resorts Tomamu: "The Tower" twin 36-story modernist ski towers
+   * - Appi Kogen: Sunlit yellow-white landmark resort hotel tower
+   * - Chongli Yunding (Secret Garden): "金花阁" octagonal golden-eaved summit pavilion
+   * - Chongli Snow Ruyi: 2022 Winter Olympics "雪如意" circular crown & sweeping S-curve ski jump silhouette
+   */
+  private buildSignatureResortLandmarks(resort: ResortData): void {
+    const rName = resort.resort?.name ?? '';
+    const baseLm = resort.landmarks.find((l) => l.kind === 'base_lodge');
+    const summitLm = resort.landmarks.find((l) => l.kind === 'summit_lodge');
+
+    // 1. Hoshino Tomamu — "The Tower" Twin 36-Story Iconic Ski Towers
+    if (rName.includes('TOMAMU') && baseLm) {
+      const facadeCanvas = document.createElement('canvas');
+      facadeCanvas.width = 256;
+      facadeCanvas.height = 512;
+      const ctx = facadeCanvas.getContext('2d')!;
+      ctx.fillStyle = '#e8ecf0';
+      ctx.fillRect(0, 0, 256, 512);
+      // Tomamu The Tower's famous pixelated green/ochre/rust-orange winter color mosaic!
+      const palette = ['#f1f5f9', '#e2e8f0', '#cbd5e1', '#15803d', '#166534', '#d97706', '#c2410c', '#92400e', '#f59e0b'];
+      for (let row = 0; row < 32; row++) {
+        for (let col = 0; col < 16; col++) {
+          const h = ((row * 37 + col * 73) % 100);
+          ctx.fillStyle = h < 54 ? palette[h % 3] : palette[3 + (h % 6)];
+          ctx.fillRect(col * 16 + 1, row * 16 + 2, 14, 10);
+          // Warm lit hotel windows on lower/mid floors
+          if (h % 7 === 0) {
+            ctx.fillStyle = '#fef3c7';
+            ctx.fillRect(col * 16 + 3, row * 16 + 4, 10, 6);
+          }
+        }
+      }
+      const towerTex = new THREE.CanvasTexture(facadeCanvas);
+      towerTex.colorSpace = THREE.SRGBColorSpace;
+      const towerMat = new THREE.MeshStandardMaterial({ map: towerTex, roughness: 0.55, metalness: 0.12 });
+      const roofMat = new THREE.MeshStandardMaterial({ color: 0xf4f8fc, roughness: 0.82 });
+
+      const grp = new THREE.Group();
+      for (const [ox, oz, h, yaw] of [
+        [72, 46, 98, 0.28],
+        [106, 22, 108, -0.32],
+      ] as [number, number, number, number][]) {
+        const tx = baseLm.pos[0] + ox;
+        const tz = baseLm.pos[2] + oz;
+        const ty = this.terrain.getBaseHeight(tx, tz) - 2.0;
+        const body = new THREE.Mesh(new THREE.BoxGeometry(24, h, 14), towerMat);
+        body.position.set(tx, ty + h * 0.5, tz);
+        body.rotation.y = yaw;
+        body.castShadow = !this.mobilePerf;
+        body.receiveShadow = true;
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(24.6, 2.2, 14.6), roofMat);
+        cap.position.set(tx, ty + h + 1.1, tz);
+        cap.rotation.y = yaw;
+        grp.add(body, cap);
+        this.collisions.addBox(`tomamu-tower-${ox}`, tx, tz, yaw, 13, 8, ty + h);
+      }
+      this.group.add(grp);
+    }
+
+    // 2. Appi Kogen — Iconic Yellow-White Landmark Resort Hotel Tower
+    if (rName.includes('安比') && baseLm) {
+      const tx = baseLm.pos[0] + 68;
+      const tz = baseLm.pos[2] + 38;
+      const ty = this.terrain.getBaseHeight(tx, tz) - 2.0;
+      const grp = new THREE.Group();
+      const yellowMat = new THREE.MeshStandardMaterial({ color: 0xf4b942, roughness: 0.52, metalness: 0.08 });
+      const creamMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 });
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(26, 68, 16), yellowMat);
+      tower.position.set(tx, ty + 34, tz);
+      tower.rotation.y = 0.2;
+      tower.castShadow = !this.mobilePerf;
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(44, 22, 18), creamMat);
+      wing.position.set(tx - 18, ty + 11, tz + 10);
+      wing.rotation.y = 0.2;
+      const snowCap = new THREE.Mesh(new THREE.BoxGeometry(27, 2.4, 17), creamMat);
+      snowCap.position.set(tx, ty + 69.2, tz);
+      snowCap.rotation.y = 0.2;
+      grp.add(tower, wing, snowCap);
+      this.group.add(grp);
+    }
+
+    // 3. Chongli Yunding (密苑云顶) — Iconic "金花阁" Octagonal Golden-Eaved Summit Pavilion (2100m)
+    if (rName.includes('云顶') && summitLm) {
+      const px = summitLm.pos[0] + 24;
+      const pz = summitLm.pos[2] + 18;
+      const py = this.terrain.getBaseHeight(px, pz) - 0.8;
+      const grp = new THREE.Group();
+      grp.position.set(px, py, pz);
+      const stoneMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.78 });
+      const timberMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.62 });
+      const goldRoofMat = new THREE.MeshStandardMaterial({ color: 0xd99b26, roughness: 0.36, metalness: 0.42 });
+      const snowTrimMat = new THREE.MeshStandardMaterial({ color: 0xf4f8fc, roughness: 0.85 });
+
+      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(12.5, 14.0, 3.2, 8), stoneMat);
+      plinth.position.y = 1.6;
+      const tier1 = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 10.2, 6.4, 8), timberMat);
+      tier1.position.y = 6.4;
+      const roof1 = new THREE.Mesh(new THREE.ConeGeometry(13.6, 3.8, 8), goldRoofMat);
+      roof1.position.y = 11.2;
+      const tier2 = new THREE.Mesh(new THREE.CylinderGeometry(6.6, 7.0, 5.2, 8), timberMat);
+      tier2.position.y = 14.2;
+      const roof2 = new THREE.Mesh(new THREE.ConeGeometry(10.2, 4.4, 8), goldRoofMat);
+      roof2.position.y = 18.6;
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.95, 10, 8), goldRoofMat);
+      finial.position.y = 21.4;
+      const snowRim = new THREE.Mesh(new THREE.TorusGeometry(10.8, 0.55, 6, 8), snowTrimMat);
+      snowRim.rotation.x = Math.PI / 2;
+      snowRim.position.y = 10.1;
+      grp.add(plinth, tier1, roof1, tier2, roof2, finial, snowRim);
+      grp.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          c.castShadow = !this.mobilePerf;
+          c.receiveShadow = true;
+        }
+      });
+      this.group.add(grp);
+      this.collisions.addBox('yunding-jinhuage', px, pz, 0, 14, 14, py + 22);
+    }
+
+    // 4. Chongli Snow Ruyi (雪如意) — Iconic 2022 Olympic National Ski Jumping Center "Ruyi Ring" Silhouette
+    if (rName.includes('雪如意') && summitLm) {
+      const px = summitLm.pos[0] + 45;
+      const pz = summitLm.pos[2] - 32;
+      const py = this.terrain.getBaseHeight(px, pz) - 1.0;
+      const grp = new THREE.Group();
+      grp.position.set(px, py, pz);
+      grp.rotation.y = 0.45;
+      const whiteSteel = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35, metalness: 0.32 });
+      const glassBlue = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15, metalness: 0.55 });
+      const pillarL = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.0, 26, 10), whiteSteel);
+      pillarL.position.set(-10, 13, 0);
+      const pillarR = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.0, 26, 10), whiteSteel);
+      pillarR.position.set(10, 13, 0);
+      // Iconic horizontal circular "Ruyi Top Ring" cantilevered above the ridge!
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(19, 3.2, 12, 32), whiteSteel);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(0, 27, 4);
+      const glassRing = new THREE.Mesh(new THREE.TorusGeometry(19, 1.4, 8, 32), glassBlue);
+      glassRing.rotation.x = Math.PI / 2;
+      glassRing.position.set(0, 27, 4);
+      // Sweeping inrun ski-jump ramp descending along the mountain
+      const ramp = new THREE.Mesh(new THREE.BoxGeometry(11, 2.2, 58), whiteSteel);
+      ramp.position.set(0, 14, 34);
+      ramp.rotation.x = 0.48;
+      grp.add(pillarL, pillarR, ring, glassRing, ramp);
+      this.group.add(grp);
+    }
   }
 
   private buildForest(

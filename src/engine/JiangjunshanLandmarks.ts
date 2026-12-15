@@ -1,5 +1,9 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { eaveIce,roofLight,sillSnow,windPocket } from './SummitRoof';
+import { batchBuildings, foundation, terminalFloor, type ResortArchitecture } from './Architecture';
 import type { ResortData } from '../types';
+import type { TerrainTiles } from './TerrainTiles';
 import type { TerrainField } from './TerrainField';
 import type { CollisionWorld } from './CollisionWorld';
 
@@ -19,6 +23,7 @@ import type { CollisionWorld } from './CollisionWorld';
  */
 export class JiangjunshanLandmarks {
   public group = new THREE.Group();
+  private readonly fixed: {root:THREE.Object3D; bounds:THREE.Box3}[]=[];
   private hotAirBalloon: THREE.Group | null = null;
   private balloonBaseY = 0;
   private elapsed = 0;
@@ -27,6 +32,9 @@ export class JiangjunshanLandmarks {
   constructor(
     private terrain: TerrainField,
     private collisions: CollisionWorld,
+    private architecture: ResortArchitecture,
+    private summitTemplate: THREE.Group,
+    private baseTemplate: THREE.Group,
     private mobilePerf = false
   ) {}
 
@@ -44,7 +52,10 @@ export class JiangjunshanLandmarks {
     const stonePlinth = new THREE.MeshStandardMaterial({ color: 0x454c57, roughness: 0.90, metalness: 0.04 });
     const museumBrown = new THREE.MeshStandardMaterial({ color: 0x6f4a36, roughness: 0.76, metalness: 0.06 });
     const roofSlate = new THREE.MeshStandardMaterial({ color: 0x262b33, roughness: 0.72, metalness: 0.14 });
-    const snowCap = new THREE.MeshStandardMaterial({ color: 0xf1f5fb, roughness: 0.92, metalness: 0.0 });
+    const snowCap = new THREE.MeshStandardMaterial({ color: 0xf1f5fb, roughness: 0.92, metalness: 0.0,vertexColors:true });
+    // Snow blankets are open surfaces. Rendering their back faces alone
+    // loses the overhang and the uphill edge of the rooflights.
+    snowCap.shadowSide=THREE.DoubleSide;
     const glassWarm = new THREE.MeshStandardMaterial({
       color: 0x3b4d63,
       emissive: new THREE.Color(0xffb45c),
@@ -68,6 +79,7 @@ export class JiangjunshanLandmarks {
     const accentRed = new THREE.MeshStandardMaterial({ color: 0xd93226, roughness: 0.42, metalness: 0.08 });
     const steelWhite = new THREE.MeshStandardMaterial({ color: 0xdce4ee, roughness: 0.42, metalness: 0.45 });
     const steelDark = new THREE.MeshStandardMaterial({ color: 0x1c212b, roughness: 0.46, metalness: 0.65 });
+    steelDark.shadowSide=roofSlate.shadowSide=timberDark.shadowSide=THREE.DoubleSide;
     const woodDeck = new THREE.MeshStandardMaterial({ color: 0x9b7047, roughness: 0.84, metalness: 0.02 });
 
     const mats = {
@@ -102,7 +114,27 @@ export class JiangjunshanLandmarks {
     // Iconic North Slope hillside landmark lettering ("将军山 ALTAY SKI") visible from A区/B区/North runs
     this.buildHillsideLandmarkSign(760, -760, 0.42, '将军山 · ALTAY SKI');
 
+    this.group.traverse(part=>{
+      if(!(part instanceof THREE.Mesh)||part.material!==snowCap||part.geometry.hasAttribute('color'))return;
+      const color=new Float32Array(part.geometry.attributes.position.count*3).fill(1);
+      part.geometry.setAttribute('color',new THREE.BufferAttribute(color,3));
+    });
+    this.architecture.decorate(this.group, mats);
+    for (const child of this.group.children) {
+      if (child === this.hotAirBalloon) continue;
+      if (child instanceof THREE.Group) batchBuildings(child);
+      if (this.detailPropGroups.some(item => item.obj === child)) continue;
+      const bounds = new THREE.Box3().setFromObject(child,true);
+      if (!bounds.isEmpty()) this.fixed.push({root:child,bounds:bounds.expandByScalar(.1)});
+    }
     return occupiedZones;
+  }
+
+  public prepareView(tiles: TerrainTiles, eye: THREE.Vector3, view: THREE.Frustum, light: THREE.Frustum) {
+    for (const {root,bounds} of this.fixed) {
+      root.visible = light.intersectsBox(bounds) ||
+        (view.intersectsBox(bounds) && !tiles.hiddenBySlope(eye,bounds));
+    }
   }
 
   public update(dt: number, camPos?: THREE.Vector3): void {
@@ -122,14 +154,22 @@ export class JiangjunshanLandmarks {
     }
   }
 
+  private readonly signs: THREE.MeshStandardMaterial[] = [];
+
+  public setNightFactor(value: number) {
+    for (const mat of this.signs) mat.emissiveIntensity = .035 + .93 * value * value;
+  }
+
   private createSignMaterial(tex: THREE.Texture, roughness = 0.4): THREE.MeshStandardMaterial {
-    return new THREE.MeshStandardMaterial({
-      map: tex,
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex, emissiveMap: tex, emissive: 0xffe6be, emissiveIntensity: .035,
       roughness,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -4,
     });
+    this.signs.push(mat);
+    return mat;
   }
 
   private createCanvasSignTexture(
@@ -174,7 +214,8 @@ export class JiangjunshanLandmarks {
     eaveY: number,
     ridgeH: number,
     roofMat: THREE.Material,
-    snowMat: THREE.Material
+    snowMat: THREE.Material,
+    detailed=false
   ): void {
     const shape = new THREE.Shape();
     const hw = d * 0.5 + 0.9;
@@ -183,8 +224,11 @@ export class JiangjunshanLandmarks {
     shape.lineTo(hw, 0);
     shape.closePath();
 
-    const extrude = new THREE.ExtrudeGeometry(shape, { depth: w + 1.6, bevelEnabled: false });
-    extrude.translate(0, 0, -(w + 1.6) * 0.5);
+    // The roof projects past the outermost timber truss. Terminate
+    // the opaque gable behind the boards, not out on the drip edge.
+    const depth=detailed?w-.28:w+1.6;
+    const extrude = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
+    extrude.translate(0, 0, -depth*.5);
     extrude.rotateY(Math.PI / 2);
     const roof = new THREE.Mesh(extrude, roofMat);
     roof.position.y = eaveY;
@@ -196,13 +240,276 @@ export class JiangjunshanLandmarks {
     const slopeLen = Math.hypot(hw, ridgeH);
     const slopeAng = Math.atan2(ridgeH, hw);
     for (const side of [-1, 1]) {
-      const snowGeo = new THREE.BoxGeometry(w + 1.2, 0.34, slopeLen * 0.92);
+      // Roll the snow over a scalloped eave, then return underneath
+      // the blanket. The outline, surface normals and shadow agree.
+      const start=-slopeLen*.5;
+      const lip=[[0,.178],[.052,.154],[.096,.094],[.117,.027],
+        [.108,-.036],[.069,-.093],[-.032,-.127],[-.167,-.156]];
+      const summit=detailed;
+      const columns=Math.ceil(w*(summit?(this.mobilePerf?2.53:4.87):1.16)),steps=summit?(this.mobilePerf?12:17):5;
+      if(!summit){
+        lip.splice(1,2);
+        lip.splice(3,1);
+      }
+      const snowGeo=new THREE.PlaneGeometry(1,1,columns+4,steps+lip.length-1);
+      const p=snowGeo.attributes.position;
+      const end=slopeLen*.5;
+      const frames=detailed?[-1,1].map(k=>roofLight(w-.4,hw,side,k)):[];
+      const edgeBands=Array.from({length:columns+1},(_,i)=>{
+        const a=side*(i/columns-.5)*(w+1.52);
+        const load=.51*windPocket(a,3.77,d*side)+.35*windPocket(a,1.35,w*side)+.14*windPocket(a,.54,w+.471);
+        const notch=windPocket(a,.73,side*d+.173);
+        const runoff=THREE.MathUtils.smoothstep(.72*notch+.28*load,.52,.91);
+        return {load,runoff,tooth:windPocket(a,.38,d*side+2.13)-.5};
+      });
+      const shade=new THREE.BufferAttribute(new Float32Array(3*p.count),3);
+      snowGeo.setAttribute('color',shade);
+      for(let j=0;j<=(steps+lip.length-1);j++)for(let i=-2;i<=columns+2;i++){
+        const u=side*(THREE.MathUtils.clamp(i/columns,0,1)-.5);
+        const turn=Math.max(-i,i-columns,0);
+        const x=u*(w+1.52);
+        const t=Math.min(j/steps,1);
+        const [out,h]=j<steps?[0,.19]:lip[j-steps];
+        const z=side*(THREE.MathUtils.lerp(start,end,t)+out);
+        const drift=.051*Math.cos(x*.67+z*.76)+.023*Math.cos(x*2.02+z*1.36);
+        const corner=THREE.MathUtils.smoothstep(Math.abs(u),.394,.497);
+        const {load:crest,runoff:slump,tooth}=edgeBands[Math.max(0,Math.min(columns,i))];
+        const rim=THREE.MathUtils.smoothstep(t,.69,1);
+        const dent=(.058*crest+.039*slump)*tooth;
+        // Scoured sill, a wind lip on the high side of the glass and
+        // blue contact darkening on the metal curb. All distances use
+        // the same frame as the timber and steel below the snow.
+        const onSlope=side*hw*.48+z*Math.cos(slopeAng)-side*h*Math.sin(slopeAng);
+        let shadow=0,cornice=0;
+        for(const frame of frames){
+          const dx=Math.max(0,Math.abs(x-frame.x)-.77);
+          const q=(onSlope-frame.z)*side;
+          const dz=Math.max(0,Math.abs(q)-.94);
+          shadow+=.57*Math.exp(-5.4*(dx*dx+dz*dz));
+          cornice+=(.089+.052*Math.cos(x*4.1+q))*Math.exp(-3.75*(dx*dx+(q+1.08)**2));
+        }
+        const strip=side*onSlope-(hw-1.01);
+        const bracket=detailed?.19*Math.exp(-11.8*strip*strip):0;
+        const contact=Math.max(.43,1-shadow-bracket-.17*slump*rim);
+        shade.setXYZ(j*(columns+5)+i+2,contact,Math.pow(contact,.87),Math.pow(contact,.64));
+        const cap=h+drift+cornice+rim*(.262*crest-.097-.126*slump+dent)-corner*.064
+          +THREE.MathUtils.smoothstep(x,-w*.4,w*.42)*.094*(1.-rim);
+        const spill=.36*crest-.095+.12*slump-.13*corner+.58*dent;
+        // Roll under along the two gables as well. The last row ends
+        // inside the solid roof, including the high windward side.
+        const overhang=turn===1?.093:turn===2?-.029:0;
+        const gable=turn===1?cap-.095:turn===2?-.28:cap;
+        p.setXYZ(j*(columns+5)+i+2,x+Math.sign(u)*overhang+corner*.042*Math.sin(4*z+d),
+          gable,z+side*rim*spill);
+      }
+      snowGeo.computeVertexNormals();
       const snow = new THREE.Mesh(snowGeo, snowMat);
       snow.position.set(0, eaveY + ridgeH * 0.52 + 0.16, side * hw * 0.48);
       snow.rotation.x = side * slopeAng;
-      snow.receiveShadow = true;
+      snow.castShadow=snow.receiveShadow=true;
       parent.add(snow);
     }
+  }
+
+  /** Timber posts, door recess, roof battens and snow stops. Geometry
+   * stays inside the surveyed wing and is batched by finish after assembly. */
+  private hallDetails(root:THREE.Group,m:Record<string,THREE.Material>,
+    w:number,d:number,eave:number,rise:number,bays:number) {
+    const part=(mat:string,x:number,y:number,z:number,width:number,height:number,depth:number)=>{
+      const mesh=new THREE.Mesh(new THREE.BoxGeometry(width,height,depth),m[mat]);
+      mesh.position.set(x,y,z);
+      mesh.castShadow=mesh.receiveShadow=true;
+      root.add(mesh);
+      return mesh;
+    };
+    const pitch=Math.atan2(rise,d*.5+1.2);
+    const bay=(w-.84)/bays;
+    for(const dir of [-1,1]) {
+      const z=dir*(d*.5+.07);
+      part('timberDark',0,eave-.32,z,w,.29,.34);
+      for(let i=0;i<=bays;i++) {
+        const x=(i-bays*.5)*bay;
+        part('timberDark',x,eave*.49,z+dir*.042,.21,eave,.32);
+        part('stonePlinth',x,.57,z+dir*.07,.29,.98,.34);
+        part('timberWarm',x,eave-.05,z+dir*.36,.115,.19,1.66).rotation.x=dir*pitch;
+        if(i===bays)continue;
+        const door=i===Math.floor(bays*.5)&&dir>0;
+        const mid=x+bay*.5;
+        const y=door?2.09:2.52;
+        const h=door?3.24:2.65;
+        part('timberDark',mid,y,z,bay-.14,h+.31,.18);
+        const cafe=w<18&&dir>0;
+        if(cafe&&!m.coffeeRoom){
+          m.coffeeRoom=m.glassWarm.clone();
+          m.coffeeRoom.name='CoffeeRoom';
+        }
+        const pane=part(cafe?'coffeeRoom':'glassWarm',mid,y,z+dir*.105,bay-.33,h,.078);
+        if(cafe){
+          // Keep window coordinates continuous across all seven bays
+          // even after rigid siblings are merged in batchBuildings.
+          const {position,uv}=pane.geometry.attributes;
+          for(let k=0;k<position.count;k++)
+            uv.setXY(k,mid+position.getX(k),y+position.getY(k)-2.65);
+        }
+        part('steelDark',mid,y,z+dir*.17,.072,h,.12);
+        part('steelDark',mid,y+h*.254,z+dir*.17,bay-.25,.072,.12);
+        part('roofSlate',mid,y-h*.5,z+dir*.19,bay-.21,.08,.36);
+        // Individual exterior shades, alternately furled, dropped or
+        // closed. Recess the slats just behind the timber frame.
+        const shade=.5+.33*Math.sin(3.61*i+w*dir)+.17*Math.cos(11.83*i+d);
+        if(!door&&shade>.31){
+          const drop=.23+1.97*shade*shade;
+          const top=y+h*.5;
+          const fabric=i%3===1?'steelWhite':'woodDeck';
+          const fabricWidth=bay-.38;
+          const midX=mid+.038*Math.sin(8*i);
+          part(fabric,midX,top-drop*.5,z+dir*.154,fabricWidth,drop,.018);
+          part('steelDark',midX,top-drop,z+dir*.184,fabricWidth,.046,.066);
+          for(let j=1;j<drop/.18;j++)
+            part('timberDark',midX,top-.18*j,z+dir*.167,fabricWidth,.016,.021);
+        }
+        if(!door&&(i===0||i===bays-1)){
+          // Narrow louvred end bay. Remains inside the building footprint.
+          for(let s=0;s<6;s++){
+            const xx=mid+Math.sign(mid)*(bay*.5-.18-.129*s);
+            part('timberWarm',xx,y,z+dir*.23,.063,h+.23,.118).rotation.y=dir*.48;
+          }
+        }
+        if(door) {
+          part('roofSlate',mid,3.92,z+dir*.45,bay+.52,.17,1.47);
+          part('snowCap',mid,4.054,z+dir*.45,bay+.48,.138,1.52);
+          for(const k of [-1,1])part('steelWhite',mid+k*.19,1.67,z+dir*.23,.047,.66,.06);
+        }
+      }
+      for(let j=-1;j<=1;j++) {
+        part('timberDark',dir*(w*.5+.032),2.54,j*d*.27,.21,2.86,d*.22);
+        part('glassWarm',dir*(w*.5+.15),2.57,j*d*.27,.07,2.53,d*.19);
+        part('timberDark',dir*(w*.5+.21),2.54,j*d*.27,.06,2.72,.095);
+      }
+      // Close the gable with horizontal cedar laps and two projecting
+      // bargeboards. Keep every lap inside the sloping snow envelope.
+      const endX=dir*(w*.5+.149);
+      const halfRun=d*.5+1.2;
+      const rows=Math.ceil(rise/.187);
+      for(let j=0;j<rows;j++){
+        const h=rise/rows,span=halfRun*(1-(j+.66)/rows);
+        const colour=j%7===4||j===0?'timberDark':'timberWarm';
+        part(colour,endX+dir*.007*Math.sin(7*j),eave+h*(j+.48),0,.121,.958*h,2*span);
+      }
+      part('timberDark',endX+.063*dir,eave+.02,0,.236,.261,d+.24);
+      const length=Math.hypot(halfRun,rise);
+      for(const k of [-1,1]){
+        part('roofSlate',0,eave+rise*.5+.021,k*halfRun*.5,
+          w+1.926,.126,length+.06).rotation.x=k*pitch;
+        part('timberDark',dir*(w*.5+.956),eave+rise*.5-.065,k*halfRun*.5,
+          .126,.292,length+.06).rotation.x=k*pitch;
+        part('timberWarm',dir*(w*.5+1.026),eave+rise*.5-.032,k*halfRun*.5,
+          .026,.122,length+.06).rotation.x=k*pitch;
+      }
+      for(let k=-2;k<=2;k++){
+        const z=k*d*.225;
+        const height=rise*(1-Math.abs(z)/halfRun);
+        if(k)part('timberDark',endX+dir*.102,eave+height*.5-.11,z,.156,height,.185);
+        part('timberDark',dir*(w*.5+.525),eave+height-.197,z,.986,.253,.221);
+      }
+      const vent=eave+rise*.545;
+      part('timberDark',endX+dir*.133,vent,0,.189,1.16,1.64);
+      part('steelDark',endX+dir*.235,vent,0,.038,.919,1.406);
+      for(let k=-3;k<=3;k++)
+        part('woodDeck',endX+dir*.287,vent+k*.121,0,.127,.057,1.43).rotation.z=-dir*.38;
+      part('timberDark',endX+dir*.265,vent+.608,0,.376,.11,1.81);
+      // Raised curbs are aligned to the actual pitch, including the
+      // underside. Stagger the two openings to clear the chimney.
+      for(const k of [-1,1]){
+        const {x,z}=roofLight(w,d*.5+1.2,dir,k);
+        const surface=eave+rise-Math.abs(z)*Math.tan(pitch);
+        const roofPart=(mat:string,dx:number,dz:number,y:number,width:number,h:number,len:number)=>{
+          const off=dz*Math.cos(pitch);
+          const strip=part(mat,x+dx,surface+y-Math.sin(pitch)*dz,z+dir*off,width,h,len);
+          strip.rotation.x=dir*pitch;
+        };
+        roofPart('roofSlate',0,0,.369,1.41,.52,2.08);
+        roofPart('steelDark',0,0,.659,1.52,.139,2.17);
+        roofPart('glassTeal',0,0,.742,1.34,.069,1.91);
+        roofPart('steelDark',0,.03,.79,1.4,.046,.062);
+        // Two ridges where spindrift packs against the uphill flashing.
+        // The inner profile tapers onto the glass, the outer one runs
+        // down to the roof blanket. Both are batched with the roof snow.
+        for(const uphill of [true,false]){
+          if(k===-1&&!uphill)continue;
+          const bank=new THREE.PlaneGeometry(1,1,this.mobilePerf?14:24,this.mobilePerf?9:17);
+          const p=bank.attributes.position;
+          const spread=k<0?.12:.58;
+          const shade=new THREE.Float32BufferAttribute(new Float32Array(3*p.count),3);
+          bank.setAttribute('color',shade);
+          for(let i=0;i<p.count;i++){
+            const t=2*p.getX(i),r=.5-p.getY(i);
+            const seed=x*dir+(uphill?2.45:-1.);
+            const loose=.67*windPocket(t,.71,seed)+.33*windPocket(t,.28,seed-.42);
+            const outward=(uphill?1.04:.78)+r*(1.19+spread*loose)-(.22+spread*loose)
+              +.046*Math.cos(5.2*t+x);
+            // Flatten into the snow sheet around all three free edges.
+            // A sloping windward pillow abuts the flashing, leaving the
+            // downhill face of the glass exposed.
+            const edge=1-THREE.MathUtils.smoothstep(Math.abs(t),.39,.99);
+            const toe=1-THREE.MathUtils.smoothstep(r,.38,.995);
+            const hump=Math.exp(-(((r-.232-.141*loose)/(.32+.13*loose))**2));
+            const h=.176+(.69+.17*spread+.103*loose)*hump*edge*toe;
+            const along=t*(uphill?1.25:1.53)+.093*r*Math.sin(x);
+            const ao=1.-.38*edge*Math.exp(-r*6.9)-.079*(1-loose);
+            shade.setXYZ(i,ao,ao**.81,ao**.56);
+            // Local vertices in the same roof frame as the window unit.
+            // Reverse the traversal on the opposite slope to keep normals up.
+            const dx=uphill?-dir*along:-outward;
+            const dz=uphill?-outward:dir*along;
+            p.setXYZ(i,dx,h-Math.sin(pitch)*dz,dir*Math.cos(pitch)*dz);
+          }
+          bank.computeVertexNormals();
+          const bankMesh=new THREE.Mesh(bank,m.snowCap);
+          bankMesh.position.set(x,surface,z);
+          bankMesh.castShadow=bankMesh.receiveShadow=true;
+          root.add(bankMesh);
+        }
+      }
+      const stopZ=dir*(d*.5+.19);
+      for(const r of [0,.18])part('steelDark',0,eave+1.16+r,stopZ,w+.27,.064,.096);
+      for(let i=0;i<=bays;i++)part('steelDark',(i-bays*.5)*bay,eave+1.04,stopZ,.065,.68,.078);
+      part('timberDark',0,eave-.046,dir*(d*.5+1.04),w+1.8,.28,.17);
+      // Refrozen runoff clusters beneath the eave at low points.
+      for(const {x,drop,r,lean} of eaveIce(w,dir)){
+        const ice=new THREE.Mesh(new THREE.ConeGeometry(r,drop,5),m.snowCap);
+        ice.rotation.z=Math.PI+lean;
+        ice.position.set(x,eave+.058-drop*.5,dir*(d*.5+1.108));
+        ice.receiveShadow=true;
+        root.add(ice);
+      }
+      const land=(x:number,z:number)=>this.terrain.getBaseHeight(x,z);
+      const toe=mergeGeometries([
+        sillSnow(w,d,bays,dir,root,land),sillSnow(w,d,bays,dir,root,land,true),
+      ]);
+      // The thin foot bank is part of the snowpack. Match its lighting
+      // and dirt to the piste where the two surfaces meet.
+      const packed=new THREE.Mesh(toe,this.terrain.mesh.material);
+      packed.castShadow=packed.receiveShadow=true;
+      root.add(packed);
+      part('steelDark',dir*(w*.5-.24),eave*.5,dir*(d*.5+.26),.12,eave,.13);
+    }
+    // The noticeboard is mounted against the wall, flush with the
+    // stone plinth. Only the projecting canopy is above head height.
+    const cafe=w<19;
+    this.terrain.doors.set(this.terrain.traffic,cafe?0:1,root,.5*d+.24);
+    const sign=this.createCanvasSignTexture(cafe?'山顶咖啡':'雪友休息厅',cafe?'SUMMIT COFFEE':'MOUNTAIN LOUNGE',
+      cafe?'#243936':'#45322a','#f3ead6',cafe?'#bd703c':'#93765a');
+    const board=new THREE.Mesh(new THREE.PlaneGeometry(3.48,.87),this.createSignMaterial(sign));
+    const sx=-w*.246,sy=3.28,sz=.5*d+.357;
+    part('timberDark',sx,sy,sz-.037,3.63,1.014,.069);
+    board.position.set(sx,sy,sz+.006);
+    root.add(board);
+    const x=-w*.31,z=-d*.2,top=eave+rise+.52;
+    part('brickRed',x,top-1.45,z,1.19,2.9,1.34);
+    part('steelDark',x,top+.17,z,1.03,.43,1.1);
+    part('roofSlate',x,top+.38,z,1.5,.14,1.61);
+    part('snowCap',x,top+.51,z,1.49,.16,1.6);
   }
 
   /**
@@ -218,137 +525,108 @@ export class JiangjunshanLandmarks {
   ): void {
     // 1A. Main 2-Story Timber Sunset Lodge (光明顶夕阳观景大厅 — warm cedar, central triangular cross-gable glass atrium, 2F timber deck)
     const [lx, lz] = findSafeSpot(cx - 28, cz - 24, 15.0);
-    const ly = this.terrain.getBaseHeight(lx, lz);
-    const mainLodge = new THREE.Group();
+    const ly = foundation(this.terrain, lx, lz, .62, 15, 9.65);
+    const mainLodge = this.summitTemplate.clone(true);
     mainLodge.position.set(lx, ly, lz);
-    mainLodge.rotation.y = 0.62; // Faces SE across the open summit plaza toward #5/#3 gondolas!
-
-    // Ground stone plinth (extends deeply -3.5m into mountain slope so zero corner floats!)
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(33.5, 4.4, 13.0), m.stonePlinth);
-    plinth.position.y = -1.6;
-    plinth.receiveShadow = true;
-    mainLodge.add(plinth);
-
-    // 2-story warm honey-cedar main body
-    const body = new THREE.Mesh(new THREE.BoxGeometry(32.8, 7.6, 12.2), m.timberWarm);
-    body.position.y = 4.4;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    mainLodge.add(body);
-
-    // Continuous 2nd-floor timber viewing balcony & railings wrapping the plaza front
-    const deckFloor = new THREE.Mesh(new THREE.BoxGeometry(34.0, 0.35, 3.0), m.woodDeck);
-    deckFloor.position.set(0, 4.15, 7.2);
-    deckFloor.castShadow = true;
-    mainLodge.add(deckFloor);
-    const railBar = new THREE.Mesh(new THREE.BoxGeometry(34.0, 0.95, 0.16), m.timberDark);
-    railBar.position.set(0, 4.85, 8.6);
-    mainLodge.add(railBar);
-    for (let px = -15.5; px <= 15.5; px += 3.1) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(0.26, 4.3, 0.26), m.timberDark);
-      col.position.set(px, 2.0, 8.5);
-      mainLodge.add(col);
-    }
-
-    // Window bays across 1F and 2F wings
-    for (const wx of [-12.5, -8.8, 8.8, 12.5]) {
-      for (const wy of [2.2, 6.0]) {
-        const win = new THREE.Mesh(new THREE.BoxGeometry(2.7, 2.1, 0.2), m.glassWarm);
-        win.position.set(wx, wy, 6.12);
-        mainLodge.add(win);
-      }
-    }
-
-    // Main pitched charcoal-slate roof + thick snow drifts
-    this.addPitchedSnowRoof(mainLodge, 33.2, 12.8, 8.15, 4.4, m.roofSlate, m.snowCap);
-
-    // Iconic tall central triangular cross-gable 2-story glass atrium (`step_25_shot_1.png` centerpiece!)
-    const atrium = new THREE.Mesh(new THREE.BoxGeometry(9.6, 9.2, 14.2), m.timberWarm);
-    atrium.position.set(0, 5.2, 1.0);
-    atrium.castShadow = true;
-    mainLodge.add(atrium);
-    const atriumGlass = new THREE.Mesh(new THREE.BoxGeometry(7.2, 7.6, 0.25), m.glassWarm);
-    atriumGlass.position.set(0, 4.8, 8.15);
-    mainLodge.add(atriumGlass);
-    // Cross-gable roof over central glass atrium
-    const cgShape = new THREE.Shape();
-    cgShape.moveTo(-5.8, 0);
-    cgShape.lineTo(0, 4.8);
-    cgShape.lineTo(5.8, 0);
-    cgShape.closePath();
-    const cgGeo = new THREE.ExtrudeGeometry(cgShape, { depth: 15.2, bevelEnabled: false });
-    cgGeo.translate(0, 0, -7.6);
-    const cgRoof = new THREE.Mesh(cgGeo, m.roofSlate);
-    cgRoof.position.set(0, 9.6, 1.0);
-    cgRoof.castShadow = true;
-    mainLodge.add(cgRoof);
+    mainLodge.rotation.y = 0.62;
+    mainLodge.traverse(child => {
+      if (child instanceof THREE.Mesh) child.castShadow = child.receiveShadow = true;
+    });
 
     // Crisp signboard on central atrium fascia
-    const sumSignTex = this.createCanvasSignTexture('光明顶 · 夕阳观景大厅', 'JIANGJUNSHAN SUMMIT 1325M', '#231f20', '#fff7e8', '#e63b2e');
+    const sumSignTex = this.createCanvasSignTexture('光明顶 · 夕阳观景大厅', 'JIANGJUNSHAN SUMMIT', '#231f20', '#fff7e8', '#e63b2e');
     const sumSign = new THREE.Mesh(
       new THREE.PlaneGeometry(6.8, 1.6),
       this.createSignMaterial(sumSignTex, 0.4)
     );
-    sumSign.position.set(0, 8.9, 8.32);
+    sumSign.position.set(0, 8.95, 9.05);
     mainLodge.add(sumSign);
 
     this.group.add(mainLodge);
-    this.collisions.addCircle(lx, lz, 15.5, 'pylon');
+    this.collisions.addLodge(mainLodge,30,12);
     occupied.push([lx, lz]);
 
     // 1B. Right-Flank 1-Story Timber Cafe Annex (angled beside main lodge)
-    const [ax, az] = findSafeSpot(lx + 24, lz - 18, 11.0);
-    const ay = this.terrain.getBaseHeight(ax, az);
-    const annex = new THREE.Group();
-    annex.position.set(ax, ay, az);
-    annex.rotation.y = 0.28;
-    const aPlinth = new THREE.Mesh(new THREE.BoxGeometry(18.0, 3.6, 10.6), m.stonePlinth);
-    aPlinth.position.y = -1.3;
-    const aBody = new THREE.Mesh(new THREE.BoxGeometry(17.4, 4.4, 10.0), m.timberWarm);
-    aBody.position.y = 2.6;
-    aBody.castShadow = true;
-    const aWin = new THREE.Mesh(new THREE.BoxGeometry(13.5, 2.8, 0.2), m.glassWarm);
-    aWin.position.set(0, 2.5, 5.05);
-    annex.add(aPlinth, aBody, aWin);
-    this.addPitchedSnowRoof(annex, 17.8, 10.6, 4.75, 3.4, m.roofSlate, m.snowCap);
-    this.group.add(annex);
-    this.collisions.addCircle(ax, az, 9.5, 'pylon');
-    occupied.push([ax, az]);
+    // Keep adjacent wings out of each other's roof envelopes when trails constrain the plaza.
+    const safeWing = (x: number, z: number, radius: number, pad: number) => {
+      const free = (px: number, pz: number) =>
+        occupied.every(([ox, oz], i) => Math.hypot(px - ox, pz - oz) > radius + (i === 0 ? 20 : 13));
+      const preferred = findSafeSpot(x, z, pad);
+      if (free(...preferred) && isSafeSpot(...preferred, pad)) return preferred;
+      let best: [number, number] | null = null;
+      let score = Infinity;
+      for (let d = 10; d <= 90; d += 10) {
+        for (let i = 0; i < 24; i++) {
+          const px = x + d * Math.cos(i * Math.PI / 12), pz = z + d * Math.sin(i * Math.PI / 12);
+          if (!free(px, pz) || !isSafeSpot(px, pz, pad)) continue;
+          const cost = d + 3 * this.terrain.getSlopeDeg(px, pz);
+          if (cost < score) { score = cost; best = [px, pz]; }
+        }
+      }
+      return best;
+    };
+    const annexSpot = safeWing(lx + 24, lz - 18, 12, 11);
+    if (annexSpot) {
+      const [ax, az] = annexSpot;
+      const ay = this.terrain.getBaseHeight(ax, az);
+      const annex = new THREE.Group();
+      annex.position.set(ax, ay, az);
+      annex.rotation.y = 0.28;
+      const aPlinth = new THREE.Mesh(new THREE.BoxGeometry(18.0, 3.6, 10.6), m.stonePlinth);
+      aPlinth.position.y = -1.3;
+      const aBody = new THREE.Mesh(new THREE.BoxGeometry(17.4, 4.4, 10.0), m.timberWarm);
+      aBody.position.y = 2.6;
+      aBody.castShadow = true;
+      annex.add(aPlinth, aBody);
+      this.hallDetails(annex,m,17.4,10,4.75,3.4,7);
+      this.addPitchedSnowRoof(annex, 17.8, 10.6, 4.75, 3.4, m.roofSlate, m.snowCap,true);
+      this.group.add(annex);
+      this.collisions.addBox('cafe',ax,az,annex.rotation.y,9,5.45,ay+9.28);
+      occupied.push([ax, az]);
+    }
 
     // 1C. Left-Rear Timber Summit Hall (opposite side of plaza)
-    const [wx, wz] = findSafeSpot(cx - 28, cz + 28, 12.0);
-    const wy = this.terrain.getBaseHeight(wx, wz);
-    const westHall = new THREE.Group();
-    westHall.position.set(wx, wy, wz);
-    westHall.rotation.y = 2.25;
-    const wPlinth = new THREE.Mesh(new THREE.BoxGeometry(21.0, 3.8, 11.4), m.stonePlinth);
-    wPlinth.position.y = -1.4;
-    const wBody = new THREE.Mesh(new THREE.BoxGeometry(20.4, 5.2, 10.8), m.timberWarm);
-    wBody.position.y = 3.0;
-    wBody.castShadow = true;
-    westHall.add(wPlinth, wBody);
-    this.addPitchedSnowRoof(westHall, 20.8, 11.4, 5.55, 4.0, m.roofSlate, m.snowCap);
-    this.group.add(westHall);
-    this.collisions.addCircle(wx, wz, 10.5, 'pylon');
-    occupied.push([wx, wz]);
+    const hallSpot = safeWing(cx - 28, cz + 28, 13, 12);
+    if (hallSpot) {
+      const [wx, wz] = hallSpot;
+      const wy = this.terrain.getBaseHeight(wx, wz);
+      const westHall = new THREE.Group();
+      westHall.position.set(wx, wy, wz);
+      westHall.rotation.y = 2.25;
+      const wPlinth = new THREE.Mesh(new THREE.BoxGeometry(21.0, 3.8, 11.4), m.stonePlinth);
+      wPlinth.position.y = -1.4;
+      const wBody = new THREE.Mesh(new THREE.BoxGeometry(20.4, 5.2, 10.8), m.timberWarm);
+      wBody.position.y = 3.0;
+      wBody.castShadow = true;
+      westHall.add(wPlinth, wBody);
+      this.hallDetails(westHall,m,20.4,10.8,5.55,4.0,9);
+      this.addPitchedSnowRoof(westHall, 20.8, 11.4, 5.55, 4.0, m.roofSlate, m.snowCap,true);
+      this.group.add(westHall);
+      this.collisions.addBox('west',wx,wz,westHall.rotation.y,10.5,5.85,wy+10.7);
+      occupied.push([wx, wz]);
+    }
 
     // 1D. Center-Left Red-Brick Utility Cabin (`step_25_shot_1.png` foreground cabin beside #3 gondola!)
-    const [bx, bz] = findSafeSpot(cx - 10, cz - 8, 6.0);
-    const by = this.terrain.getBaseHeight(bx, bz);
-    const cabin = new THREE.Group();
-    cabin.position.set(bx, by, bz);
-    cabin.rotation.y = 0.55;
-    const cPlinth = new THREE.Mesh(new THREE.BoxGeometry(8.2, 2.6, 6.2), m.stonePlinth);
-    cPlinth.position.y = -0.8;
-    const cBody = new THREE.Mesh(new THREE.BoxGeometry(7.8, 3.4, 5.8), m.brickRed);
-    cBody.position.y = 2.0;
-    cBody.castShadow = true;
-    const cDoor = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.3, 0.16), m.timberDark);
-    cDoor.position.set(0, 1.4, 2.94);
-    cabin.add(cPlinth, cBody, cDoor);
-    this.addPitchedSnowRoof(cabin, 8.0, 6.2, 3.65, 2.2, m.roofSlate, m.snowCap);
-    this.group.add(cabin);
-    this.collisions.addCircle(bx, bz, 4.5, 'pylon');
+    const cabinSpot = safeWing(cx - 10, cz - 8, 6, 6);
+    if (cabinSpot) {
+      const [bx, bz] = cabinSpot;
+      const by = this.terrain.getBaseHeight(bx, bz);
+      const cabin = new THREE.Group();
+      cabin.position.set(bx, by, bz);
+      cabin.rotation.y = 0.55;
+      const cPlinth = new THREE.Mesh(new THREE.BoxGeometry(8.2, 2.6, 6.2), m.stonePlinth);
+      cPlinth.position.y = -0.8;
+      const cBody = new THREE.Mesh(new THREE.BoxGeometry(7.8, 3.4, 5.8), m.brickRed);
+      cBody.position.y = 2.0;
+      cBody.castShadow = true;
+      const cDoor = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.3, 0.16), m.timberDark);
+      cDoor.position.set(0, 1.4, 2.94);
+      cabin.add(cPlinth, cBody, cDoor);
+      this.addPitchedSnowRoof(cabin, 8.0, 6.2, 3.65, 2.2, m.roofSlate, m.snowCap);
+      this.group.add(cabin);
+      this.collisions.addBox('cabin',bx,bz,cabin.rotation.y,4.1,3.1,by+6);
+      occupied.push([bx, bz]);
+    }
 
     // 1E. Summit Plaza Iconic Furniture: Sunset Picnic Tables, Orange "夕阳" Barrier Flags, Red Photo Frame, Circular Floodlight Mast
     const px = lx + 14;
@@ -415,46 +693,27 @@ export class JiangjunshanLandmarks {
     occupied: [number, number][]
   ): void {
     const [ax, az] = findSafeSpot(cx, cz, 22.0);
-    const ay = this.terrain.getBaseHeight(ax, az);
     const yaw = 0.35;
+    const ay = foundation(this.terrain, ax, az, yaw, 21.5, 12.5);
 
     // 2A. A区雪具大厅 (2-story stone & glass hall + prominent central timber triangular gable)
-    const hall = new THREE.Group();
+    const hall = this.baseTemplate.clone(true);
     hall.position.set(ax, ay, az);
     hall.rotation.y = yaw;
-    const hPlinth = new THREE.Mesh(new THREE.BoxGeometry(46.0, 4.2, 22.0), m.stonePlinth);
-    hPlinth.position.y = -1.4;
-    const hBody = new THREE.Mesh(new THREE.BoxGeometry(44.8, 9.2, 20.6), m.steelWhite);
-    hBody.position.y = 5.2;
-    hBody.castShadow = true;
-    const hGlass = new THREE.Mesh(new THREE.BoxGeometry(36.0, 6.6, 0.3), m.glassWarm);
-    hGlass.position.set(0, 5.2, 10.35);
-    const hTerrace = new THREE.Mesh(new THREE.BoxGeometry(45.5, 0.45, 5.2), m.stonePlinth);
-    hTerrace.position.set(0, 3.6, 12.6);
-    hall.add(hPlinth, hBody, hGlass, hTerrace);
-    this.addPitchedSnowRoof(hall, 45.6, 21.6, 9.75, 5.6, m.roofSlate, m.snowCap);
-
-    // Prominent central timber-trimmed triangular gable
-    const gableShape = new THREE.Shape();
-    gableShape.moveTo(-8.5, 0);
-    gableShape.lineTo(0, 6.2);
-    gableShape.lineTo(8.5, 0);
-    gableShape.closePath();
-    const gGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 5.5, bevelEnabled: false });
-    const gMesh = new THREE.Mesh(gGeo, m.timberWarm);
-    gMesh.position.set(0, 9.4, 8.2);
-    hall.add(gMesh);
+    hall.traverse(child => {
+      if (child instanceof THREE.Mesh) child.castShadow = child.receiveShadow = true;
+    });
 
     const aSignTex = this.createCanvasSignTexture('将军山 A区雪具大厅', 'ZONE A SKI SERVICE HALL', '#1e2430', '#ffffff', '#e63b2e');
     const aSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(14.0, 3.2),
+      new THREE.PlaneGeometry(9.8, 2.2),
       this.createSignMaterial(aSignTex, 0.4)
     );
-    aSign.position.set(0, 9.6, 13.85);
+    aSign.position.set(0, 8.95, 12.04);
     hall.add(aSign);
 
     this.group.add(hall);
-    this.collisions.addCircle(ax, az, 23.0, 'pylon');
+    this.collisions.addLodge(hall,43,18);
     occupied.push([ax, az]);
 
     // 2B. 阿勒泰 人类滑雪起源地博物馆 (Long low chocolate-brown museum + 2-story warm timber rooftop pavilion!)
@@ -479,7 +738,10 @@ export class JiangjunshanLandmarks {
       const mTopGlass = new THREE.Mesh(new THREE.BoxGeometry(12.2, 3.6, 0.25), m.glassWarm);
       mTopGlass.position.set(13.5, 10.6, 5.55);
       mus.add(mBody, mSnow, mTop, mTopGlass);
-      this.addPitchedSnowRoof(mus, 15.6, 11.6, 13.1, 2.2, m.roofSlate, m.snowCap);
+      const pavilionRoof = new THREE.Group();
+      pavilionRoof.position.x = 13.5;
+      this.addPitchedSnowRoof(pavilionRoof, 15.6, 11.6, 13.1, 2.2, m.roofSlate, m.snowCap);
+      mus.add(pavilionRoof);
       // Facade lettering: 阿勒泰 人类滑雪起源地博物馆
       const musTex = this.createCanvasSignTexture('阿勒泰 人类滑雪起源地博物馆', 'MUSEUM OF THE ORIGIN OF SKIING', '#6f4a36', '#f7ede2');
       const musSign = new THREE.Mesh(
@@ -489,7 +751,7 @@ export class JiangjunshanLandmarks {
       musSign.position.set(-4.0, 5.4, 9.08);
       mus.add(musSign);
       this.group.add(mus);
-      this.collisions.addCircle(mx, mz, 18.0, 'pylon');
+      this.collisions.addBox('museum',mx,mz,mus.rotation.y,23,9,my+15.7);
       occupied.push([mx, mz]);
     }
 
@@ -510,7 +772,7 @@ export class JiangjunshanLandmarks {
       hotel.add(hb, hg);
       this.addPitchedSnowRoof(hotel, 19.4, 13.0, 11.2, 3.6, m.roofSlate, m.snowCap);
       this.group.add(hotel);
-      this.collisions.addCircle(hx, hz, 10.5, 'pylon');
+      this.collisions.addBox('hotel-'+i,hx,hz,hotel.rotation.y,9.5,6.5,hy+15);
       occupied.push([hx, hz]);
     }
 
@@ -584,7 +846,8 @@ export class JiangjunshanLandmarks {
 
     hall.add(bPlinth, bGlassBody, bRoofFrame, bRoofSnow, woodCenter, centerSign, roofSign, terrace);
     this.group.add(hall);
-    this.collisions.addCircle(bx, bz, 24.0, 'pylon');
+    this.collisions.addBox('B',bx,bz,yaw,26,10,by+15);
+    this.collisions.addBox('B',bx,bz,yaw,28,6.25,by+1,15.2);
     occupied.push([bx, bz]);
 
     // Adjacent 3-story dark-timber & stone pitched-roof hotel right beside B区雪具大厅
@@ -605,7 +868,7 @@ export class JiangjunshanLandmarks {
       hotel.add(hb, hg);
       this.addPitchedSnowRoof(hotel, 24.4, 14.4, 12.0, 3.8, m.roofSlate, m.snowCap);
       this.group.add(hotel);
-      this.collisions.addCircle(hx, hz, 12.5, 'pylon');
+      this.collisions.addBox('hotel-b',hx,hz,hotel.rotation.y,12,7.2,hy+16);
       occupied.push([hx, hz]);
     }
   }
@@ -632,24 +895,23 @@ export class JiangjunshanLandmarks {
       const topYaw = Math.atan2(pTop[0] - pPrev[0], pTop[2] - pPrev[2]) + Math.PI;
 
       const g = new THREE.Group();
-      g.position.set(pTop[0], pTop[1], pTop[2]);
+      g.position.set(pTop[0], terminalFloor(this.terrain, pTop[0], pTop[2], topYaw, 1), pTop[2]);
       g.rotation.y = topYaw;
       // Red trim band + bold curved side signboard along the gondola shroud
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.36, 15.0), m.accentRed);
-      trim.position.set(0, 7.6, 0);
-      const sideL = new THREE.Mesh(new THREE.PlaneGeometry(11.5, 2.2), signMat);
-      sideL.position.set(-3.65, 6.2, 0);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(12.92, 0.12, 20.8), m.accentRed);
+      trim.position.set(0, 6.65, 0);
+      const sideL = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 1.74), signMat);
+      sideL.position.set(-6.52, 7.92, 0);
       sideL.rotation.y = -Math.PI / 2;
-      const sideR = new THREE.Mesh(new THREE.PlaneGeometry(11.5, 2.2), signMat);
-      sideR.position.set(3.65, 6.2, 0);
+      const sideR = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 1.74), signMat);
+      sideR.position.set(6.52, 7.92, 0);
       sideR.rotation.y = Math.PI / 2;
       g.add(trim, sideL, sideR);
 
       // #3 Gondola's iconic ice-blue rounded front nose (`step_25_shot_1.png` bottom-left!)
       if (is3) {
-        const nose = new THREE.Mesh(new THREE.CylinderGeometry(3.55, 3.55, 2.8, 18, 1, false, -Math.PI / 2, Math.PI), iceBlueNose);
-        nose.rotation.z = Math.PI / 2;
-        nose.position.set(0, 6.2, 7.3);
+        const nose = new THREE.Mesh(new THREE.BoxGeometry(11.6, .28, .14), iceBlueNose);
+        nose.position.set(0, 6.72, 10.43);
         g.add(nose);
       }
       this.group.add(g);

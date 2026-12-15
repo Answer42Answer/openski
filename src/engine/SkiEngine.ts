@@ -1,11 +1,13 @@
+import { RideFeedback } from './RideFeedback';
 import * as THREE from 'three';
+import { VisorView } from './VisorView';
+import { RiderShadow } from './RiderShadow';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type {
   CameraMode,
   CityData,
   CrowdLevel,
   CrowdRecommendationReport,
-  LandmarkData,
   LiftRideStatus,
   LiveWeatherInfo,
   NearbyLiftInfo,
@@ -21,6 +23,7 @@ import type {
   TrailData,
   WeatherMode,
 } from '../types';
+import { QualityController, type QualityMode } from './Quality';
 import { TerrainField } from './TerrainField';
 import { AtmosphereSystem } from './AtmosphereSystem';
 import { AlpinePostFX } from './PostFX';
@@ -62,15 +65,8 @@ import {
   type LoadingProgress,
 } from '../utils/assetLoader';
 
-export interface ScreenPin {
-  id: string;
-  name: string;
-  sub: string;
-  kind: string;
-  x: number;
-  y: number;
-  visible: boolean;
-}
+import { overviewPins, type ScreenPin } from './OverviewPins';
+export type { ScreenPin } from './OverviewPins';
 
 export interface PreviewPointInfo {
   elevationM: number;
@@ -144,6 +140,7 @@ export class SkiEngine {
   public challenges: ChallengeSystem;
   private nightPisteLight: THREE.PointLight;
   private nightAheadLight: THREE.PointLight;
+  public readonly feedback = new RideFeedback();
   private prevAirborneAudio = false;
   private lastClickTime = 0;
   private mobileFramePhase = 0;
@@ -200,11 +197,17 @@ export class SkiEngine {
   private chaseLookOffsetSmooth = new THREE.Vector3(0, -1.2, -18);
   private camHeadingSmooth = 0;
   private camRollSmooth = 0;
+  private pursuitSpeed=0;
+  private pursuitSide=0;
+  private readonly pursuitVelocity=new THREE.Vector3();
+  private lateralLoad=0;
+  private slopeLoad=0;
   private skiOrbitYaw = 0;
   private skiOrbitPitch = 0;
   private skiOrbitIdleSec = 99;
   private wardrobeShowcaseSec = 0;
   private camTransitioning = false;
+  private inspectingLandmark = false;
   private camTargetPos = new THREE.Vector3();
   private camTargetLook = new THREE.Vector3();
   private tmpFwdBody = new THREE.Vector3();
@@ -216,6 +219,8 @@ export class SkiEngine {
   private tmpDesiredLook = new THREE.Vector3();
   private tmpDesiredOffset = new THREE.Vector3();
   private tmpDesiredLookOffset = new THREE.Vector3();
+  private crowdClearance=0;
+  private readonly cameraAnchor = new THREE.Vector3();
   private tmpBehindDir = new THREE.Vector3();
 
   private rafId = 0;
@@ -234,12 +239,8 @@ export class SkiEngine {
   private outerLightBaker: TerrainLightBaker;
   private macroLightReady = false;
 
-  // Mobile Adaptive Dynamic Resolution Scaler (DRS): keeps Retina crispness (1.85-2.0 DPR) while guarding 55-60 FPS
-  private mobileDprCurrent = 1.85;
-  private mobileDprMin = 1.25;
-  private mobileDprMax = 2.0;
-  private mobileFrameTimeEma = 0.0166;
-  private mobileDrsCooldown = 3.0; // wait 3s after boot/resort load before adapting
+  public readonly quality: QualityController;
+  private aoRequested = true;
 
   // Bindings for clean teardown
   private onResizeBound: () => void;
@@ -268,6 +269,8 @@ export class SkiEngine {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     this.mobilePerf = isMobilePerformanceTier();
+    this.quality = new QualityController(this.mobilePerf, navigator.hardwareConcurrency,
+      (navigator as Navigator & { deviceMemory?: number }).deviceMemory);
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(54, w / h, this.mobilePerf ? 8.0 : 0.25, this.mobilePerf ? 32000 : 36000);
@@ -278,22 +281,17 @@ export class SkiEngine {
       powerPreference: 'high-performance',
       logarithmicDepthBuffer: false,
     });
-    const nativeDpr = window.devicePixelRatio || 1;
-    this.mobileDprMax = Math.min(nativeDpr, 2.0);
-    this.mobileDprMin = Math.min(nativeDpr, 1.25);
-    this.mobileDprCurrent = Math.min(nativeDpr, 1.85);
+    this.renderer.setPixelRatio(this.quality.pixelRatio(w, h, window.devicePixelRatio || 1));
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(this.mobilePerf ? this.mobileDprCurrent : Math.min(nativeDpr, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.mobilePerf ? 1.06 : 1.02;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = this.mobilePerf ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
-    if (this.mobilePerf) {
-      // Mobile smart shadow cadence: bake static overview shadows once, update dynamic ski shadows at 30 Hz
-      this.renderer.shadowMap.autoUpdate = false;
-      this.renderer.shadowMap.needsUpdate = true;
-    }
+    // Three r172 soft PCF reconstructs fractional texels with nine samples.
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Render one shadow map per simulation frame. The AO normals pass must not redraw it.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     container.appendChild(this.renderer.domElement);
 
     // WebGL2 4x MSAA HDR Post-FX on desktop; direct fast-path rendering on mobile GPUs
@@ -310,6 +308,7 @@ export class SkiEngine {
 
     this.terrain = new TerrainField(this.mobilePerf);
     this.atmosphere = new AtmosphereSystem(this.scene, this.renderer, this.mobilePerf);
+    this.terrain.snowDepth=this.atmosphere.snowDepth;
     this.atmosphere.setGeoContext(this.climateCtx.lat, this.climateCtx.peakElevation);
 
     // Macro terrain light bakers: natural alpine shadow/valley balance (baked ONCE on load/time-change -> 0.00ms/frame!)
@@ -317,17 +316,23 @@ export class SkiEngine {
       ? { resolution: 1024, sunSteps: 128, sunGrowth: 1.048, skyAzimuths: 8, skySteps: 32, skyGrowth: 1.14, softness: 11, bias: 1.3, forestShadow: 0.34, treeHeight: 13, aoPower: 1.52, tpiNear: 40, tpiFar: 180, tpiGain: 1.75, tpiAmp: 0.12 }
       : { resolution: 1025, sunSteps: 176, sunGrowth: 1.038, skyAzimuths: 12, skySteps: 44, skyGrowth: 1.1, softness: 12, bias: 1.2, forestShadow: 0.35, treeHeight: 13, aoPower: 1.55, tpiNear: 40, tpiFar: 180, tpiGain: 1.8, tpiAmp: 0.12 });
     this.outerLightBaker = new TerrainLightBaker(this.renderer, this.mobilePerf
-      ? { resolution: 256, sunSteps: 96, sunGrowth: 1.07, skyAzimuths: 8, skySteps: 22, skyGrowth: 1.18, softness: 10, bias: 4.5, aoPower: 1.50, tpiNear: 600, tpiFar: 2600, tpiGain: 1.7, tpiAmp: 0.12 }
-      : { resolution: 256, sunSteps: 112, sunGrowth: 1.06, skyAzimuths: 10, skySteps: 30, skyGrowth: 1.14, softness: 10, bias: 4, aoPower: 1.55, tpiNear: 600, tpiFar: 2600, tpiGain: 1.8, tpiAmp: 0.12 });
+      ? { resolution: 320, sunSteps: 96, sunGrowth: 1.07, skyAzimuths: 8, skySteps: 24, skyGrowth: 1.2, softness: 13, bias: 2.8, aoPower: 1.50, tpiNear: 320, tpiFar: 1470, tpiGain: 1.7, tpiAmp: 0.12 }
+      : { resolution: 512, sunSteps: 122, sunGrowth: 1.06, skyAzimuths: 10, skySteps: 34, skyGrowth: 1.16, softness: 15, bias: 1.65, aoPower: 1.55, tpiNear: 236, tpiFar: 1450, tpiGain: 1.8, tpiAmp: 0.12 });
     this.collisions = new CollisionWorld();
     this.park = new TerrainParkSystem(this.terrain);
     this.skiJumps = new SkiJumpSystem(this.terrain);
-    this.resortBuilder = new ResortBuilder(this.terrain, this.collisions, this.park, this.mobilePerf);
+    const samples=this.mobilePerf ? this.renderer.getContext().getContextAttributes()?.antialias===true
+      : this.renderer.capabilities.maxSamples>=4;
+    this.resortBuilder = new ResortBuilder(this.terrain, this.collisions, this.park, this.mobilePerf,samples);
+    if(!this.mobilePerf){
+      this.postFX.panes=this.resortBuilder.windowReflections;
+      this.postFX.panes.useHistory=true;
+    }
     this.character = new SkiCharacterRig();
     this.physics = new SkiPhysics(this.terrain, this.park, this.collisions);
     this.physics.preferredStance = this.currentStance;
-    this.vfx = new SnowVFX(this.mobilePerf);
-    this.crowd = new CrowdSystem(this.terrain, this.mobilePerf);
+    this.vfx = new SnowVFX(this.terrain, this.mobilePerf);
+    this.crowd = new CrowdSystem(this.terrain, this.mobilePerf,this.vfx);
     if (options?.sharedAudio) {
       this.audio = options.sharedAudio;
       this.ownsAudio = false;
@@ -346,6 +351,10 @@ export class SkiEngine {
     this.scene.add(this.skiJumps.group);
     this.scene.add(this.challenges.group);
     this.scene.add(this.character.container);
+    if (!this.mobilePerf) {
+      this.character.visor=new VisorView(this.terrain,this.collisions,this.crowd);
+      this.terrain.riderShadow = this.postFX.riderShadow = new RiderShadow(this.character, this.atmosphere.sunDir, this.renderer,this.crowd,this.atmosphere.sunLight.shadow);
+    }
     this.scene.add(this.vfx.group);
     this.scene.add(this.crowd.group);
     this.character.setVisible(false);
@@ -380,13 +389,13 @@ export class SkiEngine {
 
     // Pre-download ALL resort data + 22 shared 3D GLB models in a SINGLE parallel wave (zero waterfall + cached across switches!)
     const sharedModelSpecs: [string, string, number][] = [
-      ['gondola_pro', assetUrl('/models/gondola_pro.glb'), 60_000],
+      ['gondola_pro', assetUrl('/models/gondola_pro.glb?v=2'), 164_000],
       ['chairlift_pro', assetUrl('/models/chairlift_pro.glb'), 56_000],
-      ['lift_pylon', assetUrl('/models/lift_pylon.glb'), 52_000],
-      ['lift_terminal', assetUrl('/models/lift_terminal.glb'), 42_000],
-      ['summit_lodge', assetUrl('/models/summit_lodge.glb'), 125_000],
-      ['base_lodge', assetUrl('/models/base_lodge.glb'), 192_000],
-      ['resort_chalet', assetUrl('/models/resort_chalet.glb'), 56_000],
+      ['lift_pylon', assetUrl('/models/lift_pylon.glb?v=2'), 153_000],
+      ['lift_terminal', assetUrl('/models/lift_terminal.glb?v=4'), 253_456],
+      ['summit_lodge', assetUrl('/models/summit_lodge.glb?v=5'), 782_216],
+      ['base_lodge', assetUrl('/models/base_lodge.glb?v=5'), 1_042_336],
+      ['resort_chalet', assetUrl('/models/resort_chalet.glb?v=5'), 319_532],
       ['pine_tree', assetUrl('/models/pine_tree.glb'), 105_000],
       ['pine_larch', assetUrl('/models/pine_larch.glb'), 160_000],
       ['snow_cannon', assetUrl('/models/snow_cannon.glb'), 10_000],
@@ -394,8 +403,8 @@ export class SkiEngine {
       ['ski_jump_tower', assetUrl('/models/ski_jump_tower.glb'), 18_000],
       ['park_rail', assetUrl('/models/park_rail.glb'), 9_000],
       ['park_box', assetUrl('/models/park_box.glb'), 6_000],
-      ['npc_ski', assetUrl('/models/npc_ski.glb'), 152_000],
-      ['npc_snowboard', assetUrl('/models/npc_snowboard.glb'), 146_000],
+      ['npc_ski', assetUrl('/models/npc_ski.glb?v=15'), 1_093_712],
+      ['npc_snowboard', assetUrl('/models/npc_snowboard.glb?v=15'), 1_040_488],
     ];
 
     const byteEntries: Record<string, number> = {
@@ -403,13 +412,11 @@ export class SkiEngine {
       heightmap: 2_100_000,
       terrain_splat: 860_000,
       resort_data: 95_000,
-      city_data: 135_000,
+      city_data: 185_000,
       skier_pro: 1_550_000,
       snowboarder_pro: 1_450_000,
-      skis_pro: 85_000,
       snowboard_pro: 75_000,
-      ski_pole: 16_000,
-      freeride_pack: 35_000,
+      freeride_pack: 2_101_716,
     };
     for (const [key, , est] of sharedModelSpecs) {
       byteEntries[key] = est;
@@ -436,16 +443,19 @@ export class SkiEngine {
       )
     );
 
-    const [, resortData, cityData] = await Promise.all([
+    const [, resortData, cityData, localWays] = await Promise.all([
       this.terrain.load(dataDir, {
         onMeta: tracker.makeReporter('terrain_meta'),
         onHeightmap: tracker.makeReporter('heightmap'),
         onSplat: tracker.makeReporter('terrain_splat'),
       }),
-      fetchJsonWithProgress<ResortData>(`${dataDir}/resort_data.json`, 95_000, tracker.makeReporter('resort_data')),
-      fetchJsonWithProgress<CityData>(`${dataDir}/city_data.json`, 135_000, tracker.makeReporter('city_data')),
+      fetchJsonWithProgress<ResortData>(`${dataDir}/resort_data.json?v=jl3`, 95_000, tracker.makeReporter('resort_data')),
+      fetchJsonWithProgress<CityData>(`${dataDir}/city_data.json`, 185_000, tracker.makeReporter('city_data')),
+      (this.resortMeta?.id??'jiangjunshan')==='jiangjunshan'
+        ? fetch(`${dataDir}/valley_streets.json`).then(r=>r.ok?r.json() as Promise<Pick<CityData,'roads'>>:undefined)
+          .catch(()=>undefined) : undefined,
       this.character.load((key, loaded, total) => tracker.makeReporter(key)(loaded, total)),
-      this.atmosphere.loadRealOuterVista(dataDir),
+      this.atmosphere.loadRealOuterVista(dataDir, this.terrain.rockRelief,this.terrain.scree,this.terrain.winterCover.texture),
       prefetchSharedModels,
     ]);
     if (this.disposed) return;
@@ -455,6 +465,12 @@ export class SkiEngine {
     await yieldFrame();
     if (this.disposed) return;
 
+    if(localWays?.roads){
+      for(const road of localWays.roads){
+        for(const p of road.pts)p[1]=this.terrain.getHeight(p[0],p[2]);
+        cityData.roads.push(road);
+      }
+    }
     this.resortData = resortData;
     const resortId = this.resortMeta?.id ?? 'jiangjunshan';
     const shortName = this.resortMeta?.shortName ?? resortData.resort.name;
@@ -467,7 +483,7 @@ export class SkiEngine {
 
     // Grade real cross-slope ski piste beds & subtle snowcat shoulder berms into terrain BEFORE placing kickers & fences!
     this.terrain.gradeTrails(resortData.trails);
-    this.scene.add(this.terrain.mesh);
+    // ResortBuilder mounts the tiled render mesh after the park has finished grading.
 
     emitProgress(80, '正在构建地形公园、U型池与跳台群', '对齐雪面高程与起跳台曲线');
     await yieldFrame();
@@ -476,10 +492,12 @@ export class SkiEngine {
     // Build physical Terrain Park & Backcountry tabletops FIRST, and hook exact world-height override (ZERO clipping!)
     await this.park.build(resortData.trails);
     if (this.disposed) return;
-    this.terrain.setHeightOverride((x, z, baseH) => this.park.getWorldHeight(x, z, baseH));
+    this.terrain.setHeightOverride((x, z, baseH) => this.park.getWorldHeight(x, z, baseH),
+      (x,z,r)=>this.park.intersects(x,z,r));
 
     // Build authentic Olympic elevated high-tower Ski Jumping Hills (K95 / K70 / K37 / K18) with rideable in-runs & FIS landing lines!
     this.skiJumps.build(resortData.trails);
+    this.atmosphere.joinTerrain(this.terrain.mesh.geometry);
     this.physics.setSkiJumpSystem(this.skiJumps);
 
     emitProgress(88, '正在装配缆车索道、雪具大厅与 AI 滑手', '构建雪道护栏、森林与山顶地标');
@@ -491,7 +509,7 @@ export class SkiEngine {
       : undefined;
     await Promise.all([
       this.resortBuilder.buildAll(resortData, cityData, litByLabel),
-      this.crowd.init(resortData.trails, resortData.lifts, resortData.landmarks),
+      this.crowd.init(resortData.trails, resortData.lifts, resortData.landmarks,this.character.fabricRelief),
     ]);
     if (this.disposed) return;
 
@@ -503,11 +521,14 @@ export class SkiEngine {
     this.initMacroTerrainLight();
     // Every lit material (terrain, forest, rocks, lodges, lifts, park, rider, NPCs) joins the baked lighting
     applyTerrainLightingToObject(this.scene);
+    if(this.mobilePerf)this.character.detail.mobileShadows(this.character.trickGroup,this.atmosphere.sunLight.shadow);
+    this.postFX.riderShadow?.attachReceivers();
     // Glossy materials (lenses, glass, chrome, helmet shells) keep crisp sky reflections
     registerGlossyMaterials(this.scene);
 
     this.physics.setResortName(shortName);
     this.physics.setTrails(resortData.trails, resortData.lifts);
+    this.crowd.setObstacles(this.collisions);
     this.physics.setCrowdCollider((p, v, ah) => this.crowd.resolvePlayerCollision(p, v, ah));
     this.character.setStyle(this.currentRideStyle);
     this.character.applyOutfit(this.currentOutfit);
@@ -521,6 +542,7 @@ export class SkiEngine {
 
     // Sync initial atmosphere uniforms
     this.setTimeOfDay(this.currentTimeOfDay);
+    this.applyQuality();
     this.resortBuilder.setForestShadowCast(false);
     this.atmosphere.focusShadowOn(this.overviewShadowCenter, this.overviewShadowRadius);
 
@@ -544,6 +566,18 @@ export class SkiEngine {
     this.lastOverviewPinSig = '';
     // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
     applyTerrainLightingToObject(this.scene);
+    // Start compiling distant variants while the loading screen is still up.
+    // Desktop post-processing renders to a different colour space, so only
+    // precompile on the direct mobile path when the driver can work in parallel.
+    if (this.mobilePerf && this.renderer.extensions.has('KHR_parallel_shader_compile')) {
+      emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
+      this.renderer.compile(this.resortBuilder.group, this.camera, this.scene);
+      // The crowd uses separate morph and instancing variants. Include
+      // the hidden meshes, even when the first view is an empty piste.
+      this.renderer.compile(this.crowd.riders, this.camera, this.scene);
+      await yieldFrame();
+      if (this.disposed) return;
+    }
     emitProgress(100, '雪场实景加载完成', `${shortName} · 准备进入沙盘`);
     this.callbacks.onLoaded(resortData);
     this.clock.start();
@@ -643,10 +677,12 @@ export class SkiEngine {
   private initMacroTerrainLight(): void {
     const inner = this.terrain.getHeightFieldSource();
     this.innerLightBaker.setSplat(this.terrain.splatTexture);
+    this.innerLightBaker.setDistrict(this.terrain.district);
     this.innerLightBaker.setHeightField(inner);
     this.innerLightBaker.bakeSky();
     this.innerLightBaker.bakeSun(this.atmosphere.sunDir);
 
+    terrainLightUniforms.uTlHeight.value = this.innerLightBaker.heightTexture;
     terrainLightUniforms.uTlSunVis.value = this.innerLightBaker.sunTexture;
     terrainLightUniforms.uTlSkyVis.value = this.innerLightBaker.skyTexture;
     terrainLightUniforms.uTlBounds.value.set(inner.minX, inner.minZ, inner.worldSize, inner.worldSize);
@@ -686,7 +722,8 @@ export class SkiEngine {
 
   /** QA / quality: toggle ground-truth ambient occlusion (and its intensity / resolution scale). */
   public setAmbientOcclusion(enabled: boolean, intensity = 0.24, resolutionScale = 0.5): void {
-    this.postFX.setAmbientOcclusion(enabled, intensity, resolutionScale);
+    this.aoRequested = enabled;
+    this.postFX.setAmbientOcclusion(enabled && this.quality.ao, intensity, Math.min(resolutionScale, this.quality.aoScale));
   }
 
   /** QA: switch the HDR tone-mapping operator ('agx' | 'aces' | 'neutral') to compare snow highlight roll-off. */
@@ -837,6 +874,7 @@ export class SkiEngine {
   }
 
   public setCameraMode(cm: CameraMode): void {
+    this.crowdClearance=0;
     this.cameraMode = cm;
     if (cm === 'filmer') {
       this.skiOrbitYaw = 0;
@@ -850,6 +888,10 @@ export class SkiEngine {
       );
     } else if (cm === 'third') {
       const fwd = new THREE.Vector3(-Math.sin(this.physics.headingRad), 0, -Math.cos(this.physics.headingRad));
+      this.pursuitSpeed=0;
+      this.pursuitSide=0;
+      this.lateralLoad=this.slopeLoad=0;
+      this.pursuitVelocity.copy(this.physics.vel);
       this.chasePosOffsetSmooth.set(-fwd.x * 3.35, 1.52, -fwd.z * 3.35);
       this.chaseLookOffsetSmooth.set(fwd.x * 20, -1.5, fwd.z * 20);
     }
@@ -880,7 +922,15 @@ export class SkiEngine {
 
   /** Pin the camera to an absolute world-space viewpoint (meters, local tangent plane, +Y up). */
   public setPhotoCamera(px: number, py: number, pz: number, lx: number, ly: number, lz: number, fov = 50): void {
-    this.photoCam = { pos: new THREE.Vector3(px, py, pz), look: new THREE.Vector3(lx, ly, lz), fov };
+    const pos=new THREE.Vector3(px,py,pz),look=new THREE.Vector3(lx,ly,lz);
+    // An uphill portrait can place the camera below the slope even when
+    // it is above the rider. Keep the near-plane corners clear as well.
+    const halfHeight=Math.tan(fov*Math.PI/360)*this.camera.near;
+    const margin=Math.max(.42,halfHeight*Math.hypot(1,this.camera.aspect)+.19);
+    if(!this.collisions.inBuilding(lx,lz,.35) && pos.distanceToSquared(look)<18*18)
+      this.collisions.clipCamera(look,pos);
+    pos.y=Math.max(pos.y,this.terrain.getHeight(pos.x,pos.z)+margin);
+    this.photoCam={pos,look,fov};
   }
 
   public clearPhotoCamera(): void {
@@ -911,6 +961,9 @@ export class SkiEngine {
     this.camera.position.copy(this.photoCam.pos);
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(this.photoCam.look);
+    const extent = THREE.MathUtils.clamp(this.photoCam.pos.distanceTo(this.photoCam.look)*1.7,this.mobilePerf?56:86,1600);
+    this.atmosphere.focusShadowOn(this.photoCam.look,extent,true);
+    this.renderer.shadowMap.needsUpdate = true;
     if (Math.abs(this.camera.fov - this.photoCam.fov) > 0.01) {
       this.camera.fov = this.photoCam.fov;
       this.camera.updateProjectionMatrix();
@@ -955,6 +1008,10 @@ export class SkiEngine {
       this.nightAheadLight.intensity = 0;
       this.resortBuilder.highlightTrail(trail.id, true);
       if (focusCamera && trail.points.length >= 2) {
+        this.inspectingLandmark = false;
+        this.controls.minDistance=240;
+        this.atmosphere.focusShadowOn(this.overviewShadowCenter,this.overviewShadowRadius);
+        this.renderer.shadowMap.needsUpdate=true;
         const mid = trail.points[Math.floor(trail.points.length * 0.4)];
         const start = trail.points[0];
         this.camTargetLook.set(mid[0], mid[1], mid[2]);
@@ -979,7 +1036,25 @@ export class SkiEngine {
     }
   }
 
+  public focusLandmark([,,x,z,h,dx,dy,dz]:import('./LandmarkViews').LandmarkView):void {
+    if (this.mode !== 'overview') return;
+    this.camTransitioning=false;
+    this.inspectingLandmark = true;
+    this.controls.minDistance=14;
+    const y=this.terrain.getBaseHeight(x,z)+h;
+    this.resortBuilder.highlightTrail(null,false);
+    this.controls.target.set(x,y,z);
+    this.camera.position.copy(this.controls.target).add(new THREE.Vector3(dx,dy,dz));
+    this.camera.position.y=Math.max(this.camera.position.y,
+      this.terrain.getBaseHeight(this.camera.position.x,this.camera.position.z)+5);
+    this.controls.update();
+    this.atmosphere.focusShadowOn(this.controls.target,Math.max(55,Math.hypot(dx,dz)),true);
+    this.renderer.shadowMap.needsUpdate=true;
+  }
+
   public enterOverviewMode(): void {
+    this.inspectingLandmark = false;
+    this.controls.minDistance=240;
     this.mode = 'overview';
     this.challenges.stop();
     this.callbacks.onChallengeUpdate?.(this.challenges.getStatus());
@@ -1416,15 +1491,27 @@ export class SkiEngine {
     Object.assign(this.keys, partial);
   }
 
+  public setQuality(mode: QualityMode): void {
+    this.quality.select(mode);
+    this.applyQuality();
+  }
+
+  private applyQuality(): void {
+    this.resortBuilder.detailRange = this.quality.distance;
+    this.atmosphere.setShadowResolution(this.quality.shadowSize);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.setAmbientOcclusion(this.aoRequested);
+    this.handleResize();
+  }
+
   private handleResize(): void {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    const ratio = this.quality.pixelRatio(w, h, window.devicePixelRatio || 1);
+    if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h);
-    if (this.mobilePerf) {
-      this.renderer.setPixelRatio(this.mobileDprCurrent);
-    }
     this.postFX.setSize(w, h);
   }
 
@@ -1540,7 +1627,7 @@ export class SkiEngine {
     if (this.activeDragPointerId !== null && e.pointerId !== this.activeDragPointerId) return;
     this.activeDragPointerId = null;
     this.isDraggingPreview = false;
-    if (this.mode !== 'overview') return;
+    if (this.mode !== 'overview' || this.inspectingLandmark) return;
     const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
     if (dist > 6) return; // was an orbit drag, not a click
 
@@ -1595,34 +1682,9 @@ export class SkiEngine {
   }
 
   private projectLandmarks(): ScreenPin[] {
-    if (!this.resortData || this.mode !== 'overview') return [];
-    const w = this.renderer.domElement.clientWidth;
-    const h = this.renderer.domElement.clientHeight;
-    const pins: ScreenPin[] = [];
-    const v = new THREE.Vector3();
-
-    for (const lm of this.resortData.landmarks as LandmarkData[]) {
-      v.set(lm.pos[0], lm.pos[1] + 45, lm.pos[2]);
-      v.project(this.camera);
-      const sx = (v.x * 0.5 + 0.5) * w;
-      const sy = (-v.y * 0.5 + 0.5) * h;
-      // Avoid clipping behind desktop sidebars; on compact mobile (collapsed pills), allow full central mountain framing
-      const minX = this.mobilePerf ? 56 : 365;
-      const maxX = this.mobilePerf ? w - 56 : w - 210;
-      const minY = this.mobilePerf ? 54 : 95;
-      const maxY = this.mobilePerf ? h - 54 : h - 85;
-      const visible = v.z < 1 && sx > minX && sx < maxX && sy > minY && sy < maxY;
-      pins.push({
-        id: lm.id,
-        name: lm.name,
-        sub: lm.kind === 'city' ? '距雪场 1.6km' : lm.name.includes('m)') ? '' : `${lm.elev}m`,
-        kind: lm.kind,
-        x: sx,
-        y: sy,
-        visible,
-      });
-    }
-    return pins;
+    const view = this.renderer.domElement;
+    return this.resortData ? overviewPins(this.resortData, this.selectedTrail, this.camera,
+      this.terrain, view.clientWidth, view.clientHeight) : [];
   }
 
   private updateSkiCamera(dt: number, telemetry: SkiTelemetry): void {
@@ -1765,12 +1827,33 @@ export class SkiEngine {
       const baseDist = onJump
         ? 2.85 + speedNorm * 0.55
         : 3.35 + speedNorm * 0.85 + tuckPull + airPull - telemetry.ollieCharge * 0.12;
-      const dist = THREE.MathUtils.lerp(baseDist, 2.85, showcaseBlend);
+      // A following skier eases into a turn after the leader and closes
+      // up under braking. Smooth the difference in velocities, not the
+      // absolute world coordinates, to avoid lag when cruising fast.
+      const speed=telemetry.speedKmh/3.6;
+      const lean=this.physics.edgeAngle;
+      this.pursuitSpeed+=(speed-this.pursuitSpeed)*(1-Math.exp(-dt*2.1));
+      this.pursuitSide+=(lean-this.pursuitSide)*(1-Math.exp(-dt*2.75));
+      const follow=onJump||telemetry.airborne?0:1-showcaseBlend;
+      const delay=THREE.MathUtils.clamp((speed-this.pursuitSpeed)*.14,-.31,.45);
+      // The following skier crosses the same grade a fraction later.
+      // Resolve turns in the current view rather than locking the lens
+      // to the athlete's waist on a sideslip. Reject discontinuous cuts.
+      const dv=this.pursuitVelocity;
+      const tracking=dt>.001&&dt<.08&&dv.distanceToSquared(this.physics.vel)<6.25;
+      dv.sub(this.physics.vel);
+      const gain=1-Math.exp(-dt*5.4);
+      const load=tracking?THREE.MathUtils.clamp(dv.dot(rightCam)/(.0981+9.81*dt),-1,1):0;
+      const dip=tracking?THREE.MathUtils.clamp(dv.y/(.07+7.2*dt),-1,1):0;
+      this.lateralLoad+=(load-this.lateralLoad)*gain;
+      this.slopeLoad+=(dip-this.slopeLoad)*gain;
+      dv.copy(this.physics.vel);
+      const dist = THREE.MathUtils.lerp(baseDist, 2.85, showcaseBlend)+follow*delay;
       const height =
         (onJump
           ? 1.44 + speedNorm * 0.12
           : 1.48 + steepLift + speedNorm * 0.12 - (telemetry.airborne ? 0.12 : 0) + landThud + crouchDip) +
-        effOrbitPitch * 1.6;
+        effOrbitPitch * 1.6 + follow*(.146*this.slopeLoad-.082*Math.abs(this.lateralLoad));
 
       const cosY = Math.cos(effOrbitYaw);
       const sinY = Math.sin(effOrbitYaw);
@@ -1780,7 +1863,8 @@ export class SkiEngine {
         fwdCam.z * (-cosY) + rightCam.z * sinY
       );
       // Gentle outer-carve offset (anti-dizziness: minimal horizontal camera swing on A/D edge changes!)
-      const carveFraming = -this.physics.edgeAngle * 0.25 * (1 - showcaseBlend);
+      const carveFraming = -lean * .25 * (1 - showcaseBlend)+
+        follow*THREE.MathUtils.clamp((this.pursuitSide-lean)*.66+.38*this.lateralLoad,-.47,.47);
       const desiredPos = this.tmpDesiredPos
         .copy(pos)
         .addScaledVector(behindDir, dist)
@@ -1840,7 +1924,7 @@ export class SkiEngine {
       const targetRoll =
         -this.physics.edgeAngle * 0.018 * speedNorm * (telemetry.airborne || onJump ? 0.10 : 1.0) * (1 - showcaseBlend);
       this.camRollSmooth = THREE.MathUtils.lerp(this.camRollSmooth, targetRoll, Math.min(1, dt * 3.8));
-      this.camera.rotateZ(this.camRollSmooth);
+      this.camera.rotateZ(this.camRollSmooth+.009*follow*this.lateralLoad);
 
       const targetFov =
         54.0 +
@@ -1851,13 +1935,49 @@ export class SkiEngine {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, THREE.MathUtils.lerp(targetFov, 50, showcaseBlend), dt * 5);
       this.camera.updateProjectionMatrix();
     }
+    if (this.cameraMode !== 'first') {
+      this.cameraAnchor.copy(pos);
+      this.cameraAnchor.y += 1.18;
+      this.collisions.clipCamera(this.cameraAnchor,this.camera.position);
+      const eye=this.camera.position,anchor=this.cameraAnchor;
+      const dz=Math.hypot(eye.x-anchor.x,eye.z-anchor.z);
+      const required=this.crowd.cameraRise(eye,this.camera.near);
+      this.crowdClearance=Math.max(required,this.crowdClearance*Math.exp(-dt*5.8));
+      if(this.crowdClearance>.001&&dz>1.1){
+        const pitch=Math.atan2(eye.y-anchor.y,dz);
+        eye.y+=this.crowdClearance;
+        this.camera.rotateX(pitch-Math.atan2(eye.y-anchor.y,dz));
+      }
+    }
+  }
+
+  private prepareView() {
+    this.renderer.info.autoReset=false;
+    this.renderer.info.reset();
+    // Update with this frame's focus rather than last frame's shadow frustum.
+    const sun=this.atmosphere.sunLight;
+    sun.updateMatrixWorld();
+    sun.shadow.updateMatrices(sun);
+    const lightView=sun.shadow.getFrustum();
+    this.resortBuilder.mastShadows?.focus(this.camera.position,this.atmosphere.sunDir,
+      sun.shadow.matrix,this.atmosphere.nightFactor);
+    this.character.detail.update(this.camera,this.renderer.domElement.height,this.character.container.position);
+    this.character.visor?.capture(this.renderer,this.camera,this.character,this.elapsed,
+      this.mode==='ski' && !!this.postFX.gtaoPass?.enabled);
+    const frustum = this.resortBuilder.prepareView(this.camera,lightView,this.renderer.domElement.height);
+    this.vfx.expose(this.camera,this.renderer.domElement.height,this.elapsed);
+    this.atmosphere.horizonVisibility?.update(frustum,this.camera.position);
+    this.crowd.prepareView(this.camera.position, frustum, this.resortBuilder.detailRange,lightView,
+      this.mobilePerf?undefined:this.character.container.position,
+      this.renderer.domElement.height*.5*this.camera.projectionMatrix.elements[5]);
   }
 
   private animate = (): void => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.animate);
 
-    const dt = Math.min(0.05, this.clock.getDelta());
+    const frameTime = this.clock.getDelta();
+    const dt = Math.min(0.05, frameTime);
 
     // Photo-mode freeze: world simulation halts completely (clouds, lifts, crowd, physics, particles)
     // while the ski chase camera still responds to mouse-drag orbit so shots can be framed.
@@ -1866,9 +1986,8 @@ export class SkiEngine {
         this.updateSkiCamera(dt, this.lastTelemetry);
       }
       this.applyPhotoCamera();
+      this.prepareView();
       this.postFX.update(this.camera, this.atmosphere.sunDir, this.atmosphere.nightFactor, 0, false, this.elapsed);
-      this.renderer.info.autoReset = false;
-      this.renderer.info.reset();
       this.postFX.render();
       return;
     }
@@ -1910,7 +2029,7 @@ export class SkiEngine {
       if (this.uiEmitAcc > uiEmitInterval) {
         this.uiEmitAcc = 0;
         const me = this.camera.matrixWorldInverse.elements;
-        const pinSig = `${me[0].toFixed(3)},${me[5].toFixed(3)},${me[10].toFixed(3)},${me[12].toFixed(1)},${me[13].toFixed(1)},${me[14].toFixed(1)}`;
+        const pinSig = `${this.selectedTrail?.id}|${this.renderer.domElement.clientWidth}x${this.renderer.domElement.clientHeight}|${this.camera.fov}|${me[0].toFixed(3)},${me[5].toFixed(3)},${me[10].toFixed(3)},${me[12].toFixed(1)},${me[13].toFixed(1)},${me[14].toFixed(1)}`;
         if (pinSig !== this.lastOverviewPinSig) {
           this.lastOverviewPinSig = pinSig;
           this.callbacks.onPinsUpdate(this.projectLandmarks());
@@ -2005,14 +2124,15 @@ export class SkiEngine {
 
       // Update fluid spring-damper Steep athlete pose (align flush with 35° elevated in-run chute when ski-jumping!)
       this.character.container.position.copy(this.physics.pos);
-      const slopeN =
-        this.physics.getJumpInrunNormal() ?? this.terrain.getNormal(this.physics.pos.x, this.physics.pos.z, undefined, 1.4);
+      const chuteNormal=this.physics.getJumpInrunNormal();
+      const slopeN = chuteNormal ?? this.terrain.getNormal(this.physics.pos.x, this.physics.pos.z, undefined, 1.4);
       this.character.update({
         dt,
         elapsed: this.elapsed,
         speedMs: Math.hypot(this.physics.vel.x, this.physics.vel.z),
         verticalVel: this.physics.vel.y,
         slopeChangeRate: this.physics.lastSlopeChangeRate,
+        trafficYaw:this.crowd.glance(this.physics.pos,this.physics.headingRad),
         edgeAngle: this.physics.edgeAngle,
         steerInput:
           Math.abs(this.keys.analogSteer ?? 0) > 0.02
@@ -2039,6 +2159,7 @@ export class SkiEngine {
         wipeoutTime: this.physics.wipeoutTime,
         landingImpact: this.physics.landingImpact,
         slopeNormal: slopeN,
+        ground: chuteNormal ? undefined : this.terrain,
         headingRad: this.physics.headingRad,
         preferredStance: this.physics.preferredStance,
         ridingSwitch: this.physics.ridingSwitch,
@@ -2079,14 +2200,15 @@ export class SkiEngine {
         this.physics.pos,
         this.physics.vel,
         this.physics.headingRad,
-        this.physics.edgeAngle,
+        this.character.contact.edge,
         telemetry.brakingIntensity + extraSpray,
         telemetry.airborne || telemetry.grinding,
         this.physics.landingImpact,
         this.physics.style,
         true,
-        telemetry.grinding
+        telemetry.grinding, this.character.contact.left, this.character.contact.right
       );
+      this.feedback.step(dt,telemetry,this.physics.landingImpact,this.character.contact.edge);
       if (this.prevAirborneAudio && !telemetry.airborne) {
         this.audio.playLandingThump(this.physics.landingImpact);
       }
@@ -2134,48 +2256,31 @@ export class SkiEngine {
 
     const liveSpeedKmh = this.mode === 'ski' ? Math.hypot(this.physics.vel.x, this.physics.vel.z) * 3.6 : 0;
     this.applyPhotoCamera();
+    this.prepareView();
     this.postFX.update(
       this.camera,
       this.atmosphere.sunDir,
       this.atmosphere.nightFactor,
       liveSpeedKmh,
       this.mode === 'ski' && this.physics.airborne,
-      this.elapsed
+      this.elapsed,
+      this.mode === 'ski' ? this.physics.pos : undefined,
+      this.mode === 'ski' ? this.character.exposureRig : null,
+      this.crowd.passing
     );
-    if (updateMobileShadowThisFrame) {
+    if (!this.mobilePerf || updateMobileShadowThisFrame) {
       this.renderer.shadowMap.needsUpdate = true;
     }
-    this.renderer.info.autoReset = false;
-    this.renderer.info.reset();
     this.postFX.render();
 
-    // Mobile Adaptive Dynamic Resolution Scaling (DRS): holds Retina 1.85-2.0 DPR on fast phones,
-    // smoothly steps down under thermal throttling / low-end GPUs so frame rate stays locked without stutter.
-    if (this.mobilePerf && this.mobileDprMax > this.mobileDprMin + 0.05) {
-      this.mobileFrameTimeEma = this.mobileFrameTimeEma * 0.94 + dt * 0.06;
-      this.mobileDrsCooldown -= dt;
-      if (this.mobileDrsCooldown <= 0) {
-        let nextDpr = this.mobileDprCurrent;
-        if (this.mobileFrameTimeEma > 0.0225 && this.mobileDprCurrent > this.mobileDprMin) {
-          // < ~44.4 FPS sustained -> step down smoothly
-          nextDpr = Math.max(this.mobileDprMin, Math.round((this.mobileDprCurrent - 0.15) * 20) / 20);
-        } else if (this.mobileFrameTimeEma < 0.0176 && this.mobileDprCurrent < this.mobileDprMax) {
-          // >= ~56.8 FPS sustained -> step up toward 2.0 Retina cap
-          nextDpr = Math.min(this.mobileDprMax, Math.round((this.mobileDprCurrent + 0.10) * 20) / 20);
-        }
-        if (Math.abs(nextDpr - this.mobileDprCurrent) >= 0.04) {
-          this.mobileDprCurrent = nextDpr;
-          this.renderer.setPixelRatio(this.mobileDprCurrent);
-          this.mobileDrsCooldown = 2.5;
-        }
-      }
-    }
+    if (!document.hidden && this.quality.sample(frameTime)) this.applyQuality();
 
     // Expose honest full-frame WebGL2 render metrics (scene + shadows + postFX)
     const perf = {
       calls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
       geometries: this.renderer.info.memory.geometries,
+      tier: this.quality.tier,
       dpr: Number(this.renderer.getPixelRatio().toFixed(2)),
     };
     (window as unknown as Record<string, unknown>).__skiPerf = perf;
@@ -2199,18 +2304,36 @@ export class SkiEngine {
       // Silence snow friction SFX when exiting resort while keeping BGM radio smoothly playing!
       this.audio.update(0, 0, 0, false, false);
     }
+    const textures = new Set<THREE.Texture>();
     this.scene.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) obj.dispose();
       const mesh = obj as THREE.Mesh;
+      mesh.customDepthMaterial?.dispose();
       if (mesh.geometry) {
         mesh.geometry.dispose();
       }
       if (mesh.material) {
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const m of mats) {
+          for (const value of Object.values(m)) {
+            if (value instanceof THREE.Texture && !value.isRenderTargetTexture) textures.add(value);
+          }
           m.dispose();
         }
       }
     });
+    for (const texture of textures) texture.dispose();
+    this.innerLightBaker.dispose();
+    this.outerLightBaker.dispose();
+    this.terrain.shaderUniforms.uTrailFlowMap.value.dispose();
+    this.terrain.imprint.field.dispose();
+    this.terrain.traffic.dispose();
+    this.terrain.winterCover.texture.dispose();
+    this.terrain.district?.dispose();
+    this.terrain.rockRelief.dispose();
+    this.terrain.scree.dispose();
+    this.terrain.ruttedSnow.dispose();
+    this.terrain.powderRelief.dispose();
     if (this.terrain.splatTexture) this.terrain.splatTexture.dispose();
     if (this.terrain.snowNormalMap) this.terrain.snowNormalMap.dispose();
     this.character.dispose();

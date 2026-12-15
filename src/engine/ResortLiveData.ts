@@ -23,6 +23,7 @@ export interface ResortClimateContext {
   lon: number;
   baseElevation: number;
   peakElevation: number;
+  winterWeather?: ResortRegistryItem['winterWeather'];
   typicalTempC: number;
   typicalHumidityPct: number;
   dailyVisitorsTypical: number;
@@ -48,6 +49,7 @@ export function contextFromRegistry(r: ResortRegistryItem): ResortClimateContext
     lon: r.lon,
     baseElevation: r.baseElevation,
     peakElevation: r.peakElevation,
+    winterWeather: r.winterWeather,
     typicalTempC: r.typicalTempC,
     typicalHumidityPct: r.typicalHumidityPct,
     dailyVisitorsTypical: r.dailyVisitorsTypical,
@@ -110,12 +112,13 @@ export function buildFallbackWeather(ctx: ResortClimateContext): LiveWeatherInfo
     snowDepthCm: Math.round(58 + (ctx.peakElevation - 1000) * 0.035),
     visibilityKm: cond === 'light_snow' ? 9.5 : 22.0,
     cloudCoverPct: cond === 'light_snow' ? 62 : 20,
-    updatedLabel: `${ctx.shortName}气候模型`,
+    ...ctx.winterWeather,
+    updatedLabel: ctx.winterWeather ? '近三冬均值 · 降雪模拟' : `${ctx.shortName}气候模型`,
   };
 }
 
 export async function fetchResortLiveWeather(ctx: ResortClimateContext = DEFAULT_ALTAY_CONTEXT): Promise<LiveWeatherInfo> {
-  const midElev = Math.round((ctx.baseElevation + ctx.peakElevation) * 0.55);
+  const midElev = Math.round((ctx.baseElevation + ctx.peakElevation) * 0.5);
   const url =
     `https://api.open-meteo.com/v1/forecast?latitude=${ctx.lat.toFixed(4)}&longitude=${ctx.lon.toFixed(4)}&elevation=${midElev}` +
     '&current=temperature_2m,apparent_temperature,relative_humidity_2m,surface_pressure,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,snowfall' +

@@ -1,0 +1,59 @@
+{
+  "雪场": "吉林北大湖滑雪度假区",
+  "覆盖范围": "公开地图可定位的雪道及提升线路。实际开放范围、道宽、标高和设备可能变化，不用于导航或安全判断。",
+  "数据时点": "2026-12-13T05:08:17Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "雪道和设施": "resort_data.json 的 osmWays 列出雪道原始 way 编号，索道 id 即 way 编号。可在 https://www.openstreetmap.org/way/ 后加编号查阅。",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 / Z11 · https://registry.opendata.aws/terrain-tiles/",
+  "雪况底图": "Contains modified Copernicus Sentinel data (2026) · Sentinel-2 L2A SCL 20m",
+  "影像": "S2B_51TYJ_20260104_0_L2A",
+  "地表覆盖": "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+  "地表许可": "https://esa-worldcover.org/en/data-access · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/",
+  "线路计数": {
+    "trails": 69,
+    "lifts": {
+      "gondola": 10,
+      "chair_lift": 4,
+      "magic_carpet": 4
+    }
+  },
+  "建模方法": "高度按 DEM 采样，对局部逆坡做保序拟合。publishedLength 和 publishedDrop 为资料值，length 和 verticalDrop 为当前建模段。widthSource 为 estimate 时按难度估宽。未列 ratedSpeed 的运速、补点塔架、站房造型、缺少数据的楼高、客流和降雪状态为模拟值。",
+  "离线气象": "Open-Meteo / Copernicus ERA5 + ERA5-Land，2023、2024、2025 年 12 月 1 日至次年 2 月 28 日共 270 天。气温、体感、湿度、风速、气压取日均值的平均，风向为每日主导方向的圆均值。非实时观测。https://open-meteo.com/en/docs/historical-weather-api",
+  "参数参考": {
+    "总运力约 35000 人次/小时，UU 已改吊厢，排除旧吊椅参数": "https://www.jl.gov.cn/yaowen/202611/t20261117_3686608.html",
+    "A索与新UU索载客量": "https://www.thepaper.cn/newsDetail_forward_34488092",
+    "雪道表中与现有线段差异较大的长度、落差不套用": "https://www.beidahu.com/about/6.html"
+  },
+  "索道设备资料": {
+    "M索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l124675/",
+    "O索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l124676/",
+    "G索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l94418/",
+    "K索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113253/",
+    "D索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l105958/",
+    "E索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113252/",
+    "J索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113254/",
+    "5索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113255/",
+    "H索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113257/",
+    "C索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l94417/",
+    "B索": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113251/",
+    "M5": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113262/",
+    "M3": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113260/",
+    "M2": "https://www.skiresort.info/ski-resort/beidahu/ski-lifts/l113259/"
+  },
+  "总运力来源": "参考公布数据",
+  "地标定位": "按 osmWay 建筑轮廓中心、osmNode 标注点和提升线两端定位。未标海拔的地点使用地形取样。",
+  "场地参考": [
+    "https://www.beidahu.com/about/6.html",
+    "https://www.jl.gov.cn/yaowen/202604/t20260410_3622551.html"
+  ],
+  "建筑参考": {
+    "雪道与园区图": "https://66ski.com/pages/guides/beidahuguide.html",
+    "新华社·大厅正面约第6秒": "https://www.news.cn/sports/20241211/5e070ae5c7ad4bea8f6eb7b52433c503/c.html",
+    "大厅照片": "https://k.sina.cn/article_1249458720_4a793a200200115ma.html",
+    "北美时光": "https://www.trip.com/hotels/yongji-hotel-detail-4846803/bdh-beimei-shiguang-apartment-hotel/",
+    "Club Med": "https://cn.tripadvisor.com/Hotel_Review-g494936-d11709732-Reviews-Club_Med_Beidahu-Jilin_Jilin.html",
+    "山顶餐饮游记": "https://post.smzdm.com/p/awwdk2e4/",
+    "说明": "G 索上站附近有餐饮记录，咖啡区借用站侧建筑示意，具体铺位、立面未证实。"
+  },
+  "建筑还原": "resort_data.json 的 footprints 按 OSM way 编号记录原始轮廓（本地米制 X/Z）。模型按分翼近似，层高、进深、材质、积雪、站房及局部位置依据影像估算，并非实测。"
+}

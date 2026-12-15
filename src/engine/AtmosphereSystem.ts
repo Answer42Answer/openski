@@ -1,8 +1,14 @@
+import { alpineAir,alpineSun } from './AlpineAir';
+import { winterGround, winterProjection } from './WinterCover';
+import { winterLight, winterGLSL } from './EnvReflections';
+import { ridgeMesh, ridgeLightGrid, stitchHorizon } from './RidgeMesh';
+import { StaticVisibility } from './StaticVisibility';
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import type { LiveWeatherInfo, TimeOfDay } from '../types';
 import type { HeightFieldSource } from './TerrainLightBaker';
 import { createNeutralLightTexture } from './TerrainLighting';
+import { getTileableNoiseLUT, wallScan } from './TerrainField';
 import { setEnvironmentTexture } from './EnvReflections';
 
 export interface AtmospherePreset {
@@ -43,9 +49,9 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     sunColor: 0xffdeb8,
     sunIntensity: 3.4,
     // Soft alpine sky + snow bounce fill: keeps shadows luminous blue-grey without over-brightening protagonist or snow
-    hemiSky: 0x8fb4e4,
-    hemiGround: 0x6c82a4,
-    hemiIntensity: 1.28,
+    hemiSky: 0x84a9dd,
+    hemiGround: 0xbec8d3,
+    hemiIntensity: 1.47,
     fogColor: 0xb8cfe8,
     fogDensity: 0.00008,
     exposure: 0.86,
@@ -64,9 +70,11 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     mieDirectionalG: 0.80,
     sunColor: 0xfff8eb,
     sunIntensity: 3.6,
-    hemiSky: 0x8cb4e8,
-    hemiGround: 0x6f87ab,
-    hemiIntensity: 1.35,
+    // Integrate a brighter lower hemisphere over snow. The upper
+    // hemisphere stays cool so the sun-facing slopes retain contrast.
+    hemiSky: 0x7da2d2,
+    hemiGround: 0xd6e1ee,
+    hemiIntensity: 1.78,
     fogColor: 0x99bfe6,
     fogDensity: 0.000046,
     exposure: 0.84,
@@ -141,6 +149,7 @@ export function createSoftDiscTexture(innerHex = '#ffffff', midHex = 'rgba(255,2
 export class AtmosphereSystem {
   public sky: Sky;
   public sunLight: THREE.DirectionalLight;
+  readonly snowDepth?:THREE.DepthTexture;
   public hemiLight: THREE.HemisphereLight;
   public sunDir = new THREE.Vector3();
   public sunColor = new THREE.Color(0xff9b48);
@@ -170,6 +179,7 @@ export class AtmosphereSystem {
     uSunsetStrength: { value: number };
     uNightFactor: { value: number };
     uFogColor: { value: THREE.Color };
+    uAirDensity: { value: number };
     uWaterLevelY: { value: number };
     uBaseElev: { value: number };
     uOuterSunVis: { value: THREE.Texture };
@@ -272,6 +282,9 @@ export class AtmosphereSystem {
     this.sky = new Sky();
     this.sky.scale.setScalar(28000);
     this.sky.userData.noAO = true;
+    // Sky writes far depth in its vertex shader. Fill only pixels left
+    // uncovered by opaque terrain and structures, before the cloud domes.
+    this.sky.renderOrder=1000;
     scene.add(this.sky);
 
     // 4K Razor-Sharp Shadow Map on desktop; crisp 2K shadow map on mobile (4.6cm/texel in tight 48m ski cascade!)
@@ -280,6 +293,18 @@ export class AtmosphereSystem {
     const shadowSize = mobilePerf ? 2048 : 4096;
     this.shadowMapSize = shadowSize;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
+    {
+      // The ordinary colour attachment still feeds three's other
+      // materials. Reuse its depth attachment for filtering the piste.
+      const size=Math.min(shadowSize,renderer.capabilities.maxTextureSize);
+      const depth=this.snowDepth=new THREE.DepthTexture(size,size);
+      depth.compareFunction=THREE.LessEqualCompare;
+      depth.magFilter=depth.minFilter=THREE.LinearFilter;
+      const target=new THREE.WebGLRenderTarget(size,size,{
+        depthTexture:depth,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter
+      });
+      this.sunLight.shadow.map=target;
+    }
     this.sunLight.shadow.camera.near = 200;
     this.sunLight.shadow.camera.far = 3200;
     this.sunLight.shadow.bias = mobilePerf ? -0.00055 : -0.00035;
@@ -329,6 +354,7 @@ export class AtmosphereSystem {
       uSunsetStrength: { value: 1.0 },
       uNightFactor: { value: 0.36 },
       uFogColor: { value: new THREE.Color(0xc99482) },
+      uAirDensity: { value:this.fog.density },
       uWaterLevelY: { value: -99999.0 },
       uBaseElev: { value: 865.0 },
       uOuterSunVis: { value: createNeutralLightTexture() },
@@ -350,7 +376,7 @@ export class AtmosphereSystem {
   private buildSunsetHorizonDome(): THREE.Mesh {
     const geo = new THREE.SphereGeometry(22500, 64, 32);
     const mat = new THREE.ShaderMaterial({
-      uniforms: this.sunsetUniforms,
+      uniforms: {...this.sunsetUniforms, uWinter:{value:winterLight()}},
       vertexShader: `
         varying vec3 vDir;
         void main() {
@@ -358,7 +384,7 @@ export class AtmosphereSystem {
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
-      fragmentShader: `
+      fragmentShader: winterGLSL + `
         uniform vec3 uSunDir;
         uniform float uSunsetStrength;
         uniform float uDayStrength;
@@ -368,7 +394,7 @@ export class AtmosphereSystem {
         void main() {
           if (uSunsetStrength <= 0.01 && uDayStrength <= 0.01) discard;
           vec3 d = normalize(vDir);
-          if (d.y < -0.08) discard;
+          if (d.y < -.16) discard;
 
           vec3 sDir = normalize(uSunDir);
           vec2 dHoriz = normalize(vec2(d.x, d.z) + vec2(1e-5));
@@ -384,6 +410,13 @@ export class AtmosphereSystem {
           dayCol = mix(dayCol, dayZenith, smoothstep(0.08, 0.42, d.y));
           float daySunGlow = pow(max(sunDot, 0.0001), 28.0) * 0.55 + pow(max(sunDot, 0.0001), 5.0) * 0.14;
           float daySunDisc = smoothstep(0.9991, 0.99985, sunDot) * 1.45;
+          float compass = atan(dHoriz.y,dHoriz.x)-atan(sHoriz.y,sHoriz.x)+.63;
+          float up = winterSkyY(d.y);
+          vec3 clouds = winterRadiance(vec3(cos(compass),up,sin(compass)));
+          vec3 naturalSky = pow(max(clouds,vec3(.0)),vec3(.4545));
+          float haze = 1.-smoothstep(-.04,.25,d.y);
+          dayCol = mix(dayCol,naturalSky,.62);
+          dayCol = mix(dayCol,vec3(.81,.862,.96),haze*.51);
           dayCol += vec3(1.15, 1.06, 0.92) * (daySunGlow + daySunDisc);
 
           // 2) Signature Golden-Tangerine & Rose Sunset Sky ("橘子海夕阳 & 蓝调天穹")
@@ -412,7 +445,7 @@ export class AtmosphereSystem {
           float sunsetAlpha = clamp((hBand * (0.88 + 0.12 * solarFocus) + midBand * 0.72 + zenithBand * 0.78 + sunAureole * 0.45) * uSunsetStrength, 0.0, 0.98);
           vec3 finalCol = mix(dayCol, sunsetCol, clamp(uSunsetStrength, 0.0, 1.0));
           float alpha = clamp(max(uDayStrength * 0.96, sunsetAlpha), 0.0, 0.98);
-          gl_FragColor = vec4(finalCol, alpha);
+          gl_FragColor = vec4(finalCol,alpha*smoothstep(-.16,-.055,d.y));
         }
       `,
       transparent: true,
@@ -429,7 +462,7 @@ export class AtmosphereSystem {
   private buildCloudDome(): THREE.Mesh {
     const geo = new THREE.SphereGeometry(16500, 48, 24, 0, Math.PI * 2, 0, Math.PI * 0.48);
     const mat = new THREE.ShaderMaterial({
-      uniforms: this.cloudUniforms,
+      uniforms: { ...this.cloudUniforms, uCloudNoise: { value: getTileableNoiseLUT() } },
       vertexShader: `
         varying vec3 vDir;
         void main() {
@@ -446,31 +479,11 @@ export class AtmosphereSystem {
         uniform float uSunsetStrength;
         varying vec3 vDir;
 
-        float hash21(vec2 p) {
-          p = fract(p * vec2(127.1, 311.7));
-          p += dot(p, p + 34.5);
-          return fract(p.x * p.y);
-        }
-        float vnoise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          f = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
-            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
-            f.y
-          );
-        }
+        uniform sampler2D uCloudNoise;
         float fbm(vec2 p) {
-          float v = 0.0;
-          float a = 0.5;
-          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-          for (int i = 0; i < 5; i++) {
-            v += a * vnoise(p);
-            p = rot * p * 2.04;
-            a *= 0.5;
-          }
-          return v;
+          vec2 q = mat2(.8, .6, -.6, .8) * p;
+          return texture2D(uCloudNoise, p * .125).g * .79
+               + texture2D(uCloudNoise, q * .42).g * .21;
         }
         void main() {
           vec3 d = normalize(vDir);
@@ -483,7 +496,7 @@ export class AtmosphereSystem {
           float density = smoothstep(0.42, 0.80, n1 * 0.6 + n2 * 0.48);
           // Fade gently near horizon so clouds merge seamlessly with alpine haze
           float horizonFade = smoothstep(0.04, 0.24, d.y);
-          float alpha = density * horizonFade * uOpacity * 0.72;
+          float alpha = density * horizonFade * uOpacity * 0.48;
           if (alpha < 0.01) discard;
 
           // Molten tangerine-gold & rose forward Mie scattering rim toward sunset sun!
@@ -493,6 +506,10 @@ export class AtmosphereSystem {
           vec3 warmCoral = vec3(1.0, 0.48, 0.28);
           vec3 rimCol = mix(uCloudRim, warmCoral, underGlow * 0.55);
           vec3 col = mix(uCloudTint, rimCol, clamp(rim + underGlow + (1.0 - density) * 0.36, 0.0, 1.0));
+          // A second sample toward the sun gives the underside depth and a lit edge.
+          float occluder = fbm(uv + wind + .19*uSunDir.xz);
+          float relief = clamp(.95 + (n1 - occluder) * 1.1 - density*.18,.60,1.16);
+          col *= mix(vec3(.92,.96,1.),vec3(1.),relief*.8) * relief;
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -511,10 +528,11 @@ export class AtmosphereSystem {
    * Replaces procedural fake peaks with the EXACT real mountains, valleys, plains & lakes
    * surrounding each ski resort from 4km out to 28km in every compass direction!
    */
-  public async loadRealOuterVista(dataDir: string): Promise<void> {
+  public horizonVisibility?: StaticVisibility;
+  public async loadRealOuterVista(dataDir: string, rock: THREE.Texture, scree:THREE.Texture, cover:THREE.Texture): Promise<void> {
     const cleanDir = dataDir.replace(/\/$/, '');
     try {
-      const [meta, binBuf] = await Promise.all([
+      const [meta, binBuf, ridge] = await Promise.all([
         fetch(`${cleanDir}/outer_vista_meta.json`).then((r) =>
           r.json() as Promise<{
             gridSize: number;
@@ -527,6 +545,7 @@ export class AtmosphereSystem {
           }>
         ),
         fetch(`${cleanDir}/outer_vista_dem.bin`).then((r) => r.arrayBuffer()),
+        fetch(`${cleanDir}/ridge_mesh.bin`).then(r=>r.ok?r.arrayBuffer():null).catch(()=>null),
       ]);
 
       // Clear any previous outer vista meshes
@@ -553,56 +572,66 @@ export class AtmosphereSystem {
       this.outerWorldSize = meta.outerWorldSize;
       this.peakUniforms.uOuterBounds.value.set(-halfOuter, -halfOuter, meta.outerWorldSize, meta.outerWorldSize);
 
-      const positions = new Float32Array(gs * gs * 3);
-      const indices: number[] = [];
+      const regularGrid = () => {
+        const positions = new Float32Array(gs * gs * 3);
+        const indices: number[] = [];
 
-      for (let iy = 0; iy < gs; iy++) {
-        const z = -halfOuter + (iy / (gs - 1)) * meta.outerWorldSize;
-        for (let ix = 0; ix < gs; ix++) {
-          const x = -halfOuter + (ix / (gs - 1)) * meta.outerWorldSize;
-          const idx = iy * gs + ix;
-          const realElev = meta.minElev + (u16[idx] / 65535.0) * span;
-          let y = realElev - meta.baseElev;
+        for (let iy = 0; iy < gs; iy++) {
+          const z = -halfOuter + (iy / (gs - 1)) * meta.outerWorldSize;
+          for (let ix = 0; ix < gs; ix++) {
+            const x = -halfOuter + (ix / (gs - 1)) * meta.outerWorldSize;
+            const idx = iy * gs + ix;
+            const realElev = meta.minElev + (u16[idx] / 65535.0) * span;
+            let y = realElev - meta.baseElev;
 
-          // Gently tuck the narrow overlap lip beneath the high-res inner Z14 DEM so there is ZERO Z-fighting!
-          const maxCoord = Math.max(Math.abs(x), Math.abs(z));
-          if (maxCoord < innerHalf + 260) {
-            const tuck = 1.0 - THREE.MathUtils.smoothstep(maxCoord, innerHalf - 380, innerHalf + 260);
-            y -= tuck * 36.0;
+            // Gently tuck the narrow overlap lip beneath the high-res inner Z14 DEM so there is ZERO Z-fighting!
+            const maxCoord = Math.max(Math.abs(x), Math.abs(z));
+            if (maxCoord < innerHalf + 260) {
+              const tuck = 1.0 - THREE.MathUtils.smoothstep(maxCoord, innerHalf - 380, innerHalf + 260);
+              y -= tuck * 36.0;
+            }
+            // Subtle Earth-curvature & outer edge drop at 26km..28km so horizon merges seamlessly into sky haze
+            const rDist = Math.hypot(x, z);
+            if (rDist > halfOuter * 0.88) {
+              const edgeFade = THREE.MathUtils.smoothstep(rDist, halfOuter * 0.88, halfOuter * 1.15);
+              y -= edgeFade * 180.0;
+            }
+
+            positions[idx * 3] = x;
+            positions[idx * 3 + 1] = y;
+            positions[idx * 3 + 2] = z;
           }
-          // Subtle Earth-curvature & outer edge drop at 26km..28km so horizon merges seamlessly into sky haze
-          const rDist = Math.hypot(x, z);
-          if (rDist > halfOuter * 0.88) {
-            const edgeFade = THREE.MathUtils.smoothstep(rDist, halfOuter * 0.88, halfOuter * 1.15);
-            y -= edgeFade * 180.0;
+        }
+
+        const holeHalf = innerHalf - 420;
+        for (let iy = 0; iy < gs - 1; iy++) {
+          const zMid = -halfOuter + ((iy + 0.5) / (gs - 1)) * meta.outerWorldSize;
+          for (let ix = 0; ix < gs - 1; ix++) {
+            const xMid = -halfOuter + ((ix + 0.5) / (gs - 1)) * meta.outerWorldSize;
+            // Skip quads strictly inside the high-res inner Z14 terrain tile
+            if (Math.abs(xMid) < holeHalf && Math.abs(zMid) < holeHalf) continue;
+            const a = iy * gs + ix;
+            const b = a + 1;
+            const c = (iy + 1) * gs + ix;
+            const d = c + 1;
+            indices.push(a, c, b, b, c, d);
           }
-
-          positions[idx * 3] = x;
-          positions[idx * 3 + 1] = y;
-          positions[idx * 3 + 2] = z;
         }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geo.setIndex(indices);
+        geo.computeVertexNormals();
+        return geo;
+      };
+
+      let geo:THREE.BufferGeometry;
+      try {
+        geo=ridge ? ridgeMesh(ridge,meta) : regularGrid();
+      } catch (err) {
+        console.warn('Using regular horizon DEM',err);
+        geo=regularGrid();
       }
-
-      const holeHalf = innerHalf - 420;
-      for (let iy = 0; iy < gs - 1; iy++) {
-        const zMid = -halfOuter + ((iy + 0.5) / (gs - 1)) * meta.outerWorldSize;
-        for (let ix = 0; ix < gs - 1; ix++) {
-          const xMid = -halfOuter + ((ix + 0.5) / (gs - 1)) * meta.outerWorldSize;
-          // Skip quads strictly inside the high-res inner Z14 terrain tile
-          if (Math.abs(xMid) < holeHalf && Math.abs(zMid) < holeHalf) continue;
-          const a = iy * gs + ix;
-          const b = a + 1;
-          const c = (iy + 1) * gs + ix;
-          const d = c + 1;
-          indices.push(a, c, b, b, c, d);
-        }
-      }
-
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      geo.setIndex(indices);
-      geo.computeVertexNormals();
-
       this.peakUniforms.uBaseElev.value = meta.baseElev;
       this.peakUniforms.uWaterLevelY.value =
         meta.waterLevelElev !== null && meta.waterLevelElev !== undefined
@@ -610,13 +639,15 @@ export class AtmosphereSystem {
           : -99999.0;
 
       const mat = new THREE.ShaderMaterial({
-        uniforms: this.peakUniforms,
+        uniforms: { ...this.peakUniforms, uAlpineSun:alpineSun, uWinterCover:{value:cover}, uErosion:{value:scree}, uRelief: {value:rock}, uRidgeNoise: { value: getTileableNoiseLUT() } },
         vertexShader: `
-          varying vec3 vNormalW;
-          varying vec3 vWorldPos;
+          ${winterProjection}
+          centroid varying vec3 vNormalW;
+          centroid varying vec3 vWorldPos;
           void main() {
             vNormalW = normalize(mat3(modelMatrix) * normal);
             vec4 wp = modelMatrix * vec4(position, 1.0);
+            vSurvey=projectSnow(wp.xz);
             vWorldPos = wp.xyz;
             gl_Position = projectionMatrix * viewMatrix * wp;
           }
@@ -627,44 +658,32 @@ export class AtmosphereSystem {
           uniform float uSunsetStrength;
           uniform float uNightFactor;
           uniform vec3 uFogColor;
+          uniform float uAirDensity;
+          ${alpineAir}
           uniform float uWaterLevelY;
           uniform float uBaseElev;
           uniform sampler2D uOuterSunVis;
           uniform sampler2D uOuterSkyVis;
           uniform vec4 uOuterBounds;
           uniform float uOuterLightStrength;
-          varying vec3 vNormalW;
-          varying vec3 vWorldPos;
+          centroid varying vec3 vNormalW;
+          centroid varying vec3 vWorldPos;
 
-          float hash21(vec2 p) {
-            p = fract(p * vec2(127.1, 311.7));
-            p += dot(p, p + 34.5);
-            return fract(p.x * p.y);
-          }
-          float vnoise(vec2 p) {
-            vec2 i = floor(p);
-            vec2 f = fract(p);
-            f = f * f * (3.0 - 2.0 * f);
-            return mix(
-              mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
-              mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
-              f.y
-            );
-          }
+          uniform sampler2D uRelief;
+          uniform sampler2D uErosion;
+          uniform sampler2D uRidgeNoise;
+          ${winterGround(true)}
+          ${wallScan}
           float fbm(vec2 p) {
-            float v = 0.0;
-            float a = 0.5;
-            mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-            for (int i = 0; i < 4; i++) {
-              v += a * vnoise(p);
-              p = rot * p * 2.05;
-              a *= 0.5;
-            }
-            return v;
+            return texture2D(uRidgeNoise, p * .125).g;
           }
 
           void main() {
             vec3 baseN = normalize(vNormalW);
+            vec3 face=surveySlope(vWorldPos.xz,baseN);
+            vec2 surveyBend=face.rg-baseN.xz;
+            vec2 oriented=mix(baseN.xz,face.rg,.966);
+            baseN=normalize(vec3(oriented.x,sqrt(max(.035,1.-dot(oriented,oriented))),oriented.y));
             vec3 sDir = normalize(uSunDir);
             float absElevM = vWorldPos.y + uBaseElev;
 
@@ -672,19 +691,70 @@ export class AtmosphereSystem {
             vec2 pXZ = vWorldPos.xz * 0.0012;
             float nMacro = fbm(pXZ + vec2(absElevM * 0.0015));
             float nCrag = 1.0 - abs(fbm(pXZ * 3.0 - vec2(absElevM * 0.0038)) * 2.0 - 1.0);
-            float eps = 55.0;
-            float gX = fbm((vWorldPos.xz + vec2(eps, 0.0)) * 0.0016) - fbm((vWorldPos.xz - vec2(eps, 0.0)) * 0.0016);
-            float gZ = fbm((vWorldPos.xz + vec2(0.0, eps)) * 0.0016) - fbm((vWorldPos.xz - vec2(0.0, eps)) * 0.0016);
-            vec3 n = normalize(baseN + vec3(gX * 0.72, 0.0, gZ * 0.72));
+            // Broad glacial folds and finer broken faces use independent projections.
+            vec2 rockUV = vWorldPos.xz * .0013 + vec2(.00034,.00073)*absElevM;
+            vec3 detail = textureGrad(uRelief,rockUV+vec2(.081*nMacro,.064*nCrag),
+              dFdx(rockUV)*.78,dFdy(rockUV)*.78).rgb;
+            vec3 fold = texture2D(uRelief, mat2(.6,.8,-.8,.6)*rockUV*.28).rgb;
+            // Light catches small shoulders inside a DEM face. The fine
+            // relief rotates independently of the larger wind-scoured flutes.
+            // Keep the relief anchored to this valley. Repeating the
+            // elevation survey as a detail tile duplicated whole ravines.
+            vec3 spines=vec3(clamp(surveyBend,-.19,.19),.36*face.b+.19*(fold.b-.5));
+            // Openness is a lighting cue. Preserve the surveyed gradient at
+            // breaks of slope without drawing a bright and a dark contour
+            // around every convex roll in the distance.
+            float ridgeLine=clamp(face.b*.96,-.34,.3);
+            float slope = length(baseN.xz);
+            float exposure = smoothstep(.11,.45,slope+.20*(nMacro-.51)+.12*(fold.b-.45));
+            vec2 relief = (detail.rg-.5)*.64 + (fold.rg-.5)*.36;
+            vec2 fineSlope=spines.rg*(.062+exposure*.22);
+            vec3 n = normalize(baseN+vec3(fineSlope.x,0.,fineSlope.y)+vec3(relief.x,0.,-relief.y)*(.21+exposure*.84));
+            vec3 fissure = textureGrad(uRelief,rockUV*3.13+vec2(.033*detail.b,.061*nMacro),
+              dFdx(rockUV)*2.63,dFdy(rockUV)*2.63).rgb;
+            float broken = .78*(.49-detail.b)+.52*(fold.b-.5)+.43*(.51-fissure.b);
+            float rib = dot(detail.rg-.5,vec2(.52,-.37))+dot(fissure.rg-.5,vec2(.48,.52));
+            // Cut talus into sloping ledges. Wind-packed gullies retain
+            // snow even where a neighbouring spur is bare.
+            vec3 chip=wallSample(uRelief,vWorldPos,baseN,vec2(.0047,.0097),.13*fold.rg);
+            float spurs=(chip.b-.51)*.94+dot(chip.rg-.5,vec2(.43,-.69));
+            float branch=.54*spines.b+.34*dot(spines.rg,vec2(.65,.76));
+            float scour=dot(baseN.xz,vec2(-.43,.68))*.16;
+            float cliffMask = smoothstep(.407,.629,.36*length(n.xz)+.62*slope+broken*.66+rib*.92+
+                spurs*(.43+1.37*exposure)+scour+(.13+exposure*.48)*ridgeLine+.37*branch);
+            cliffMask *= mix(.036,.83,exposure);
+            // Keep the oblique survey registered across the horizon seam.
+            // A large displacement is tens of metres at the edge of the map.
+            vec3 measured=winterMask(vWorldPos.xz,(spines.rg+chip.rg-.5)*(.39*exposure));
+            // A mixed survey pixel usually contains some snow. At a
+            // grazing angle, thresholding its footprint as one exposed
+            // cliff turns a whole gully into a black stripe. Resolve loose
+            // debris separately from steep, contiguous rock faces.
+            float coverage=clamp(measured.x+.24*measured.z+.1*spurs+.063*branch,0.,1.);
+            float mantle=smoothstep(.164,.845,coverage);
+            float escarpment=smoothstep(.30,.658,slope+.14*branch);
+            float stone=max(coverage*(.22+.28*exposure),mantle*(.69+.21*escarpment));
+            float fissures=cliffMask*(.12+.33*escarpment+.42*mantle);
+            cliffMask=mix(cliffMask,max(stone,fissures),measured.y);
+            // Beyond the survey keep snow in hollows and on high ridges.
+            // Resolve rock along drainage lines below the skyline.
+            float summit=smoothstep(175.,960.,vWorldPos.y);
+            cliffMask*=1.-(1.-measured.y)*(.34+.36*summit)*(1.-smoothstep(.22,.58,ridgeLine+scour));
+            cliffMask*=.61+.39*smoothstep(-.13,.13,ridgeLine+.5*branch+.19*spurs);
 
-            float slopeDeg = degrees(acos(clamp(n.y, -1.0, 1.0)));
-
-            // Realistic Xinjiang winter alpine cover: snow-draped valleys & ridges, dark granite on steep >26° cliffs
-            float cliffMask = smoothstep(23.0, 36.0, slopeDeg + (nCrag - 0.5) * 9.0);
-            vec3 darkRock = mix(vec3(0.14, 0.16, 0.21), vec3(0.30, 0.31, 0.34), nMacro * 0.6 + nCrag * 0.4);
-            vec3 winterSnow = mix(vec3(0.76, 0.82, 0.90), vec3(0.94, 0.96, 0.99), clamp(nMacro * 0.55 + 0.35, 0.0, 1.0));
-            vec3 albedo = mix(winterSnow, darkRock, cliffMask * 0.88);
-
+            n=normalize(n+vec3(chip.r-.5,0.,.5-chip.g)*(.14+.6*exposure));
+            n = normalize(n+vec3(fissure.r-.5,0.,.5-fissure.g)*(.26+.77*exposure));
+            vec3 darkRock = mix(vec3(.084,.082,.084),vec3(.151,.112,.078),smoothstep(-.27,.32,scour+branch+broken))*(.53+detail.b+fold.b*.45);
+            vec3 winterSnow = mix(vec3(.62,.72,.86), vec3(.95,.96,.99),
+                clamp(.22+nMacro*.51+detail.b*.34,0.,1.));
+            // Broken ledges should not lose their contrast in the
+            // broad snow-covered part of a DEM cell.
+            vec3 albedo = mix(winterSnow, darkRock, cliffMask * .92);
+            albedo*=1.+clamp((detail.b-fissure.b)*(.42+.9*exposure),-.32,.24);
+            albedo*=1.-measured.y*measured.x*vec3(.29,.32,.36)-.79*measured.z;
+            albedo *= 1.+(.119+.24*exposure)*ridgeLine+.16*branch*exposure;
+            albedo *= 1.+clamp(rib,-.21,.19)*(.21+.56*exposure);
+            albedo *= (.74+.23*fold.b+.08*nCrag+.17*fissure.b)*(1.+spurs*(.15+.43*exposure));
             // Real Frozen Sapphire Sayram Lake basin when elevation is at 2073.5m water level!
             float isLake = step(vWorldPos.y, uWaterLevelY + 2.5) * step(-50000.0, uWaterLevelY);
             if (isLake > 0.5) {
@@ -700,21 +770,24 @@ export class AtmosphereSystem {
             float oSky = mix(1.0, texture2D(uOuterSkyVis, oUv).r * 1.5, uOuterLightStrength);
             vec3 shadowAmbient = mix(vec3(0.38, 0.48, 0.68), vec3(0.07, 0.10, 0.19), uNightFactor);
             shadowAmbient = mix(shadowAmbient, vec3(0.44, 0.42, 0.60), uSunsetStrength * 0.58);
-            shadowAmbient *= mix(1.0, clamp(oSky, 0.68, 1.08), 0.75);
+            shadowAmbient *= mix(1.0, clamp(oSky, 0.53, 1.11), 0.88);
+            // Snowbanks facing the valley floor receive bounced light.
+            // Dark slots receive less of the cool sky than exposed ridges.
+            float trough=clamp(-ridgeLine*1.7-.45*branch,0.,.43)*exposure;
+            shadowAmbient*=1.-.61*trough;
+            float returnFlux=(.12+.66*min(.59,slope)+.37*trough)
+              *(1.-oSun)*smoothstep(.01,.22,sDir.y)*(1.-uNightFactor);
+            shadowAmbient+=vec3(.41,.435,.54)*returnFlux*(1.-.7*cliffMask);
+            shadowAmbient+=vec3(.096,.085,.08)*(slope+trough*.4)*(1.-uNightFactor)*(1.-cliffMask);
 
             vec3 sunTint = mix(uSunColor, vec3(1.0, 0.54, 0.30), uSunsetStrength * 0.55);
             float sunCatch = ndl * (1.0 - uNightFactor * 0.86) * oSun;
             vec3 lit = albedo * (shadowAmbient + sunTint * sunCatch * (1.18 + uSunsetStrength * 0.55));
 
-            // Natural atmospheric aerial perspective over 5km..28km
-            float dist = length(vWorldPos.xz);
-            float haze = smoothstep(4200.0, 27500.0, dist) * mix(0.68, 0.58, uSunsetStrength);
-            vec3 dayAir = vec3(0.56, 0.72, 0.90);
-            vec3 sunsetAir = mix(vec3(0.64, 0.50, 0.62), vec3(0.95, 0.58, 0.40), clamp(dot(normalize(vWorldPos.xz), normalize(sDir.xz)) * 0.5 + 0.5, 0.0, 1.0));
-            vec3 airCol = mix(dayAir, sunsetAir, uSunsetStrength);
-            airCol = mix(airCol, uFogColor, uNightFactor * 0.92);
-            vec3 finalCol = mix(lit, airCol, clamp(haze, 0.0, 0.86));
+            vec3 finalCol=throughAir(lit,vWorldPos,uFogColor,uAirDensity);
             gl_FragColor = vec4(finalCol, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
           }
         `,
         fog: false,
@@ -723,11 +796,28 @@ export class AtmosphereSystem {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.receiveShadow = false;
       mesh.castShadow = false;
+      mesh.userData.noAO = true;
+      mesh.renderOrder=950;
       mesh.name = 'RealOuterVista56km';
+      this.horizonVisibility = undefined;
       this.horizonPeaks.add(mesh);
     } catch (err) {
       console.warn('Outer 56km satellite vista unavailable for', cleanDir, err);
     }
+  }
+
+  public joinTerrain(ground:THREE.BufferGeometry){
+    const mesh=this.horizonPeaks.children[0] as THREE.Mesh|undefined;
+    if(!mesh)return;
+    if(stitchHorizon(mesh.geometry,ground,this.outerWorldSize)&&mesh.geometry.userData.adaptive){
+      const res=this.mobilePerf?513:1025;
+      const raster=ridgeLightGrid(mesh.geometry,ground,this.outerWorldSize,res);
+      if(raster){
+        this.outerHeights=raster;
+        this.outerGridSize=res;
+      }
+    }
+    this.horizonVisibility=new StaticVisibility(mesh,3500);
   }
 
   public update(elapsed: number, camPos?: THREE.Vector3): void {
@@ -769,6 +859,17 @@ export class AtmosphereSystem {
     this.peakUniforms.uOuterLightStrength.value = strength;
   }
 
+  public setShadowResolution(size: number) {
+    if (this.shadowMapSize === size) return;
+    this.shadowMapSize = size;
+    const oldExtent=this.currentShadowExtent;
+    this.currentShadowExtent=0;
+    if(oldExtent>0)this.setShadowFrustum(oldExtent);
+    const shadow = this.sunLight.shadow;
+    shadow.mapSize.set(size, size);
+    shadow.map?.setSize(size, size);
+  }
+
   public setShadowFrustum(halfExtent: number): void {
     const targetNear = halfExtent <= 250 ? 1050 : 200;
     const targetFar = halfExtent <= 250 ? 1950 : 3200;
@@ -781,6 +882,11 @@ export class AtmosphereSystem {
       return;
     }
     this.currentShadowExtent = halfExtent;
+    // Express receiver offsets in metres per texel. A constant bias in
+    // clip space otherwise detaches a close skier's shadow by 30–50 cm.
+    const texel = halfExtent*2/this.shadowMapSize;
+    this.sunLight.shadow.bias = -THREE.MathUtils.clamp(texel*.68,.014,1.28)/(targetFar-targetNear);
+    this.sunLight.shadow.normalBias = THREE.MathUtils.clamp(texel*.88,.016,.69);
     cam.left = -halfExtent;
     cam.right = halfExtent;
     cam.top = halfExtent;
@@ -942,6 +1048,7 @@ export class AtmosphereSystem {
     this.cloudUniforms.uSunsetStrength.value = sunsetStr;
 
     this.peakUniforms.uSunDir.value.copy(this.sunDir);
+    alpineSun.value.set(this.sunDir.x,this.sunDir.y,this.sunDir.z,sunsetStr);
     this.peakUniforms.uSunColor.value.setHex(p.sunColor);
     this.peakUniforms.uSunsetStrength.value = sunsetStr;
     this.peakUniforms.uNightFactor.value = p.nightFactor;
@@ -954,7 +1061,7 @@ export class AtmosphereSystem {
     this.hemiLight.intensity = p.hemiIntensity;
 
     this.fog.color.setHex(p.fogColor);
-    this.fog.density = p.fogDensity;
+    this.peakUniforms.uAirDensity.value=this.fog.density = p.fogDensity;
     this.renderer.toneMappingExposure = p.exposure;
 
     if (this.envRT) {
@@ -1011,7 +1118,7 @@ export class AtmosphereSystem {
     const humMul = 0.82 + ((weather.humidityPct ?? 52) / 100) * 0.36;
     const altClear = 1.0 - THREE.MathUtils.clamp((this.geoPeakElevM - 1300) / 3500, 0, 0.28);
     const isSunset = this.currentPresetMode === 'sunset';
-    this.fog.density = p.fogDensity * (isSunset ? Math.min(fogMul, 1.28) : fogMul) * humMul * altClear;
+    this.peakUniforms.uAirDensity.value=this.fog.density = p.fogDensity * (isSunset ? Math.min(fogMul, 1.28) : fogMul) * humMul * altClear;
     this.sunLight.intensity = p.sunIntensity * (isSunset ? Math.max(sunMul, 0.86) : sunMul);
     this.cloudUniforms.uOpacity.value =
       this.currentPresetMode === 'night' ? cloudOp * 0.48 : isSunset ? Math.min(cloudOp, 0.68) : cloudOp;
@@ -1021,6 +1128,7 @@ export class AtmosphereSystem {
   }
 
   public dispose(): void {
+    this.sunLight.shadow.dispose();
     this.pmrem.dispose();
     if (this.envRT) this.envRT.dispose();
   }

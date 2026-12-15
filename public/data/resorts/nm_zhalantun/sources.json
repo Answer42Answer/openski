@@ -1,0 +1,26 @@
+{
+  "雪场": "扎兰屯金龙山滑雪场",
+  "省区": "内蒙古自治区 · 呼伦贝尔市 · 扎兰屯市",
+  "数据时点": "2026-12-14T18:57:20Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (1025x1025) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 10.22,
+    "OpenSkiMap_lifts": 4,
+    "SkiResort_info": null,
+    "官方或公开链接": []
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 17,
+    "lifts": {
+      "gondola": 2,
+      "chair_lift": 2
+    },
+    "buildings": 5,
+    "roads": 4,
+    "rivers": 1,
+    "landmarks": 5
+  },
+  "冬季落日方位": "西南 (SW) 227.8° (48.05°N 球面天文模型)"
+}

@@ -171,28 +171,84 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     [atlas.activeResorts, selectedLitId]
   );
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => compact);
-  const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
+  const [rightCollapsed, setRightCollapsed] = useState(true);
+  const panels = useRef({ compact, leftCollapsed, rightCollapsed });
+  const national = useRef(true);
+  useEffect(() => {
+    panels.current = { compact, leftCollapsed, rightCollapsed };
+    forcePinSyncRef.current();
+  }, [compact, leftCollapsed, rightCollapsed]);
+
+  // Centre the relief in the open viewport. The national view leaves room for
+  // the directory, while the resort dossier opens on demand.
+  function frameChina() {
+    const w = window.innerWidth, h = Math.max(1, window.innerHeight);
+    const left = panels.current.compact ? 0 : 328;
+    const distance = Math.max(103, Math.min(185, 133 * h / Math.max(1, w - left)));
+    const x = -left * distance * Math.tan(21 * Math.PI / 180) / h;
+    camGoalLookRef.current.set(x, 0, 0);
+    camGoalPosRef.current.set(x, distance * .8, distance * .6);
+  }
   useEffect(() => {
     setLeftCollapsed(compact);
   }, [compact]);
 
+  const REGION_PROVINCES: Record<string, string[]> = {
+    xinjiang: ['新疆维吾尔自治区'],
+    northeast: ['吉林省', '黑龙江省', '辽宁省'],
+    chongli: ['北京市', '天津市', '河北省', '山西省', '内蒙古自治区'],
+    east_central: ['浙江省', '江苏省', '安徽省', '山东省', '河南省', '湖北省', '湖南省'],
+    west: ['四川省', '重庆市', '贵州省', '云南省', '陕西省', '甘肃省', '青海省', '宁夏回族自治区'],
+  };
+  const regionLitCounts = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const [k, provs] of Object.entries(REGION_PROVINCES)) {
+      out[k] = atlas.activeResorts.filter((r) => provs.includes(r.province)).length;
+    }
+    return out;
+  }, [atlas.activeResorts]);
+  const REGION_TITLES: Record<string, string> = {
+    xinjiang: '新疆',
+    northeast: '东北',
+    chongli: '华北',
+    east_central: '华中/华东',
+    west: '西南/西北',
+  };
+  const regionTitle = REGION_TITLES[focusRegion] ?? '全国';
+  const activeProvs = focusRegion !== 'china' ? REGION_PROVINCES[focusRegion] : undefined;
+  const regionList = useMemo(() => {
+    if (!activeProvs || searchQuery.trim()) return atlas.activeResorts;
+    const filtered = atlas.activeResorts.filter((r) => activeProvs.includes(r.province));
+    return filtered.length > 0 ? filtered : atlas.activeResorts;
+  }, [atlas.activeResorts, activeProvs, searchQuery]);
+  const regional = Boolean(activeProvs && !searchQuery.trim());
+  const directoryCounts = useMemo(() => {
+    if (!activeProvs) return plannedCounts;
+    const entries = outdoorResorts.filter((p) => activeProvs.includes(p.province));
+    return { total: entries.length, major: entries.filter((p) => (p.tier ?? (p.featured ? 1 : 3)) <= 2).length };
+  }, [activeProvs, outdoorResorts, plannedCounts]);
   const filteredLitResorts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return atlas.activeResorts;
+    if (!q) return regionList;
     return atlas.activeResorts.filter(
       (r) =>
         r.name.toLowerCase().includes(q) ||
         r.shortName.toLowerCase().includes(q) ||
+        r.en.toLowerCase().includes(q) ||
+        r.province.includes(q) || r.region.includes(q) ||
+        (r.id === 'jl_songhuahu' && '万科松花湖'.includes(q)) ||
+        (r.id === 'jl_changbaishan_luneng' && '长白山鲁能胜地'.includes(q)) ||
         r.prefecture.toLowerCase().includes(q) ||
         r.mountainRange.toLowerCase().includes(q)
     );
-  }, [atlas.activeResorts, searchQuery]);
+  }, [atlas.activeResorts, regionList, searchQuery]);
 
   const filteredPlannedResorts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return outdoorResorts.filter((p) => {
       const t = p.tier ?? (p.featured ? 1 : 3);
       if (venueFilter === 'lit') return false;
+      if (!q && activeProvs && !activeProvs.includes(p.province)) return false;
       if (venueFilter === 'major' && t > 2) return false;
       if (!q) return true;
       return (
@@ -203,7 +259,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         p.note.toLowerCase().includes(q)
       );
     });
-  }, [outdoorResorts, searchQuery, venueFilter]);
+  }, [outdoorResorts, searchQuery, venueFilter, activeProvs]);
 
   // Sync filter & active selection refs cleanly (3D layer visibility + opacity smoothly follows zoomTier + filter!)
   useEffect(() => {
@@ -250,19 +306,38 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
   }, [selectedLit, liveWxMap]);
 
   const flyToRegion = (region: MapFocusRegion) => {
+    national.current = region === 'china';
     setFocusRegion(region);
+    setSearchQuery('');
+    if (region !== 'china') {
+      const regProvs = REGION_PROVINCES[region];
+      const regResorts = regProvs ? atlas.activeResorts.filter((r) => regProvs.includes(r.province)) : [];
+      if (regResorts.length > 0) {
+        setSelectedPlanned(null);
+        if (!regResorts.some((r) => r.id === selectedLitId)) {
+          const flagship =
+            regResorts.find((r) => ['jiangjunshan', 'jl_beidahu', 'he_wanlong', 'sc_xiling', 'shennongjia'].includes(r.id)) ??
+            regResorts[0];
+          setSelectedLitId(flagship.id);
+        }
+        setRightCollapsed(true);
+        setLeftCollapsed(compact);
+      }
+    }
     flyActiveRef.current = true;
     if (region === 'china') {
-      camGoalLookRef.current.set(-1.0, 0, 3.0);
-      camGoalPosRef.current.set(-1.0, 74, 66);
+      setRightCollapsed(true);
+      setLeftCollapsed(compact);
+      frameChina();
     } else if (region === 'xinjiang') {
       const [xx, xz] = lonLatToMapXZ(85.5, 43.5);
       camGoalLookRef.current.set(xx, 1.5, xz);
       camGoalPosRef.current.set(xx + 2.5, 25.5, xz + 21.5);
     } else if (region === 'northeast') {
-      const [nx, nz] = lonLatToMapXZ(126.5, 43.5);
-      camGoalLookRef.current.set(nx, 1.0, nz);
-      camGoalPosRef.current.set(nx - 2.0, 22.0, nz + 18.0);
+      const [nx, nz] = lonLatToMapXZ(126.5, 43.9);
+      const shift = compact ? 0 : 328 * 17.5 * Math.tan(21*Math.PI/180) / window.innerHeight;
+      camGoalLookRef.current.set(nx - shift, 1.0, nz);
+      camGoalPosRef.current.set(nx - shift - 1.0, 14.5, nz + 11.0);
     } else if (region === 'chongli') {
       const [cx, cz] = lonLatToMapXZ(115.6, 40.9);
       camGoalLookRef.current.set(cx, 1.0, cz);
@@ -278,7 +353,14 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('region') === 'northeast') flyToRegion('northeast');
+  }, []);
+
   const flyToCoordinates = (lon: number, lat: number, zoomHeight = 20.5) => {
+    national.current = false;
+    setRightCollapsed(false);
+    if (panels.current.compact) setLeftCollapsed(true);
     const [tx, tz] = lonLatToMapXZ(lon, lat);
     camGoalLookRef.current.set(tx, 1.6, tz);
     camGoalPosRef.current.set(tx + 1.8, zoomHeight, tz + zoomHeight * 0.84);
@@ -295,7 +377,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     scene.fog = new THREE.FogExp2(0x162944, 0.0018);
 
     const camera = new THREE.PerspectiveCamera(42, host.clientWidth / Math.max(1, host.clientHeight), 0.5, 420);
-    camera.position.set(-2.0, 62, 58);
+    if (national.current) frameChina();
+    camera.position.copy(camGoalPosRef.current);
 
     const mobilePerf = isMobilePerformanceTier();
     // Native TBDR hardware MSAA + Retina DPR 2.0 on mobile (~30 draw calls -> locked 60 FPS with razor-sharp satellite relief!)
@@ -316,8 +399,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
     controls.maxPolarAngle = Math.PI * 0.45;
     controls.minPolarAngle = 0.18;
     controls.minDistance = 9;
-    controls.maxDistance = 120;
-    controls.target.set(-2.0, 0, 2.0);
+    controls.maxDistance = 190;
+    controls.target.copy(camGoalLookRef.current);
 
     // MacBook Trackpad & Mouse Ergonomic Gesture Controller (1:1 Apple Maps feel — NO double-inertia overshoot!):
     // macOS trackpad wheel events already include native momentum, so we apply crisp, calm direct deltas!
@@ -1163,6 +1246,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
       camera.updateProjectionMatrix();
       renderer.setSize(host.clientWidth, host.clientHeight);
+      if (national.current && panels.current.rightCollapsed) {
+        frameChina();
+        flyActiveRef.current = true;
+      }
     };
     window.addEventListener('resize', onResize);
 
@@ -1319,9 +1406,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         }
         forcePinSync = false;
         lastCamSig = camSig;
-        const leftPad = w < 960 ? 222 : 312;
-        const rightPad = w < 960 ? 248 : 348;
-        const topPad = h < 500 ? 48 : 68;
+        const { compact, leftCollapsed, rightCollapsed } = panels.current;
+        const leftPad = compact ? (leftCollapsed ? 48 : 256) : 343;
+        const rightPad = rightCollapsed ? 53 : compact ? 285 : 386;
+        const topPad = compact ? 70 : 107;
         const camDist = camera.position.distanceTo(controls.target);
 
         // Zoom-Tier Hysteresis (deadband eliminates boundary flickering when pinching near 52 / 28!):
@@ -1382,7 +1470,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
 
           if (isLit || isSelPlanned) {
             // Prioritize active selected resort + highest-elevation / flagship Xinjiang resorts cleanly!
-            const litPrio = isSelLit || isSelPlanned ? -1000 : -a.peakElev * 0.05;
+            const litPrio = isSelLit || isSelPlanned ? -1000 :
+              curZoomTier === 1 && a.id === 'jl_beidahu' ? -400 : -a.peakElev * 0.05;
             litCandidates.push({ pin: item, priority: litPrio });
           } else {
             // Deterministic importance priority + sticky bonus (-45) for already-visible labels -> ZERO flicker/swapping!
@@ -1392,21 +1481,22 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           }
         }
 
-        // 1. Progressive Xinjiang label density:
-        //    - Wide national overview (Tier 1): show clean well-spaced top Xinjiang flagships (4 mobile / 6 desktop)
-        //    - Regional/Close-up (Tier 2/3): show ALL 10 Xinjiang resorts!
+        // 1. Progressive nationwide lit-resort label density (cleanly scales to 100+ lit resorts!):
+        //    - Tier 1 (National Overview): show well-spaced national flagships across every ski belt
+        //    - Tier 2 (Regional): expand smoothly with spatial de-overlap
+        //    - Tier 3 (Close-up): show all nearby lit resorts cleanly
         litCandidates.sort((a, b) => a.priority - b.priority || a.pin.id.localeCompare(b.pin.id));
         const litPins: ProjectedPin[] = [];
-        const maxOverviewLit = compact ? 4 : 6;
+        const maxLitForTier =
+          curZoomTier === 1 ? (compact ? 7 : 12) : curZoomTier === 2 ? (compact ? 14 : 26) : (compact ? 22 : 42);
+        const minDx = curZoomTier === 1 ? (compact ? 86 : 104) : curZoomTier === 2 ? (compact ? 72 : 84) : (compact ? 58 : 68);
+        const minDy = curZoomTier === 1 ? 24 : curZoomTier === 2 ? 21 : 18;
         for (const lc of litCandidates) {
-          if (curZoomTier === 1 && litPins.length >= maxOverviewLit && lc.priority > -500) {
-            continue;
-          }
-          if (curZoomTier === 1 && lc.priority > -500) {
-            // At wide overview, skip overlapping Xinjiang badges so the northwest corner stays ultra-clean
+          if (lc.priority > -500) {
+            if (litPins.length >= maxLitForTier) continue;
             let cramped = false;
             for (const ex of litPins) {
-              if (Math.abs(lc.pin.x - ex.x) < (compact ? 82 : 96) && Math.abs(lc.pin.y - ex.y) < 22) {
+              if (Math.abs(lc.pin.x - ex.x) < minDx && Math.abs(lc.pin.y - ex.y) < minDy) {
                 cramped = true;
                 break;
               }
@@ -1418,14 +1508,14 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
 
         // Deterministic repulsion by sorted ID (tie-breaker uses stable index -> ZERO vibrating sign-flips!)
         litPins.sort((a, b) => a.id.localeCompare(b.id));
-        for (let pass = 0; pass < 3; pass++) {
+        for (let pass = 0; pass < 8; pass++) {
           for (let i = 0; i < litPins.length; i++) {
             for (let j = i + 1; j < litPins.length; j++) {
               const dx = litPins[j].x - litPins[i].x;
               const dy = litPins[j].y - litPins[i].y;
-              if (Math.abs(dx) < 90 && Math.abs(dy) < 24) {
-                const pushY = (24 - Math.abs(dy)) * 0.52;
-                const pushX = (90 - Math.abs(dx)) * 0.06;
+              if (Math.abs(dx) < 116 && Math.abs(dy) < 29) {
+                const pushY = (29 - Math.abs(dy)) * 0.52;
+                const pushX = (116 - Math.abs(dx)) * 0.06;
                 const dirY = Math.abs(dy) < 4 ? 1 : dy > 0 ? 1 : -1;
                 litPins[i].y -= pushY * dirY;
                 litPins[j].y += pushY * dirY;
@@ -1437,8 +1527,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           }
         }
         for (let i = 0; i < litPins.length; i++) {
-          litPins[i].x = Math.round(litPins[i].x);
-          litPins[i].y = Math.round(litPins[i].y);
+          litPins[i].x = Math.round(THREE.MathUtils.clamp(litPins[i].x, leftPad + 27, w - rightPad - 20));
+          litPins[i].y = Math.max(compact ? 66 : 96, Math.round(litPins[i].y));
         }
 
         // 2. Greedy screen-space collision culling with sticky stability for unlit outdoor labels
@@ -1650,14 +1740,14 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             <div className={`${compact ? 'text-[11px] tracking-[0.08em]' : 'text-[14px] tracking-[0.16em]'} font-bold text-white uppercase leading-none flex items-center gap-1.5 whitespace-nowrap`}>
               <span>
                 OPEN<span className="text-[#e63b2e]">SKI</span>
-                {!compact && ' · 开源 3D 实景滑雪版图'}
+                {!compact && <span className="hidden xl:inline"> · 开源 3D 实景滑雪版图</span>}
               </span>
               <span className="px-1.5 py-0.5 bg-[#e63b2e] text-white text-[9px] font-mono tracking-widest">
                 {compact ? `${atlas.activeResorts.length}座` : `已点亮 ${atlas.activeResorts.length} 座`}
               </span>
             </div>
             {!compact && (
-              <div className="text-[10px] font-mono tracking-[0.12em] text-white/70 mt-1">
+              <div className="hidden xl:block text-[10px] font-mono tracking-[0.12em] text-white/70 mt-1">
                 全国真实室外滑雪场 {atlas.activeResorts.length + plannedCounts.total} 座（白皮书运营 {atlas.nationalStats?.whiteBookOutdoor ?? 682} 家 · 覆盖 {atlas.nationalStats?.provincesCovered ?? 28} 省区）
               </div>
             )}
@@ -1668,12 +1758,12 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
         <nav className="game-panel flex items-center pointer-events-auto overflow-x-auto no-scrollbar">
           {(
             [
-              { id: 'china', label: compact ? '全国' : '全国 3D 总览' },
-              { id: 'xinjiang', label: compact ? '新疆' : '新疆 · 已激活 (10)' },
-              { id: 'northeast', label: compact ? '东北' : '东北冰雪带' },
-              { id: 'chongli', label: compact ? '华北' : '华北/崇礼带' },
-              { id: 'east_central', label: compact ? '华中' : '华中/华东高山' },
-              { id: 'west', label: compact ? '西南' : '西南/秦岭带' },
+              { id: 'china', label: compact ? '全国' : `全国总览 (${atlas.activeResorts.length})` },
+              { id: 'xinjiang', label: compact ? '新疆' : `新疆 (${regionLitCounts.xinjiang || 0})` },
+              { id: 'northeast', label: compact ? '东北' : `东北 (${regionLitCounts.northeast || 0})` },
+              { id: 'chongli', label: compact ? '华北' : `华北/崇礼 (${regionLitCounts.chongli || 0})` },
+              { id: 'east_central', label: compact ? '华中' : `华中/华东 (${regionLitCounts.east_central || 0})` },
+              { id: 'west', label: compact ? '西南' : `西南/西北 (${regionLitCounts.west || 0})` },
             ] as const
           ).map((tab, idx) => {
             const active = focusRegion === tab.id;
@@ -1686,7 +1776,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                   idx > 0 ? 'border-l border-white/10' : ''
                 } ${active ? 'bg-white text-[#0a0c10]' : 'text-white/75 hover:text-white hover:bg-white/5'}`}
               >
-                {tab.label}
+                <span className="2xl:hidden">{tab.label.slice(0,2)}</span>
+                <span className="hidden 2xl:inline">{tab.label}</span>
                 {active && <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#e63b2e]" />}
               </button>
             );
@@ -1709,8 +1800,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 <span>{trafficStats.pv.toLocaleString()}次</span>
               ) : (
                 <span>
-                  累计体验 <strong className="text-white">{trafficStats.pv.toLocaleString()}</strong> 人次 · 访客{' '}
-                  <strong className="text-white">{trafficStats.uv.toLocaleString()}</strong>
+                  <span className="hidden xl:inline">累计体验 </span><strong className="text-white">{trafficStats.pv.toLocaleString()}</strong> 人次<span className="hidden xl:inline"> · 访客{' '}
+                  <strong className="text-white">{trafficStats.uv.toLocaleString()}</strong></span>
                 </span>
               )}
             </div>
@@ -1741,12 +1832,12 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       {compact && leftCollapsed ? (
         <button
           type="button"
-          onClick={() => setLeftCollapsed(false)}
+          onClick={() => { setLeftCollapsed(false); setRightCollapsed(true); }}
           style={{ left: 'max(10px, env(safe-area-inset-left, 10px))' }}
           className="fixed top-12 z-20 min-h-[34px] game-panel px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-white pointer-events-auto shadow-xl"
         >
           <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
-          <span>雪场目录 · 已点亮 {atlas.activeResorts.length} 座</span>
+          <span>{regional ? `${regionTitle}雪场` : '雪场目录'} · 已点亮 {regionList.length} 座</span>
           <ChevronRight className="w-3.5 h-3.5 text-white/70" />
         </button>
       ) : (
@@ -1758,7 +1849,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-bold tracking-[0.12em] text-white uppercase flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-[#e63b2e]" />
-                已点亮雪场 ({atlas.activeResorts.length})
+                {regional ? `${regionTitle}雪场` : '已点亮雪场'} ({filteredLitResorts.length})
               </span>
               {compact ? (
                 <button
@@ -1771,16 +1862,16 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 </button>
               ) : (
                 <span className="text-[10px] font-mono text-white/60">
-                  全国室外 {atlas.activeResorts.length + plannedCounts.total} 座
+                  {regional ? `${regionTitle}室外` : '全国室外'} {regionList.length + directoryCounts.total} 座
                 </span>
               )}
             </div>
           <div className="grid grid-cols-3 gap-1">
             {(
               [
-                { id: 'all', label: compact ? `全部 ${atlas.activeResorts.length + plannedCounts.total}` : `全部室外 ${atlas.activeResorts.length + plannedCounts.total}` },
-                { id: 'lit', label: compact ? `点亮 ${atlas.activeResorts.length}` : `已点亮 ${atlas.activeResorts.length}` },
-                { id: 'major', label: compact ? `重点 ${atlas.activeResorts.length + plannedCounts.major}` : `重点雪场 ${atlas.activeResorts.length + plannedCounts.major}` },
+                { id: 'all', label: compact ? `全部 ${regionList.length + directoryCounts.total}` : `全部室外 ${regionList.length + directoryCounts.total}` },
+                { id: 'lit', label: compact ? `点亮 ${regionList.length}` : `已点亮 ${regionList.length}` },
+                { id: 'major', label: compact ? `重点 ${regionList.length + directoryCounts.major}` : `重点雪场 ${regionList.length + directoryCounts.major}` },
               ] as const
             ).map((f) => (
               <button
@@ -1812,7 +1903,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto touch-scroll-y divide-y divide-white/8">
+        <div key={focusRegion} className="flex-1 overflow-y-auto touch-scroll-y divide-y divide-white/8">
           {filteredLitResorts.map((r) => {
             const active = !selectedPlanned && selectedLitId === r.id;
             return (
@@ -1847,7 +1938,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                       <span className="text-[#ff8a80] text-[9px]">@{r.litBy.name || r.litBy.github}</span>
                     )}
                     <span>
-                      {r.totalTrails}道/{r.totalLifts}索
+                      {r.totalTrails} 道 · {r.totalLifts} 条索道及魔毯
                     </span>
                   </span>
                 </div>
@@ -1873,10 +1964,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             <div className="px-3 py-2.5 bg-white/[0.02] space-y-2">
               <div className="flex items-center justify-between text-[9.5px] font-mono tracking-wider text-white/50 uppercase">
                 <span>
-                  全国未激活室外雪场 ({filteredPlannedResorts.length} 座)
+                  {regional ? '东北' : '全国'}未激活室外雪场 ({filteredPlannedResorts.length} 座)
                 </span>
                 <span className="text-slate-300/75">
-                  重点 {plannedCounts.major} · 全量 {plannedCounts.total}
+                  重点 {directoryCounts.major} · 全量 {directoryCounts.total}
                 </span>
               </div>
               <div className="space-y-1 max-h-[340px] overflow-y-auto touch-scroll-y pr-0.5">
@@ -1924,10 +2015,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
       )}
 
       {/* Right Selected Resort Real-Data Dossier Card */}
-      {compact && rightCollapsed ? (
+      {rightCollapsed ? (
         <div
           style={{ right: 'max(10px, env(safe-area-inset-right, 10px))' }}
-          className="fixed top-12 z-20 flex items-center gap-1.5 pointer-events-auto"
+          className={`fixed ${compact ? "bottom-[86px]" : "bottom-[164px]"} z-20 flex flex-col items-end gap-1.5 pointer-events-auto`}
         >
           {selectedLit && !selectedPlanned && (
             <button
@@ -1941,7 +2032,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
           )}
           <button
             type="button"
-            onClick={() => setRightCollapsed(false)}
+            onClick={() => { setRightCollapsed(false); if (compact) setLeftCollapsed(true); }}
             className="min-h-[34px] game-panel px-2.5 py-1.5 text-[10.5px] font-semibold text-white/90 shadow-lg"
           >
             雪场详情
@@ -1956,6 +2047,8 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             : 'top-20 w-[348px] max-h-[calc(100dvh-236px)] overflow-y-auto touch-scroll-y p-4 space-y-3.5'
         } z-20 game-panel pointer-events-auto shadow-2xl`}
       >
+        {!compact && <button type="button" onClick={() => setRightCollapsed(true)}
+          className="float-right ml-3 text-xs text-white/80 hover:text-white">收起详情 ×</button>}
         {compact && selectedLit && !selectedPlanned ? (
           /* Mobile-First Zero-Scroll-CTA Resort Dossier: Pinned Header + Clean Non-Wrapping Body + Pinned Enter CTA! */
           <>
@@ -2003,7 +2096,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                   <div className="text-[11px] font-bold text-white">{selectedLit.totalTrails}条</div>
                 </div>
                 <div>
-                  <div className="text-[8.5px] text-white/45">索道</div>
+                  <div className="text-[8.5px] text-white/45">索道及魔毯</div>
                   <div className="text-[11px] font-bold text-white">{selectedLit.totalLifts}条</div>
                 </div>
               </div>
@@ -2012,7 +2105,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 <span className="flex items-center gap-1 text-white/90 shrink-0">
                   <Thermometer className="w-3 h-3 text-[#e63b2e] shrink-0" />
                   <strong>{curWx ? `${curWx.tempC}°C` : `${selectedLit.typicalTempC}°C`}</strong>
-                  <span className="text-white/55">{curWx ? curWx.conditionLabel : '实况'}</span>
+                  <span className="text-white/55">{selectedLit.winterWeather && (!curWx || curWx.source === 'model') ? '近三冬均值' : curWx?.conditionLabel ?? '同步中'}</span>
                 </span>
                 <span className="text-sky-200/90 truncate">
                   {curWx ? curWx.snowQualityLabel : selectedLit.snowQuality}
@@ -2020,6 +2113,9 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
               </div>
 
               <p className="text-[10.5px] text-white/75 leading-snug line-clamp-2">{selectedLit.tagline}</p>
+              {selectedLit.region === '东北冰雪带' && (
+                <a className="block text-[9px] text-white/60 underline" href={assetUrl(selectedLit.dataDir + '/sources.json?v=jl3')} target="_blank" rel="noreferrer">© OpenStreetMap 贡献者 · ESA WorldCover · Copernicus</a>
+              )}
             </div>
 
             <div className="p-2 border-t border-white/10 bg-[#0b111c]/85 shrink-0">
@@ -2129,7 +2225,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             <div className="border-b border-white/10 pb-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="px-2 py-0.5 bg-[#e63b2e] text-white text-[10px] font-mono font-bold tracking-wider">
-                  {selectedLit.grade} 实景已点亮
+                  {selectedLit.grade}
                 </span>
                 <span className="text-[10px] font-mono text-white/60 flex items-center gap-1">
                   <Compass className="w-3 h-3" />
@@ -2148,7 +2244,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
             {/* Real Elevation, Vertical Drop, Trails & Lifts Telemetry */}
             <div className="grid grid-cols-4 gap-1.5 text-center bg-white/[0.04] p-2.5 border border-white/10 font-mono">
               <div>
-                <div className="text-[9px] text-white/45">巅峰海拔</div>
+                <div className="text-[9px] text-white/45">起点最高</div>
                 <div className="text-[13px] font-bold text-white">{selectedLit.peakElevation}m</div>
               </div>
               <div>
@@ -2156,22 +2252,28 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 <div className="text-[13px] font-bold text-[#e63b2e]">{selectedLit.verticalDrop}m</div>
               </div>
               <div>
-                <div className="text-[9px] text-white/45">实测雪道</div>
+                <div className="text-[9px] text-white/45">已建雪道</div>
                 <div className="text-[13px] font-bold text-white">{selectedLit.totalTrails}条</div>
               </div>
               <div>
-                <div className="text-[9px] text-white/45">架空索道</div>
+                <div className="text-[9px] text-white/45">索道及魔毯</div>
                 <div className="text-[13px] font-bold text-white">{selectedLit.totalLifts}条</div>
               </div>
             </div>
 
+            {selectedLit.region === '东北冰雪带' && (
+              <div className="text-[10px] text-white/60 leading-relaxed">
+                仅统计已建模线路。© OpenStreetMap 贡献者 · ESA WorldCover · Copernicus
+                <a className="underline ml-1" href={assetUrl(selectedLit.dataDir + '/sources.json?v=jl3')} target="_blank" rel="noreferrer">数据来源</a>
+              </div>
+            )}
             {/* Live Open-Meteo Temperature, Relative Humidity, Pressure & Snow Quality */}
             <div className="bg-white/[0.03] border border-white/10 p-2.5 space-y-1.5 font-mono text-[10px]">
               <div className="flex items-center justify-between text-white/85">
                 <span className="flex items-center gap-1">
                   <Thermometer className="w-3.5 h-3.5 text-[#e63b2e]" />
                   <strong>{curWx ? `${curWx.tempC}°C` : `${selectedLit.typicalTempC}°C`}</strong>
-                  <span className="text-white/55">{curWx ? curWx.conditionLabel : '实况同步中'}</span>
+                  <span className="text-white/55">{selectedLit.winterWeather && (!curWx || curWx.source === 'model') ? '近三冬均值' : curWx?.conditionLabel ?? '实况同步中'}</span>
                 </span>
                 <span className="flex items-center gap-1 text-white/75">
                   <Droplets className="w-3 h-3 text-sky-300" />
@@ -2185,7 +2287,7 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                 </span>
                 <span className="flex items-center gap-1">
                   <Wind className="w-3 h-3 text-white/50" />
-                  {curWx ? `风 ${curWx.windKmh}km/h · 雪深 ${curWx.snowDepthCm}cm` : selectedLit.sunsetAzimuthNote}
+                  {curWx ? `风 ${curWx.windKmh}km/h · ${curWx.source === 'model' ? '模拟' : ''}雪深 ${curWx.snowDepthCm}cm` : selectedLit.sunsetAzimuthNote}
                 </span>
               </div>
               <div className="text-[10px] text-sky-200/90 pt-0.5">

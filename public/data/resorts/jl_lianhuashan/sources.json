@@ -1,0 +1,32 @@
+{
+  "雪场": "长春莲花山滑雪场",
+  "覆盖范围": "公开地图可定位的雪道及提升线路。实际开放范围、道宽、标高和设备可能变化，不用于导航或安全判断。",
+  "数据时点": "2026-12-13T05:09:13Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "雪道和设施": "resort_data.json 的 osmWays 列出雪道原始 way 编号，索道 id 即 way 编号。可在 https://www.openstreetmap.org/way/ 后加编号查阅。",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 / Z11 · https://registry.opendata.aws/terrain-tiles/",
+  "雪况底图": "Contains modified Copernicus Sentinel data (2026) · Sentinel-2 L2A SCL 20m",
+  "影像": "S2C_51TYJ_20260102_0_L2A",
+  "地表覆盖": "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+  "地表许可": "https://esa-worldcover.org/en/data-access · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/",
+  "线路计数": {
+    "trails": 13,
+    "lifts": {
+      "gondola": 1,
+      "chair_lift": 1,
+      "magic_carpet": 5
+    }
+  },
+  "建模方法": "高度按 DEM 采样，对局部逆坡做保序拟合。publishedLength 和 publishedDrop 为资料值，length 和 verticalDrop 为当前建模段。widthSource 为 estimate 时按难度估宽。未列 ratedSpeed 的运速、补点塔架、站房造型、缺少数据的楼高、客流和降雪状态为模拟值。",
+  "离线气象": "Open-Meteo / Copernicus ERA5 + ERA5-Land，2023、2024、2025 年 12 月 1 日至次年 2 月 28 日共 270 天。气温、体感、湿度、风速、气压取日均值的平均，风向为每日主导方向的圆均值。非实时观测。https://open-meteo.com/en/docs/historical-weather-api",
+  "参数参考": {
+    "短线 OSM 标为双人、无罩。依据承建方的双人吊椅项目修正类型，保留地图长度": "https://www.ropeways.cn/about-111.html"
+  },
+  "索道设备资料": {},
+  "总运力来源": "模拟值",
+  "地标定位": "按 osmWay 建筑轮廓中心、osmNode 标注点和提升线两端定位。未标海拔的地点使用地形取样。",
+  "场地参考": [
+    "https://whhlyt.jl.gov.cn/dfwhxx/202611/t20261123_9748378.html",
+    "https://snowly.ski/zh/resorts/changchunlianhuashan/"
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "雪场": "辽宁辽阳弓长岭温泉滑雪场",
+  "省区": "辽宁省 · 辽阳市 · 弓长岭区",
+  "数据时点": "2026-12-14T19:01:21Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (513x513) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 4.87,
+    "OpenSkiMap_lifts": 1,
+    "SkiResort_info": null,
+    "官方或公开链接": [
+      "http://www.lnski.net/"
+    ]
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 11,
+    "lifts": {
+      "chair_lift": 1
+    },
+    "buildings": 0,
+    "roads": 35,
+    "rivers": 1,
+    "landmarks": 4
+  },
+  "冬季落日方位": "西南偏西 (SW) 234.4° (41.13°N 球面天文模型)"
+}

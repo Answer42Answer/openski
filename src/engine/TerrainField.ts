@@ -1,3 +1,10 @@
+import { PisteSurface, ceiling } from './PisteSurface';
+import { WinterCover, winterGround } from './WinterCover';
+import { LiftAprons } from './LiftAprons';
+import { SnowImprint } from './SnowImprint';
+import type { RiderShadow } from './RiderShadow';
+import { DoorTraffic,pisteWearMap } from './PisteWear';
+import { assetUrl } from '../utils/assetUrl';
 import * as THREE from 'three';
 import type { TerrainMeta, TrailData } from '../types';
 import { createHighResSnowNormalMap } from './PBRTextures';
@@ -8,6 +15,36 @@ import {
   fetchImageWithProgress,
   fetchJsonWithProgress,
 } from '../utils/assetLoader';
+
+// A cliff can rise on either axis. Cross-fade wall scans in world
+// space, before the ridge mask, to keep a vertical face from stretching
+// a single row of the horizontal scan over the entire slope.
+export const wallScan = `
+  // Same 16 m central projection as ridge_material.mjs. At the edges
+  // solve d = q + q*q/1474.56 for q without subtracting similar numbers.
+  // Fitted slope directions and signed openness replace a tiled sample.
+  vec3 surveySlope(vec2 xz,vec3 n){
+    if(textureSize(uErosion,0).x!=1280)return vec3(n.xz,0.);
+    vec2 d=max(abs(xz)-5120.,vec2(0.));
+    vec2 uv=(xz+sign(xz)*(2.*d/(1.+sqrt(1.+d/368.64))-d))/20480.+.5;
+    vec3 e=textureGrad(uErosion,uv,dFdx(uv)*.79,dFdy(uv)*.79).rgb-.5;
+    vec2 slope=clamp(e.rg*2.024,-.974,.974);
+    vec2 sq=slope*slope;
+    return vec3(slope*sqrt((1.-sq.yx)/(1.-sq.x*sq.y)),e.b);
+  }
+  vec3 wallSample(sampler2D relief, vec3 pos, vec3 n, vec2 scale, vec2 warp) {
+    vec2 normal2=n.xz*n.xz;
+    vec2 w=normal2*normal2;
+    float xWeight=(w.x+.00085)/(w.x+w.y+.0017);
+    vec2 yz=vec2(pos.z+.14*pos.x,pos.y-.164*pos.z);
+    vec2 xy=vec2(pos.x-.23*pos.z,pos.y+.107*pos.x);
+    // Estimate the pixel footprint on the wall before warping the UV.
+    // Otherwise a small wrinkle selects a coarse mip over a whole ridge.
+    vec3 a=textureGrad(relief,xy*scale+warp,dFdx(xy)*scale,dFdy(xy)*scale).rgb;
+    vec3 b=textureGrad(relief,yz*scale+warp.yx+.25,dFdx(yz)*scale,dFdy(yz)*scale).rgb;
+    return mix(a,b,xWeight);
+  }
+`;
 
 let cachedNoiseLUT: THREE.DataTexture | null = null;
 
@@ -20,7 +57,7 @@ let cachedNoiseLUT: THREE.DataTexture | null = null;
  * Replaces 42 procedural vnoise() / 168 hash21() ALU calls per terrain pixel with
  * L1-cached hardware mipmapped texture fetches (~15x-25x faster on mobile GPUs, zero visual loss!).
  */
-function getTileableNoiseLUT(): THREE.DataTexture {
+export function getTileableNoiseLUT(): THREE.DataTexture {
   if (cachedNoiseLUT) return cachedNoiseLUT;
   const size = 256;
   const data = new Uint8Array(size * size * 4);
@@ -96,10 +133,21 @@ export class TerrainField {
   private flowMaskSize = 0;
   private flowBoundsCpu = new THREE.Vector4(-2000, -2000, 4000, 4000);
   private meshSegs = 640; // High-density 640x640 alpine terrain mesh (~13m vertex spacing -> razor-sharp ridges & couloirs!)
+  pisteSurface?:PisteSurface;
   private meshVertexHeights!: Float32Array;
   private heightModifier: ((x: number, z: number) => number) | null = null;
   private heightOverride: ((x: number, z: number, baseH: number) => number) | null = null;
   public splatTexture!: THREE.Texture;
+  readonly winterCover:WinterCover;
+  public readonly traffic = pisteWearMap();
+  readonly doors=new DoorTraffic();
+  public district?:THREE.DataTexture;
+  readonly imprint:SnowImprint;
+  readonly aprons=new LiftAprons();
+  public readonly rockRelief = new THREE.Texture();
+  public readonly scree = new THREE.Texture();
+  public readonly ruttedSnow = new THREE.Texture();
+  public readonly powderRelief = new THREE.Texture();
   public snowNormalMap!: THREE.Texture;
   public mesh!: THREE.Mesh;
   public shaderUniforms: {
@@ -116,7 +164,12 @@ export class TerrainField {
     uAlbedoScale: { value: number };
   };
 
-  constructor(mobilePerf = false) {
+  riderShadow?: RiderShadow;
+  snowDepth?:THREE.DepthTexture;
+
+  constructor(private readonly mobilePerf = false) {
+    this.winterCover=new WinterCover(mobilePerf);
+    this.imprint=new SnowImprint(mobilePerf);
     this.meshSegs = mobilePerf ? 384 : 640;
     // 1x1 HalfFloat placeholder until gradeTrails() populates the 768x768 curve-aligned trail flow map
     const dummyFlow = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
@@ -148,10 +201,22 @@ export class TerrainField {
     }
   ): Promise<void> {
     const cleanDir = dataDir.replace(/\/$/, '');
+    const loadRelief = async (map: THREE.Texture, url: string) => {
+      map.image = await new THREE.ImageLoader().loadAsync(url);
+      map.wrapS = map.wrapT = THREE.RepeatWrapping;
+      map.anisotropy = map === this.rockRelief ? (this.mobilePerf?1:2) : this.mobilePerf ? 2 : 4;
+      map.needsUpdate = true;
+    };
     const [metaRes, binRes, splatImg] = await Promise.all([
       fetchJsonWithProgress<TerrainMeta>(`${cleanDir}/terrain_meta.json`, 400, reporters?.onMeta),
       fetchArrayBufferWithProgress(`${cleanDir}/heightmap.bin`, 2_100_000, reporters?.onHeightmap),
-      fetchImageWithProgress(`${cleanDir}/terrain_splat.png`, 860_000, reporters?.onSplat),
+      fetchImageWithProgress(`${cleanDir}/terrain_splat.png?v=ne2`, 860_000, reporters?.onSplat),
+      this.winterCover.load(cleanDir),
+      loadRelief(this.scree, cleanDir+'/slopes.jpg?v=3')
+        .catch(()=>loadRelief(this.scree, assetUrl('/textures/scree.jpg'))),
+      loadRelief(this.rockRelief, assetUrl('/textures/aerial_rocks_02.jpg')),
+      loadRelief(this.ruttedSnow, assetUrl('/textures/snow_01.jpg')),
+      loadRelief(this.powderRelief, assetUrl('/textures/snow_02.jpg')),
     ]);
 
     this.meta = metaRes;
@@ -201,7 +266,9 @@ export class TerrainField {
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
-    tex.anisotropy = 8;
+    // The splat channels describe metre-scale land use. Fine corduroy
+    // and cut edges come from separate maps and keep their own filtering.
+    tex.anisotropy = this.mobilePerf ? 1 : 8;
     tex.flipY = false;
     tex.needsUpdate = true;
     this.splatTexture = tex;
@@ -224,8 +291,37 @@ export class TerrainField {
     this.heightModifier = fn;
   }
 
-  public setHeightOverride(fn: (x: number, z: number, baseH: number) => number): void {
+  private parkIntersects?: (x:number,z:number,r:number)=>boolean;
+
+  public setHeightOverride(fn: (x: number, z: number, baseH: number) => number,
+    intersects?: (x:number,z:number,r:number)=>boolean): void {
     this.heightOverride = fn;
+    this.parkIntersects = intersects;
+  }
+
+  /** Tight upper plane over the square enclosing a guest. Clip every
+   * crossed terrain triangle to the square in its own sample coordinates. */
+  upperPlane(x:number,z:number,r:number,result:THREE.Vector3){
+    if(!this.meshVertexHeights || this.heightModifier || r>3 || this.aprons?.nearby(x,z) ||
+       (this.heightOverride && (!this.parkIntersects||this.parkIntersects(x,z,r))))return false;
+    const n=this.meshSegs,unit=n/this.meta.worldSize,cols=n+1;
+    const u=x*unit+n*.5,v=z*unit+n*.5,b=r*unit;
+    if(u-b<0||v-b<0||u+b>=n-.001||v+b>=n-.001)return false;
+    const i0=Math.floor(u-b),i1=Math.floor(u+b),j0=Math.floor(v-b),j1=Math.floor(v+b);
+    const h=this.meshVertexHeights;
+    const step=Math.max(.25,r);
+    const dx=(this.getBaseHeight(x+step,z)-this.getBaseHeight(x-step,z))/(step*2);
+    const dz=(this.getBaseHeight(x,z+step)-this.getBaseHeight(x,z-step))/(step*2);
+    let high=-Infinity;
+    for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){
+      const k=j*cols+i;
+      const patch=this.pisteSurface?.offset[k]??-1;
+      const top=patch>=0?this.pisteSurface!.ceiling(patch,u-i,v-j,b,unit,dx,dz):
+        ceiling(h,k,cols,u-i,v-j,b,dx/unit,dz/unit);
+      high=Math.max(high,top);
+    }
+    result.set(dx,high+.0001,dz);
+    return true;
   }
 
   /**
@@ -271,10 +367,10 @@ export class TerrainField {
     const segs = this.meshSegs;
     const cols = segs + 1;
     const half = this.meta.worldSize * 0.5;
-    const fx = THREE.MathUtils.clamp(((x + half) / this.meta.worldSize) * segs, 0, segs - 0.0001);
-    const fz = THREE.MathUtils.clamp(((z + half) / this.meta.worldSize) * segs, 0, segs - 0.0001);
-    const ix = Math.floor(fx);
-    const iz = Math.floor(fz);
+    const fx = THREE.MathUtils.clamp(((x + half) / this.meta.worldSize) * segs, 0, segs);
+    const fz = THREE.MathUtils.clamp(((z + half) / this.meta.worldSize) * segs, 0, segs);
+    const ix = Math.min(segs - 1, Math.floor(fx));
+    const iz = Math.min(segs - 1, Math.floor(fz));
     const tx = fx - ix;
     const tz = fz - iz;
 
@@ -283,6 +379,8 @@ export class TerrainField {
     // Lower-right tri (tx + tz > 1): (1,1), (0,1), (1,0)
     const r0 = iz * cols;
     const r1 = (iz + 1) * cols;
+    const patch=this.pisteSurface?.offset[r0+ix]??-1;
+    if(patch>=0)return this.pisteSurface!.sample(patch,tx,tz);
     const h00 = this.meshVertexHeights[r0 + ix];
     const h10 = this.meshVertexHeights[r0 + ix + 1];
     const h01 = this.meshVertexHeights[r1 + ix];
@@ -297,10 +395,9 @@ export class TerrainField {
   /** Combined Exact Terrain + Analytic Terrain Park Kicker Height (0.0mm clipping!) */
   public getHeight(x: number, z: number): number {
     const base = this.getBaseHeight(x, z);
-    if (this.heightOverride) {
-      return this.heightOverride(x, z, base);
-    }
-    return this.heightModifier ? base + this.heightModifier(x, z) : base;
+    const surface=this.heightOverride?this.heightOverride(x,z,base):
+      this.heightModifier ? base + this.heightModifier(x, z) : base;
+    return this.aprons?this.aprons.height(x,z,surface):surface;
   }
 
   public getElevationMeters(x: number, z: number): number {
@@ -411,7 +508,7 @@ export class TerrainField {
       const steps = Math.max(10, Math.floor(tr.length / 8.0));
       for (let s = 0; s <= steps; s++) {
         const pt = curve.getPointAt(s / steps);
-        const cy = this.getRawDemHeight(pt.x, pt.z);
+        const cy = tr.osmWays ? pt.y : this.getRawDemHeight(pt.x, pt.z);
         const cx = Math.floor(pt.x / cellSize);
         const cz = Math.floor(pt.z / cellSize);
         const key = `${cx},${cz}`;
@@ -424,6 +521,7 @@ export class TerrainField {
       }
     }
 
+    const marked=new Uint8Array(pos.count);
     let modified = false;
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i);
@@ -454,7 +552,7 @@ export class TerrainField {
             if (dNorm < 1.05) trailsInside++;
 
             if (d < sp.halfW + 8.0) {
-              const t = THREE.MathUtils.smoothstep(d, sp.halfW + 8.0, sp.halfW * 0.25);
+              const t = 1 - THREE.MathUtils.smoothstep(d, sp.halfW * 0.25, sp.halfW + 8.0);
               // Weight by proximity so intersecting trails blend C1-smoothly!
               const w = (1.0 / (d + 3.0)) * t;
               wSum += w;
@@ -465,6 +563,7 @@ export class TerrainField {
         }
       }
 
+      if(bestDistNorm<1.52)marked[i]=1;
       if (wSum > 0 || bestDistNorm < 1.65) {
         let newY = rawY;
         if (wSum > 0) {
@@ -495,6 +594,7 @@ export class TerrainField {
     }
 
     // Build 768x768 WebGL2 HalfFloat curve-aligned Trail Flow Map for razor-sharp 3D directional "面条雪" corduroy!
+    this.pisteSurface=new PisteSurface(this.meshSegs+1,this.mobilePerf?4:5,this.meshVertexHeights,marked);
     this.buildTrailFlowMap(trails);
   }
 
@@ -630,7 +730,7 @@ export class TerrainField {
             bestRx = seg.rx;
             bestRz = seg.rz;
           }
-          const m = THREE.MathUtils.smoothstep(dist, seg.halfW + 4.5, seg.halfW - 2.0);
+          const m = 1 - THREE.MathUtils.smoothstep(dist, seg.halfW - 2.0, seg.halfW + 4.5);
           if (m > bestMask) bestMask = m;
         }
 
@@ -733,11 +833,27 @@ export class TerrainField {
       color: 0xffffff,
       roughness: 0.90,
       metalness: 0.0,
-      normalMap,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      // The measured snow RG channels already encode the fine-scale normal.
+      // Avoid a second normal-map lookup and per-pixel tangent reconstruction.
     });
 
     mat.onBeforeCompile = (shader) => {
+      // A roughness of .9 puts reflected light near the last PMREM mip.
+      // On tile GPUs reuse that irradiance for the broad snow reflection.
+      if(this.mobilePerf)shader.fragmentShader=shader.fragmentShader.replace(
+        '#include <lights_fragment_maps>',THREE.ShaderChunk.lights_fragment_maps.replace(
+          'getIBLRadiance( geometryViewDir, geometryNormal, material.roughness )',
+          '(iblIrradiance * RECIPROCAL_PI)'));
+      shader.uniforms.uWinterCover={value:this.winterCover.texture};
+      shader.uniforms.uCutMap={value:this.imprint.field};
+      shader.uniforms.uCutOrigin={value:this.imprint.origin};
+      shader.uniforms.uDistrict = {value:this.district};
+      shader.uniforms.uWear = {value:this.traffic};
+      shader.uniforms.uDoors={value:this.doors.entries};
+      shader.uniforms.uErosion = {value:this.scree};
+      shader.uniforms.uRockRelief = {value:this.rockRelief};
+      shader.uniforms.uTracked = {value:this.ruttedSnow};
+      shader.uniforms.uPowder = {value:this.powderRelief};
       shader.uniforms.uSplatMap = this.shaderUniforms.uSplatMap;
       shader.uniforms.uTrailFlowMap = this.shaderUniforms.uTrailFlowMap;
       shader.uniforms.uNoiseTex = this.shaderUniforms.uNoiseTex;
@@ -769,9 +885,20 @@ export class TerrainField {
         .replace(
           '#include <common>',
           `#include <common>
+          ${winterGround()}
           uniform sampler2D uSplatMap;
           uniform sampler2D uTrailFlowMap;
           uniform sampler2D uNoiseTex;
+          uniform sampler2D uDistrict;
+          uniform sampler2D uCutMap;
+          uniform vec3 uCutOrigin;
+          uniform sampler2D uWear;
+          uniform vec4 uDoors[2];
+          uniform sampler2D uRockRelief;
+          uniform sampler2D uErosion;
+          ${wallScan}
+          uniform sampler2D uTracked;
+          uniform sampler2D uPowder;
           uniform vec4 uFlowBounds;
           uniform float uWorldSize;
           uniform float uHeatmapOpacity;
@@ -787,6 +914,30 @@ export class TerrainField {
             p = fract(p * vec2(234.34, 435.345));
             p += dot(p, p + 34.23);
             return fract(p.x * p.y);
+          }
+
+          // Translate each sample independently on a triangular lattice.
+          // Derivatives are taken before the jumps to keep mip selection smooth.
+          vec3 packedCell(vec2 p, vec2 id, vec2 dx, vec2 dy) {
+            vec2 shift = vec2(hash21(id+9.71), hash21(id.yx+29.31));
+            vec2 flip = sign(shift-.5);
+            vec3 s = textureGrad(uTracked, p*flip+shift, dx*flip, dy*flip).rgb;
+            s.rg = (s.rg-.5)*flip+.5;
+            return s;
+          }
+          vec3 trackedSnow(vec2 p) {
+            vec2 grid = mat2(1.,0.,-.57735,1.1547)*p*1.42;
+            vec2 base = floor(grid);
+            vec2 f = fract(grid);
+            float reverse = step(1., f.x+f.y);
+            vec2 a = mix(f, 1.-f, reverse);
+            vec3 w = vec3(1.-a.x-a.y,a.x,a.y);
+            w *= w;
+            w /= max(dot(w,vec3(1.)),.001);
+            vec2 dx = dFdx(p), dy = dFdy(p);
+            return packedCell(p,base+reverse,dx,dy)*w.x
+              + packedCell(p,base+vec2(1.-reverse,reverse),dx,dy)*w.y
+              + packedCell(p,base+vec2(reverse,1.-reverse),dx,dy)*w.z;
           }
 
           // Hardware-accelerated tileable RGBA Noise LUT lookups (replaces 168 per-pixel hashes!)
@@ -818,36 +969,133 @@ export class TerrainField {
           float signedLat = flowData.g;
           vec2 trailPerp = length(flowData.ba) > 0.1 ? normalize(flowData.ba) : vec2(1.0, 0.0);
 
-          float pisteMask = max(splat.r * 0.55, flowPiste);
+          float trailCoverage = max(splat.r * .55, flowPiste);
+          float trafficZone=texture2D(uDistrict,splatUV,-.52).r;
           float rockMask = splat.g;
           float forestMask = splat.b;
           float urbanMask = splat.a;
 
-          float slopeAngle = acos(clamp(vWorldNorm.y, -1.0, 1.0));
-          float slopeDeg = degrees(slopeAngle);
+          // The angular value is needed only for bare rock and the slope overlay.
           float camD = length(cameraPosition - vWorldPos);
 
           // Multi-scale aperiodic rotated FBM snow detail (ZERO distant fish-scale Moiré!)
           float nMacro = fbm(vWorldPos.xz * 0.0045);
           float nMid = fbm(vWorldPos.xz * 0.028 + vec2(nMacro * 1.4));
+          // The survey covers the entire maintained run, including its
+          // windblown shoulders. Only the narrower groomer footprint can
+          // deposit a berm. Treating 55% coverage as a ridge painted a
+          // solid grey strip even in the middle of a cleared slope.
+          float deposit = clamp((nMid-.5)*.62+(nMacro-.5)*.31,-.16,.16);
+          float shoulder = splat.r*(.76+deposit*(1.-splat.r));
+          float pisteMask = max(shoulder,flowPiste);
           float nFineFade = 1.0 - smoothstep(35.0, 140.0, camD);
-          float nFine = mix(0.5, vnoise(vWorldPos.xz * 0.65), nFineFade);
+          vec2 flakeField = camD<140.?texture2D(uNoiseTex,vWorldPos.xz*.0425).rb:vec2(.5);
+          float nFine = mix(0.5, flakeField.r, nFineFade);
 
           // Macro alpine aspect shading: north-facing slopes read cooler glacier-blue
           float northAspect = clamp(dot(vWorldNorm, normalize(vec3(0.25, 0.15, -0.95))), 0.0, 1.0);
 
           // 1. OFF-PISTE FLUFFY ALTAY POWDER ("蓬松粉雪"): soft pillow domes, airy powdery micro-grain, matte diffuse contrast!
           float pNearFade = 1.0 - smoothstep(14.0, 72.0, camD);
-          float pPillow = mix(0.5, powderPillowH(vWorldPos.xz), pNearFade);
-          float pMicroGrain = mix(0.5, vnoise(vWorldPos.xz * 12.5), 1.0 - smoothstep(5.0, 26.0, camD));
+          float pPillow = mix(0.5, flakeField.y, pNearFade);
+          float pMicroGrain = mix(.5,pPillow,1.-smoothstep(6.,30.,camD));
           vec3 powderHollow = mix(vec3(0.56, 0.65, 0.78), vec3(0.49, 0.59, 0.75), northAspect * 0.55);
           vec3 powderPuff = vec3(0.90, 0.92, 0.96);
           float puffMix = clamp(nMacro * 0.34 + nMid * 0.24 + pPillow * 0.34 + (pMicroGrain - 0.5) * 0.14, 0.0, 1.0);
           vec3 powderSnow = mix(powderHollow, powderPuff, puffMix);
 
           // 2. GROOMED PISTE CORDUROY ("机压面条雪"): pure, uniform curve-aligned combed ribs (100% fwidth AA, ZERO coarse zebra lane bands!)
-          float cordPhase = signedLat * 27.0; // ~23cm combed snowcat corduroy rib spacing!
-          float cordAA = (1.0 - smoothstep(0.40, 1.55, fwidth(cordPhase))) * (1.0 - smoothstep(11.0, 56.0, camD)) * smoothstep(0.18, 0.62, flowPiste);
+          // Narrow ribs with an irregular dusting of wind-blown grains. Reduce
+          // grazing contrast where flow texels disagree at trail junctions.
+          // The two snow scans have different grain and footprints. Orient the
+          // packed layer diagonally, varying coverage independently of the comb.
+          vec2 driftUV = mat2(.882,.471,-.471,.882) * vWorldPos.xz;
+          vec3 packedScan = vec3(.5);
+          vec3 powderScan = vec3(.5);
+          if (camD<112.) {
+            vec2 packedUV=driftUV*.245+vec2(.09*nFine,.24*nMid);
+            ${this.mobilePerf?`
+            // Blend windblown powder into the groomer scan. Rotate its
+            // tangent-space slope into the track frame before blending.
+            powderScan=texture2D(uPowder,vWorldPos.xz*.332+vec2(.08*nMid)).rgb;
+            vec3 under=texture2D(uTracked,packedUV).rgb;
+            vec3 wind=vec3(mat2(.882,.471,-.471,.882)*(powderScan.rg-.5)+.5,powderScan.b);
+            packedScan=mix(under,wind,.68*smoothstep(.29,.76,nMid*.69+nFine*.31));`
+            :`packedScan=trackedSnow(packedUV);
+              powderScan=texture2D(uPowder,vWorldPos.xz*.332+vec2(.08*nMid)).rgb;`}
+          }
+
+          float wear = smoothstep(.16,.81,nFine*.44+nMid*.28+(.90-packedScan.b)*.54);
+          float nearSnow = 1.-smoothstep(19.,110.,camD);
+          float traffic = max(trafficZone,clamp(.06+wear*.68,0.,1.)*smoothstep(.09,.64,pisteMask));
+          vec3 surfaceScan = mix(powderScan,packedScan,traffic);
+          float dust = surfaceScan.b-.5;
+          // Reuse measured lateral distance. Pick the uphill axis from
+          // the direction field without multiplying world coordinates by its gradient.
+          float wearLine = 0.;
+          vec2 tooth=vec2(0.);
+          if (camD<100.) {
+            float along = abs(trailPerp.x)>.71 ? vWorldPos.z : vWorldPos.x;
+            vec2 tUv = vec2(signedLat,along)/42. + vec2(.031*nMid,.048*nMacro);
+            vec2 cutBank=texture2D(uWear,tUv).ga-128./255.;
+            float prior=cutBank.x;
+            vec3 trafficMark=texture2D(uWear,driftUV*.024).rga-128./255.;
+            float crossmark = trafficMark.g;
+            float trafficMask = smoothstep(.13,.8,flowPiste);
+            float passes=prior*trafficMask+crossmark*(.79*max(trafficMask,pisteMask)+2.33*trafficZone);
+            wearLine=(passes+trafficMark.r*smoothstep(.025,.28,trafficZone)*1.16)*nearSnow;
+            // The signed cut slope shares the mip chain with its height.
+            // Screen derivatives of filtered height produce alternating
+            // two-pixel columns as long grooves move past the camera.
+            vec2 sx=dFdx(vWorldPos.xz),sy=dFdy(vWorldPos.xz);
+            float reach=max(dot(sx,sx),dot(sy,sy));
+            float grains=1.-smoothstep(.0016,.036,reach);
+            vec2 crossAxis=vec2(.882,-.471);
+            tooth=(trailPerp*cutBank.y*trafficMask+crossAxis*trafficMark.z*
+                   (.79*max(trafficMask,pisteMask)+2.33*trafficZone))*(.293*grains);
+            tooth*=inversesqrt(1.+33.*dot(tooth,tooth));
+            wearLine-=.052*grains*abs(prior)*trafficMask;
+          }
+          // The other channels retain the original piste scratches and
+          // lift traffic. Only fetch tread relief near a registered hall.
+          float sole=0.;
+          vec2 lipSlope=vec2(0.);
+          for(int i=0;i<2;i++){
+            vec4 door=uDoors[i];
+            if(distance(cameraPosition.xz,door.xy)<122.){
+              mat2 axis=mat2(door.w,door.z,-door.z,door.w);
+              vec2 path=axis*(vWorldPos.xz-door.xy);
+              vec2 dx=axis*dFdx(vWorldPos.xz)/24.,dy=axis*dFdy(vWorldPos.xz)/24.;
+              if(abs(path.x)<11.62&&path.y>0.&&path.y<11.62){
+                vec2 tc=vec2(.5,float(i)*.5)+path/24.;
+                float p=textureGrad(uWear,tc,dx,dy).b;
+                sole=(.502-p)*nearSnow;
+                if(camD<41.){
+                  vec2 q=vec2(textureGrad(uWear,tc+vec2(.0016,0.),dx,dy).b,
+                              textureGrad(uWear,tc+vec2(0.,.0016),dx,dy).b);
+                  lipSlope=(vec2(p)-q)*axis*(1.-smoothstep(13.,41.,camD));
+                }
+              }
+            }
+          }
+          vec2 cutPos=abs(vWorldPos.xz-uCutOrigin.xy)*uCutOrigin.z;
+          float cutDistance=max(cutPos.x,cutPos.y);
+          vec3 imprint=vec3(0.);
+          float steel=0.;
+          if(cutDistance<.49){
+            vec4 cutField=texture2D(uCutMap,vWorldPos.xz*uCutOrigin.z);
+            float inside=1.-smoothstep(.35,.49,cutDistance);
+            imprint=(.50196-cutField.rgb)*2.*inside;
+            steel=cutField.a*inside;
+          }
+          float groove=imprint.x;
+          float compress=smoothstep(.016,.55,abs(groove)+.35*steel);
+          float cordPhase = signedLat * 93.1 + 1.94*dust + .63*(nFine-.5);
+          float seam = 1. - smoothstep(.008,.06,abs(fract(signedLat / 4.6 + .5) - .5)*4.6);
+          seam *= (1.-smoothstep(6.,28.,camD)) * flowPiste;
+          float cordAA = (1.-smoothstep(.6,2.8,fwidth(cordPhase))) * (1.-smoothstep(10.,40.,camD))
+            * smoothstep(.20,.71,flowPiste) * (1.-.91*wear);
+          cordAA*=1.-compress;
           float cordWave = sin(cordPhase);
           float cordSlope = cos(cordPhase);
 
@@ -857,15 +1105,37 @@ export class TerrainField {
           vec3 cordCrestCol = vec3(0.95, 0.96, 0.98);
           vec3 pisteBase = mix(cordGrooveCol, cordCrestCol, clamp(0.46 + 0.44 * cordTone, 0.0, 1.0));
           // Only subtle scraped blue-snow tint on extreme >32 deg black-diamond steeps
-          float steepScrape = smoothstep(31.0, 42.0, slopeDeg) * pisteMask;
+          float steepScrape = (1.-smoothstep(.743145,.857167,vWorldNorm.y))*pisteMask;
           vec3 pisteSnow = mix(pisteBase, vec3(0.76, 0.84, 0.94), steepScrape * 0.22);
 
+          pisteSnow *= 1.0 + .055 * (nFine - .5) + .075 * (pMicroGrain - .5) - .068 * seam;
           // Distinct cool-shaded snowcat shoulder berm where groomed corduroy meets fluffy off-piste powder!
-          float pisteEdge = smoothstep(0.05, 0.32, pisteMask) * (1.0 - smoothstep(0.40, 0.78, pisteMask));
+          float pisteEdge = smoothstep(.07,.43,flowPiste)*(1.-smoothstep(.43,.9,flowPiste))*nearSnow;
           vec3 col = mix(powderSnow, pisteSnow, smoothstep(0.20, 0.62, pisteMask));
-          col = mix(col, vec3(0.58, 0.68, 0.82), pisteEdge * 0.52);
+          col = mix(col, vec3(.58,.68,.82), pisteEdge*(.23+.31*nFine));
+          // Snow remains mottled beyond the range of individual grooves.
+          col *= 1.+(.58*deposit-.033)*pisteMask*(1.-nearSnow);
 
+          col *= 1.+nearSnow*(.244*dust+.07*(nFine-.5)) + wearLine*.97;
+          col *= 1.-sole*vec3(.52,.47,.39);
           // 3. Detailed Altay/Tianshan/Kunlun granite & slate alpine cliff strata + couloir crevices!
+          vec2 erosionSlope=vec2(0.);
+          float cliffMix=0.;
+          vec3 rockSample=vec3(.5),strataSample=vec3(.5);
+          float outside = (1.-smoothstep(.06,.62,pisteMask))*(1.-smoothstep(.10,.66,urbanMask));
+          // At a groomed pixel every rock contribution is exactly zero.
+          // Mobile GPUs can skip the filtered samples in entire tiles.
+          if (pisteMask < .62 && urbanMask < .66) {
+          // Evaluate the ledge thresholds on the cosine directly.
+          // Keep the angle in degrees in the separate grade overlay.
+          float gradeCos=vWorldNorm.y;
+          vec3 ridge=surveySlope(vWorldPos.xz,vWorldNorm);
+          vec3 channel=vec3(clamp(ridge.rg-vWorldNorm.xz,-.18,.18),ridge.b);
+          float surveyFade=smoothstep(90.,270.,camD);
+          vec2 grade=mix(vWorldNorm.xz,ridge.rg,surveyFade*.89);
+          float scarp=smoothstep(.063,.38,length(grade)+.127*ridge.b);
+          erosionSlope=(grade-vWorldNorm.xz)+channel.rg*(.12+.19*scarp);
+          float cut=mix(channel.b,clamp(ridge.b*1.7,-.5,.5),.68*surveyFade);
           float rockN = fbm(vWorldPos.xz * 0.036 + vec2(vWorldPos.y * 0.085));
           float rockCrag = 1.0 - abs(fbm(vWorldPos.xz * 0.016 - vec2(vWorldPos.y * 0.04)) * 2.0 - 1.0);
           float strataPhase = vWorldPos.y * 0.48 + rockN * 5.2;
@@ -875,11 +1145,52 @@ export class TerrainField {
           vec3 lightSlate = vec3(0.30, 0.30, 0.32);
           vec3 rockCol = mix(darkGranite, lightSlate, clamp(rockN * 0.52 + strata * 0.28 + rockCrag * 0.26, 0.0, 1.0));
           // Snow-dusted ledges clinging to horizontal rock strata
-          float snowLedge = smoothstep(0.66, 0.88, strata) * smoothstep(38.0, 22.0, slopeDeg);
+          float snowLedge = smoothstep(0.66, 0.88, strata) * smoothstep(.788011,.927184,gradeCos);
           rockCol = mix(rockCol, vec3(0.84, 0.88, 0.94), snowLedge * 0.55);
-          float cliffMix = clamp(rockMask * 1.18 + smoothstep(22.0, 35.0, slopeDeg) * (1.0 - pisteMask * 0.94) * 0.98, 0.0, 1.0);
+          cliffMix = clamp(rockMask * 1.18 + (1.-smoothstep(.819152,.927184,gradeCos)) * (1.0 - pisteMask * 0.94) * 0.98, 0.0, 1.0);
           cliffMix *= smoothstep(0.20, 0.64, rockN + rockCrag * 0.28 + 0.18);
+          vec2 fault = vec2(dot(vWorldPos.xz, vec2(.86,.51)), vWorldPos.y + .21*vWorldPos.z);
+          vec2 rockUV = vWorldPos.xz*.0044 + vec2(.00062,.003)*vWorldPos.y;
+          rockSample = textureGrad(uRockRelief,rockUV+vec2(.054*nMid,.118*nMacro),
+            dFdx(rockUV)*.78,dFdy(rockUV)*.78).rgb;
+          strataSample = wallSample(uRockRelief,vWorldPos,vWorldNorm,vec2(.011,.019),vec2(rockN,nMid)*.051);
+          // Fine talus along the exposed ledges. Keep the underlying DEM and pistes intact.
+          float seams = dot(rockSample.rg-.5,vec2(.38,-.52))+dot(strataSample.rg-.5,vec2(.61,.37));
+          float broken = .73*(.52-rockSample.b)+.74*(.48-strataSample.b)+.37*(.5-rockN)+.42*seams;
+          float bare = smoothstep(.27,.62,length(vWorldNorm.xz+.72*erosionSlope)+broken+.23*(nMacro-.5));
+          vec2 talusUV=fault*vec2(.027,.058);
+          vec3 talus=textureGrad(uRockRelief,talusUV+.021*rockSample.rg,dFdx(talusUV),dFdy(talusUV)).rgb;
+          float chip=.93*(talus.b-.5)+dot(talus.rg-.5,vec2(.42,-.55));
+          float exposure=.21*cliffMix+.49*bare+.64*broken+.25*seams+
+            scarp*(.64*cut+.54*erosionSlope.x+.27*erosionSlope.y);
+          // Break up isolated splat-map marks, exposing ledges at different
+          // heights within each DEM cell while keeping groomed trails clear.
+          // Bare rock follows the actual fall line. Small, isolated albedo
+          // patches on snow flats are covered by deposition.
+          float deposition=smoothstep(.075,.36,length(vWorldNorm.xz)+.118*cut);
+          float scour=dot(grade,vec2(-.43,.68))*.16;
+          float fracture=dot(channel.rg,vec2(.61,.47))+.61*channel.b;
+          cliffMix=smoothstep(.238,.475,exposure+chip*.93+fracture*.26+scour)*outside*
+            (.09+.91*deposition);
+          col*=1.+outside*deposition*(fracture*.21+.18*cut);
+          col*=1.+outside*scarp*(cut*.38-.18*abs(cut));
+          col *= 1.+outside*(chip*(.082+.33*bare)+.21*seams);
+          rockCol *= vec3(.89,.78,.69)*(.22+.95*rockSample.b+.46*strataSample.b);
+          col *= 1.-outside*(.20*(.58-rockSample.b)+.36*max(broken,0.)+.19*forestMask);
+          vec3 survey=winterMask(vWorldPos.xz,
+            (channel.rg+strataSample.rg-.5)*(.39*scarp));
+          // Thin snow reveals bands of earth. Wind-scoured shoulders can
+          // still break through on the scale of individual ledges.
+          float exposureMap=clamp(survey.x*(.82+.36*deposition)+.14*chip+.07*fracture+.38*survey.z,0.,1.);
+          float ledges=cliffMix*(.11+.56*exposureMap+.23*scarp);
+          float outcrop=smoothstep(.18,.565,exposureMap+scarp*(.23*chip+.16*fracture));
+          float mapped=max(ledges, mix(exposureMap,outcrop,.59*scarp)*outside*(.45+.39*scarp));
+          col*=1.-survey.y*outside*survey.x*vec3(.41,.46,.51);
+          col*=1.+clamp((rockSample.b-strataSample.b)*(.52+.51*scarp),-.34,.19)*outside;
+          cliffMix=mix(cliffMix,mapped,survey.y);
           col = mix(col, rockCol, cliffMix);
+          col *= 1.-outside*surveyFade*survey.z*1.21;
+          }
 
           // 4. Deep conifer shade under Siberian alpine forest
           col = mix(col, vec3(0.32, 0.40, 0.46), forestMask * 0.54 * (1.0 - pisteMask));
@@ -888,18 +1199,37 @@ export class TerrainField {
           float isUrban = smoothstep(0.14, 0.60, urbanMask) * (1.0 - smoothstep(0.75, 0.92, urbanMask));
           float isRiver = smoothstep(0.76, 0.94, urbanMask);
           vec3 urbanCol = mix(vec3(0.23, 0.27, 0.33), vec3(0.49, 0.54, 0.61), nFine * 0.5 + 0.25);
+          vec3 riverCol=vec3(0.);
+          if (isRiver > .0) {
           float iceCrack = pow(1.0 - abs(sin(vWorldPos.x * 0.016 + nMid * 4.2) * cos(vWorldPos.z * 0.014 - nMacro * 3.8)), 16.0);
-          vec3 riverCol = mix(vec3(0.06, 0.22, 0.42), vec3(0.24, 0.54, 0.78), nMid * 0.58 + 0.22) + vec3(0.62, 0.78, 0.92) * iceCrack * 0.32;
+          riverCol = mix(vec3(0.06, 0.22, 0.42), vec3(0.24, 0.54, 0.78), nMid * 0.58 + 0.22) + vec3(0.62, 0.78, 0.92) * iceCrack * 0.32;
+          }
           col = mix(col, urbanCol, isUrban * 0.82);
+          float districtContrast=1.+.24*smoothstep(160.,1310.,camD);
+          col *= 1.-min(.69,trafficZone*(.99+.13*(nMid-.5)+.20*dust)*districtContrast)*(1.-.73*flowPiste);
+          // Roads continue across the ice at mapped crossings. GroundWear
+          // already stores both snow shoulders and the ploughed wheel beds.
+          if(isRiver>.0){
+            float deck=smoothstep(.108,.33,trafficZone);
+            vec3 road=mix(vec3(.34,.39,.46),vec3(.082,.107,.137),smoothstep(.21,.69,trafficZone));
+            riverCol=mix(riverCol,road,deck);
+          }
           col = mix(col, riverCol, isRiver * 0.95);
+          float crust=smoothstep(.26,.69,nFine*.49+flakeField.y*.51+1.27*dust);
+          // Compression changes the grain and specular lobe more than
+          // albedo. Let the opposing slopes of the cut take the light.
+          float scuff=groove*(.04+.48*crust)+steel*(.03+.85*crust);
+          col*=1.-scuff*vec3(.197,.183,.143);
+          col*=1.+compress*clamp(dust*.81+wearLine,-.15,.13);
 
           // 6. Optional interactive Slope Steepness Heatmap
           if (uHeatmapOpacity > 0.01) {
+            float slopeDeg=degrees(acos(clamp(vWorldNorm.y,-1.,1.)));
             vec3 heat = vec3(0.14, 0.72, 0.42);
             heat = mix(heat, vec3(0.16, 0.60, 0.94), smoothstep(10.0, 18.0, slopeDeg));
             heat = mix(heat, vec3(0.94, 0.44, 0.10), smoothstep(18.0, 26.0, slopeDeg));
             heat = mix(heat, vec3(0.86, 0.10, 0.34), smoothstep(26.0, 35.0, slopeDeg));
-            col = mix(col, heat, uHeatmapOpacity * (0.48 + 0.36 * pisteMask));
+            col = mix(col, heat, uHeatmapOpacity * (0.48 + 0.36 * trailCoverage));
           }
 
           diffuseColor.rgb = col * uAlbedoScale;`
@@ -909,44 +1239,28 @@ export class TerrainField {
           `// Tactile 3D Snow Relief:
           // - Groomed Piste: real 3D combed "面条雪" corduroy rib normals + snowcat pass seams!
           // - Off-Piste Backcountry: soft billowy fluffy snow-pillow 3D normals (zero distant tiling!)
-          vec3 baseSmoothNormal = normal;
-          #include <normal_fragment_maps>
-          float normLodFade = mix(0.86, 0.02, smoothstep(8.0, 78.0, camD));
-          // Off-piste uses softer pillow normal blend; groomed piste reduces random wind-drift so corduroy ribs read super crisp!
-          float baseMapWeight = normLodFade * mix(0.92, 0.24, smoothstep(0.25, 0.70, pisteMask));
-          normal = normalize(mix(baseSmoothNormal, normal, baseMapWeight));
-
           // 1) 3D Combed "面条雪" Corduroy Rib Normal Perturbation along exact curve-aligned trailPerp!
-          vec3 worldBump = vec3(0.0);
+          vec2 snowN = mix(powderScan.rg-.5,mat2(.882,-.471,.471,.882)*(packedScan.rg-.5),traffic);
+          vec3 worldBump = vec3(snowN.x,0.,-snowN.y)*nearSnow*(.53+.42*traffic);
+          worldBump*=1.-.46*compress;
+          worldBump.xz+=imprint.yz*(.33+.19*steel+.13*crust)+.45*lipSlope-tooth*(1.-.81*compress);
+          vec2 fissures = (rockSample.rg-.5)*.79+(strataSample.rg-.5)*.48;
+          worldBump += vec3(fissures.x,0.,-fissures.y)*outside*(.32+.74*cliffMix);
+          worldBump += vec3(erosionSlope.x,0.,erosionSlope.y)*outside;
           if (cordAA > 0.01) {
-            float ribGrad = cordSlope * cordAA * 0.42;
+            float ribGrad = cordSlope * cordAA * .112 + (pMicroGrain - .5) * .064;
             worldBump += vec3(trailPerp.x, 0.0, trailPerp.y) * ribGrad;
           }
 
           // 2) Off-Piste Fluffy Snow-Pillow 3D Normal Perturbation (billowy soft pillows < 68m!)
           float powderMask = (1.0 - smoothstep(0.15, 0.60, pisteMask)) * (1.0 - cliffMix);
-          if (powderMask > 0.02 && pNearFade > 0.01) {
-            float eps = 0.22;
-            float hC = powderPillowH(vWorldPos.xz);
-            float hX = powderPillowH(vWorldPos.xz + vec2(eps, 0.0));
-            float hZ = powderPillowH(vWorldPos.xz + vec2(0.0, eps));
-            float puffStrength = 1.65 * powderMask * pNearFade;
-            worldBump += vec3((hC - hX) / eps, 0.0, (hC - hZ) / eps) * puffStrength;
-          }
+          worldBump += vec3(powderScan.r-.5,0.,.5-powderScan.g)*powderMask*pNearFade*.52;
 
           // 3) Mid-to-Far Surrounding Mountain Crag, Couloir & Wind-Sculpted Ridge Normal Relief (40m..6500m!)
           // Eliminates blurry smooth surrounding hills by chiseling granite rock faces & alpine snow ridges at every distance!
           float macroFade = smoothstep(24.0, 120.0, camD) * (1.0 - smoothstep(4200.0, 7800.0, camD));
           float offPisteMacro = (1.0 - smoothstep(0.18, 0.65, pisteMask)) * macroFade;
-          if (offPisteMacro > 0.01) {
-            float mEps = mix(3.2, 11.0, smoothstep(120.0, 2600.0, camD));
-            float mFreq = mix(0.026, 0.0085, smoothstep(160.0, 2800.0, camD));
-            float rC = fbm(vWorldPos.xz * mFreq + vec2(vWorldPos.y * 0.012));
-            float rX = fbm((vWorldPos.xz + vec2(mEps, 0.0)) * mFreq + vec2(vWorldPos.y * 0.012));
-            float rZ = fbm((vWorldPos.xz + vec2(0.0, mEps)) * mFreq + vec2(vWorldPos.y * 0.012));
-            float cragAmp = mix(0.68, 2.45, cliffMix) * offPisteMacro;
-            worldBump += vec3((rC - rX) / mEps, 0.0, (rC - rZ) / mEps) * (cragAmp * mEps * 0.95);
-          }
+          worldBump += vec3(rockSample.r-.5,0.,.5-rockSample.g)*offPisteMacro*.56;
 
           if (dot(worldBump, worldBump) > 0.0001) {
             vec3 viewBump = (viewMatrix * vec4(worldBump, 0.0)).xyz;
@@ -957,6 +1271,17 @@ export class TerrainField {
           }`
         )
         .replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>
+          // In shadow, tilted faces see nearby sunlit snow as well as
+          // sky. The broad return uses the terrain occlusion and grade.
+          // Keep the local rider shadow and marked pistes unchanged.
+          float bankView=(.152+.67*min(.66,length(vWorldNorm.xz))+.28*max(0.,1.-tlSkyVis));
+          float bankFlux=bankView*(1.-tlSunVis)*smoothstep(.01,.22,uSunDir.y)
+            *(1.-uNightFactor)*outside*(1.-.74*cliffMix)*smoothstep(65.,195.,camD);
+          reflectedLight.indirectDiffuse*=vec3(1.)+vec3(1.13,1.03,.91)*bankFlux;`
+        )
+        .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
           // AUTHENTIC MATTE SNOW ROUGHNESS (ZERO GLOSSY ICE LOOK!):
@@ -964,44 +1289,48 @@ export class TerrainField {
           // - Groomed dry corduroy piste: 0.85 crisp matte packed snow (slight groove variation)!
           float pisteRough = 0.85 + (0.5 - cordTone) * 0.06 - steepScrape * 0.16;
           roughnessFactor = mix(0.96, pisteRough, smoothstep(0.20, 0.65, pisteMask));
-          roughnessFactor = mix(roughnessFactor, 0.95, cliffMix);
+          roughnessFactor = mix(roughnessFactor, 0.95, cliffMix)-.41*max(0.,sole);
+          roughnessFactor = mix(roughnessFactor, .42, min(1.,steel+.26*compress));
           roughnessFactor = mix(roughnessFactor, 0.16, isRiver);`
         )
         .replace(
           '#include <dithering_fragment>',
           `// Fluffy Powder Velvety Rim Scatter + Pinpoint Circular Dry-Snow Micro-Sparkles (100% NaN-safe!)
           vec3 toCamW = cameraPosition - vWorldPos;
-          float camDist = length(toCamW);
+          float camDist = camD;
           vec3 viewDirW = toCamW / max(camDist, 0.001);
 
           // 1) Soft velvety powder sheen (Oren-Nayar / fuzzy snow edge transmission on fluffy off-piste pillows!)
-          float rimFresnel = pow(max(1.0 - max(dot(vWorldNorm, viewDirW), 0.0), 0.0001), 2.4);
+          vec3 surfaceN=normalize(vWorldNorm);
+          float rimFresnel = pow(max(1.0 - max(dot(surfaceN, viewDirW), 0.0), 0.0001), 2.4);
           float fluffyPowderRim = (1.0 - smoothstep(0.20, 0.65, pisteMask)) * (1.0 - cliffMix) * rimFresnel * (1.0 - uNightFactor * 0.78);
           gl_FragColor.rgb += mix(vec3(0.86, 0.91, 0.98), uSunColor, 0.25) * fluffyPowderRim * 0.12 * tlSunVis;
 
           // 2) Golden-Hour Grazing Sheen & Subsurface Scatter on 3D Corduroy & Powder Crests (Altay "橘子海夕阳" snow glow!)
-          float lowSun = smoothstep(0.30, 0.03, uSunDir.y) * (1.0 - smoothstep(0.50, 0.92, uNightFactor));
+          float lowSun = (1.0 - smoothstep(0.03, 0.30, uSunDir.y)) * (1.0 - smoothstep(0.50, 0.92, uNightFactor));
           float sunBacklit = pow(max(dot(-viewDirW, uSunDir), 0.0001), 4.2);
           float snowSSS = sunBacklit * (0.22 + 0.68 * rimFresnel) * (1.0 - uNightFactor * 0.85);
           // Warm champagne-gold grazing reflection along 3D combed corduroy ribs when skiing toward the setting sun
-          vec3 reflSun = reflect(-uSunDir, vWorldNorm);
-          float grazeSpec = pow(max(dot(reflSun, viewDirW), 0.0001), 5.5) * lowSun * (0.35 + 0.65 * cordTone);
+          vec3 reflSun = reflect(-uSunDir, surfaceN);
+          float grazeSpec = 0.;
+          if(lowSun>0.)grazeSpec=pow(clamp(dot(reflSun,viewDirW),.0001,1.),5.5)*lowSun*(.35+.65*cordTone);
           vec3 sunsetGold = mix(uSunColor, vec3(1.0, 0.62, 0.32), lowSun * 0.42);
           gl_FragColor.rgb += sunsetGold * (snowSSS * (0.09 + lowSun * 0.10) + grazeSpec * 0.11 * (1.0 - cliffMix)) * tlSunVis;
 
           // 3) Tiny circular pinpoint dry-snow crystal micro-sparkles (~1.9cm, NEVER blocky squares!)
-          if (camDist < 42.0) {
+          if (camDist < 42.0 && tlSunVis>.001 && uNightFactor<.999) {
             vec2 spCoord = vWorldPos.xz * 52.0;
             vec2 cell = floor(spCoord);
             vec2 localF = fract(spCoord) - 0.5;
-            float dotShape = smoothstep(0.32, 0.0, length(localF));
-            float rnd = hash21(cell + floor(viewDirW.xz * 18.0));
+            float dotShape = 1. - smoothstep(.02, .32, length(localF));
+            float rnd = hash21(cell);
             vec3 halfRaw = uSunDir + viewDirW;
             vec3 halfVec = halfRaw / max(length(halfRaw), 0.001);
-            float specAlign = pow(max(dot(vWorldNorm, halfVec), 0.0001), 10.0);
+            float specAlign = pow(clamp(dot(surfaceN, halfVec), 0.0001,1.), 10.0);
             float sparkleThresh = mix(0.976, 0.986, smoothstep(0.2, 0.7, pisteMask));
             float sparkle = step(sparkleThresh, rnd) * dotShape * (0.35 + 0.65 * specAlign) * (1.0 - camDist / 42.0) * (1.0 - uNightFactor * 0.78);
-            gl_FragColor.rgb += vec3(1.0, 0.97, 0.92) * sparkle * 0.65 * tlSunVis;
+            gl_FragColor.rgb += vec3(1.0, 0.97, 0.92) * sparkle * 0.69 * tlSunVis *
+              smoothstep(.02,.26,dot(surfaceN,uSunDir)) * (1. - uNightFactor);
           }
 
           // Blazing Jiangjunshan Night Skiing Stadium Floodlight Corridors (bright groomed pistes vs dark midnight backcountry!)
@@ -1010,8 +1339,8 @@ export class TerrainField {
             // Crisp periodic 54m stadium light pools along groomed runs + soft 6m spill onto snowcat shoulder berms
             float poolWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.115 + vWorldPos.z * 0.085);
             float lampPool = 0.78 + 0.30 * poolWave;
-            float pisteLit = smoothstep(0.10, 0.58, pisteMask);
-            float bermSpill = smoothstep(0.01, 0.36, pisteMask) * (1.0 - pisteLit);
+            float pisteLit = smoothstep(0.10, 0.58, trailCoverage);
+            float bermSpill = smoothstep(0.01, 0.36, trailCoverage) * (1.0 - pisteLit);
             // Modulate floodlight brightness gently by 3D combed corduroy ribs so "面条雪" pops crisply at night without zebra banding!
             float nightCord = 0.80 + 0.36 * cordTone;
             vec3 stadiumCol = vec3(0.95, 0.90, 0.80) * lampPool * nightCord;
@@ -1030,7 +1359,8 @@ export class TerrainField {
     };
 
     // Compose the shared baked macro terrain lighting (soft sun shadows + sky-visibility AO) on top.
-    patchMaterialWithTerrainLight(mat);
+    patchMaterialWithTerrainLight(mat,{receiveCity:true,snowDepth:this.snowDepth,shadowFootprint:!this.mobilePerf});
+    this.riderShadow?.patch(mat);
 
     const mesh = new THREE.Mesh(geom, mat);
     mesh.receiveShadow = true;

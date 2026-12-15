@@ -145,8 +145,13 @@ export function createAltayCityFacadeTextures(): { wallTex: THREE.CanvasTexture;
       const wh = ch - 14;
 
       // Cool alpine reflective glass pane with subtle frame
-      wCtx.fillStyle = '#2c3c4f';
+      const shutter=rnd();
+      wCtx.fillStyle = shutter>.82?'#738590':shutter>.39?'#2c3c4f':'#40515c';
       wCtx.fillRect(wx, wy, ww, wh);
+      if(shutter<.38){
+        wCtx.fillStyle='#9a9894';
+        wCtx.fillRect(wx+1,wy+1,ww-2,wh*(.24+shutter));
+      }
       wCtx.fillStyle = '#475c74';
       wCtx.fillRect(wx + ww * 0.48, wy, 2, wh);
 

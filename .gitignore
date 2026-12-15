@@ -3,3 +3,11 @@ dist/
 raw_data/
 .DS_Store
 *.log
+__pycache__/
+
+# Godot editor caches, derived packages, signing keys and Xcode output
+/native-build/
+/native/.godot/
+/native/content/
+/native/export_presets.cfg
+/native/*.translation

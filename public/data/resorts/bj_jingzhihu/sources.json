@@ -1,0 +1,27 @@
+{
+  "雪场": "北京静之湖滑雪场",
+  "省区": "北京市 · 北京",
+  "数据时点": "2026-12-14T19:07:31Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (513x513) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 0.68,
+    "OpenSkiMap_lifts": 3,
+    "SkiResort_info": null,
+    "官方或公开链接": [
+      "https://www.jingzhihu.com/en/sports/huaxue?v=26091101"
+    ]
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 2,
+    "lifts": {
+      "magic_carpet": 3
+    },
+    "buildings": 933,
+    "roads": 210,
+    "rivers": 7,
+    "landmarks": 7
+  },
+  "冬季落日方位": "西南偏西 (SW) 235.0° (40.25°N 球面天文模型)"
+}

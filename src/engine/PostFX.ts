@@ -1,10 +1,65 @@
 import * as THREE from 'three';
+import type { WindowNeighbours } from './Architecture';
+import { GuestExposure,type PassingGuest } from './GuestExposure';
+import { RiderExposure, type ExposureRig } from './RiderExposure';
+import type { RiderShadow } from './RiderShadow';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+
+/** Resolve the denoised occlusion in the same draw that transfers the
+ * scene into the single-sample target. OUTPUT.Off still runs the depth
+ * and denoising stages. Keep the native debug outputs available. */
+export class SnowOcclusionPass extends GTAOPass {
+  constructor(scene:THREE.Scene,camera:THREE.Camera,width:number,height:number,red=true){
+    super(scene,camera,width,height);
+    // AO and its Poisson average are scalar. Preserve the same 16-bit
+    // precision, including the 1.0 cleared for sky pixels. The resolved
+    // scene depth remains separate and is read in both passes.
+    for(const target of [this.gtaoRenderTarget,this.pdRenderTarget]){
+      target.depthBuffer=false;
+      if(red)target.texture.format=THREE.RedFormat;
+    }
+    this.pdMaterial.defines.SAMPLE_LUMINANCE='a.r';
+    const m=this.blendMaterial;
+    m.blending=THREE.NoBlending;
+    m.uniforms.tScene={value:null};
+    m.fragmentShader=`
+      uniform sampler2D tScene,tDiffuse;
+      uniform float intensity;
+      varying vec2 vUv;
+      void main(){
+        float ao=texture2D(tDiffuse,vUv).r;
+        // A non-finite texel must not reach the HDR bloom chain.
+        float safeAo=ao>=0. && ao<=1.?ao:1.;
+        gl_FragColor=texture2D(tScene,vUv)*vec4(vec3(mix(1.,safeAo,intensity)),1.);
+      }`;
+  }
+
+  override render(renderer:THREE.WebGLRenderer,dst:THREE.WebGLRenderTarget,
+    src:THREE.WebGLRenderTarget,dt:number,mask:boolean){
+    if(this.output!==GTAOPass.OUTPUT.Default)return super.render(renderer,dst,src,dt,mask);
+    this.output=GTAOPass.OUTPUT.Off;
+    try{
+      super.render(renderer,dst,src,dt,mask);
+    }finally{
+      this.output=GTAOPass.OUTPUT.Default;
+    }
+    const m=this.blendMaterial;
+    m.uniforms.tScene.value=src.texture;
+    m.uniforms.tDiffuse.value=this.pdRenderTarget.texture;
+    m.uniforms.intensity.value=this.blendIntensity;
+    this.renderPass(renderer,m,this.renderToScreen?null:dst);
+  }
+
+  override dispose(){
+    this.blendMaterial.dispose();
+    this.gtaoMaterial.dispose();
+    super.dispose();
+  }
+}
 
 /**
  * WebGL2 AAA Cinematic Post-Processing Pipeline:
@@ -12,23 +67,40 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
  * 2. HDR Selective UnrealBloomPass (sun glints, Altay city windows, night floodlights)
  * 3. Custom GLSL AlpineCinemaPass:
  *    - Screen-space Golden Sunset Anamorphic Halo & Atmospheric Sun-Shafts
- *    - Speed-Reactive Radial Motion Blur + Subtle Peripheral Chromatic Dispersion (> 58 km/h!)
+ *    - Depth-aware camera shutter with a separate subject mask
  *    - UE5-style Filmic S-Curve Contrast & Cool-Shadow / Warm-Highlight Color Grading + Vignette
  */
 const AlpineCinemaShader = {
   uniforms: {
     tDiffuse: { value: null },
+    tPrevious: { value:null },
+    uTemporal: { value:0 },
     uSunScreenPos: { value: new THREE.Vector2(0.5, 0.7) },
     uSunVisible: { value: 0.0 },
     uSunTint: { value: new THREE.Color(0xff9c4d) },
     uSpeedBlur: { value: 0.0 },
+    uDepth: {value:null},
+    uClipToLast: {value:new THREE.Matrix4()},
+    uToRider: {value:new THREE.Matrix4()},
+    uShutter: {value:0},
+    uPassing: {value:false},
+    uToGuest: {value:new THREE.Matrix4()},
+    uGuestLast: {value:new THREE.Matrix4()},
+    uGuestFlex: {value:new THREE.Vector3()},
+    uMoving: {value:false},
+    uJoint: {value:new Float32Array(4*RiderExposure.count)},
+    uSweep: {value:new Float32Array(2*RiderExposure.count)},
+    uPoleNow: {value:new Float32Array(8)},
+    uPoleLast: {value:new Float32Array(8)},
+    uPoleScale: {value:new THREE.Vector2()},
+    uFrame: {value:new THREE.Vector2()},
     uTime: { value: 0.0 },
     uNightFactor: { value: 0.35 },
     // Tunable display-referred grading (ultra-gentle filmic polish on top of ACESFilmic — zero shadow crushing!)
     uContrast: { value: 0.02 },
-    uSaturation: { value: 1.01 },
+    uSaturation: { value: .925 },
     uVignette: { value: 0.08 },
-    uGrain: { value: 0.007 },
+    uGrain: { value: 0.013 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -39,10 +111,25 @@ const AlpineCinemaShader = {
   `,
   fragmentShader: `
     uniform sampler2D tDiffuse;
+    uniform sampler2D tPrevious;
+    uniform float uTemporal;
     uniform vec2 uSunScreenPos;
     uniform float uSunVisible;
     uniform vec3 uSunTint;
     uniform float uSpeedBlur;
+    uniform sampler2D uDepth;
+    uniform mat4 uClipToLast;
+    uniform mat4 uToRider;
+    uniform float uShutter;
+    uniform bool uPassing;
+    uniform mat4 uToGuest,uGuestLast;
+    uniform vec3 uGuestFlex;
+    uniform bool uMoving;
+    uniform vec4 uJoint[${RiderExposure.count}];
+    uniform vec2 uSweep[${RiderExposure.count}];
+    uniform vec4 uPoleNow[2],uPoleLast[2];
+    uniform vec2 uPoleScale;
+    uniform vec2 uFrame;
     uniform float uTime;
     uniform float uNightFactor;
     uniform float uContrast;
@@ -71,42 +158,163 @@ const AlpineCinemaShader = {
       vec2 toEdge = vUv - center;
       float distFromCenter = length(vec2(toEdge.x * 1.12, toEdge.y));
 
-      // 1. 10-Tap Blue-Noise Jittered Peripheral Radial Velocity Blur (center 42% stays 100% tack-sharp!)
-      vec3 col;
-      float edgeMask = smoothstep(0.23, 0.74, distFromCenter) * uSpeedBlur;
-      if (edgeMask > 0.003) {
-        float jitter = hash12(vUv * 960.0 + fract(uTime * 11.7)) - 0.5;
-        vec2 blurVec = toEdge * edgeMask * 0.052;
-        vec3 acc = vec3(0.0);
-        float wSum = 0.0;
-        for (int i = 0; i < 10; i++) {
-          float fi = (float(i) + jitter * 0.65) / 9.0;
-          float w = 1.0 - fi * 0.55;
-          vec2 sampleUv = clamp(vUv - blurVec * fi, vec2(0.002), vec2(0.998));
-          acc += sanitizeColor(texture2D(tDiffuse, sampleUv).rgb) * w;
-          wSum += w;
+      // Camera shutter in scene-linear space. Reproject a point at its
+      // recorded depth into the last view. The moving rider has a separate
+      // frame of reference and must not inherit the ground's velocity.
+      vec3 col=sanitizeColor(texture2D(tDiffuse,vUv).rgb);
+      // Four coverage samples still leave steps along a moving, high
+      // contrast seam. Integrate those edges along their screen tangent.
+      // The rider must never borrow the previous pose to smooth a contour.
+      const vec3 luma=vec3(.22,.7,.08);
+      float level=dot(col,luma);
+      vec2 slope=vec2(dFdx(level),dFdy(level));
+      if(uShutter>.0001) {
+        float depth=texture2D(uDepth,vUv).r;
+        vec4 clip=vec4(vUv*2.-1.,depth*2.-1.,1.);
+        vec4 previous=uClipToLast*clip;
+        vec4 relative=uToRider*clip;
+        vec2 offset=.5*(previous.xy/max(previous.w,.001)-clip.xy);
+        vec3 pos=relative.xyz/max(relative.w,.000001);
+        float separation=length(vec3(pos.x,pos.y-.91,pos.z));
+        float follow=smoothstep(1.28,1.88,separation);
+        vec2 motion=offset*uShutter*follow;
+        float actor=0.;
+        if(uMoving && separation<1.54){
+          // Reconstruct local image velocity with a compact kernel in
+          // rider space. Depth separates a crossing glove from the chest.
+          // Nearly coplanar snow keeps the camera's own velocity.
+          vec2 sum=vec2(0.);
+          float norm=0.;
+          for(int k=0;k<${RiderExposure.count};k++){
+            vec3 v=pos-uJoint[k].xyz;
+            float w=max(0.,1.-dot(v,v)*5.2)*uJoint[k].w;
+            w=w*w*w;
+            sum+=uSweep[k]*w;
+            norm+=w;
+          }
+          actor=smoothstep(.018,.24,norm)*smoothstep(.015,.17,pos.y);
+          motion=mix(motion,sum*(uShutter/max(.0001,norm)),actor);
         }
-        acc /= max(wSum, 0.001);
-
-        // Subtle optical lens chromatic dispersion strictly at high-speed outer corners
-        vec2 caOff = toEdge * edgeMask * 0.0058;
-        col.r = mix(acc.r, sanitizeColor(texture2D(tDiffuse, clamp(vUv + caOff, vec2(0.002), vec2(0.998))).rgb).r, 0.42);
-        col.g = acc.g;
-        col.b = mix(acc.b, sanitizeColor(texture2D(tDiffuse, clamp(vUv - caOff, vec2(0.002), vec2(0.998))).rgb).b, 0.42);
-
-        // Delicate peripheral ice-vapor slipstream micro-filaments above ~68 km/h
-        if (uSpeedBlur > 0.32 && distFromCenter > 0.42) {
-          float ang = atan(toEdge.y, toEdge.x);
-          float aCell = floor(ang * 34.0);
-          float aFrac = fract(ang * 34.0) - 0.5;
-          float filament = smoothstep(0.24, 0.0, abs(aFrac)) * step(0.68, hash12(vec2(aCell, floor(uTime * 8.0))));
-          float radialWave = max(0.0, sin(distFromCenter * 16.0 - uTime * 28.0 + hash12(vec2(aCell, 3.7)) * 6.28));
-          float slipAlpha = filament * radialWave * smoothstep(0.42, 0.78, distFromCenter) * (uSpeedBlur - 0.32) * 0.075;
-          col += mix(vec3(0.88, 0.94, 1.0), uSunTint, 0.25) * slipAlpha;
+        float pass=0.;
+        if(uPassing && relative.w>.092){
+          vec4 g=uToGuest*clip;
+          vec3 local=g.xyz/max(.00001,g.w);
+          float len=length(local.xz);
+          pass=(1.-smoothstep(.62,.87,len))*smoothstep(.055,.23,local.y)
+            *(1.-smoothstep(1.82,1.98,local.y));
+          if(pass>.001){
+            vec4 prior=uGuestLast*vec4(local+uGuestFlex*smoothstep(.22,1.52,local.y),1.);
+            if(prior.w>.16){
+              vec2 sweep=.5*(prior.xy/prior.w-clip.xy)*uShutter;
+              motion=mix(motion,sweep,pass);
+            }else pass=0.;
+          }
         }
-      } else {
-        col = sanitizeColor(texture2D(tDiffuse, vUv).rgb);
+        // Camera motion supplies a second, independent subpixel sample of
+        // rails, fences, treelines and window frames. Clip old samples to
+        // the current neighbourhood, particularly at disocclusions. The
+        // athlete moves independently of the view and never uses history.
+        float edgeContrast=length(slope)/(.14+level);
+        if(separation<2.8 && edgeContrast>.11){
+          vec2 crossEdge=vec2(slope.y,-slope.x)/max(length(slope),.0001);
+          vec2 d=crossEdge*.82/uFrame;
+          vec3 sides=sanitizeColor(.5*(texture2D(tDiffuse,vUv-d).rgb+texture2D(tDiffuse,vUv+d).rgb));
+          // Limit along-edge filtering at corners and thin dark markings.
+          float delta=abs(dot(sides-col,luma))/(.1+level);
+          float subpixel=.43*smoothstep(.11,.39,edgeContrast)*(1.-smoothstep(.29,.98,delta));
+          col=mix(col,sides,subpixel*(1.-smoothstep(1.8,2.8,separation)));
+        }
+        vec2 lastUV=vUv+offset;
+        float travel=length(offset*uFrame);
+        if(uTemporal>.0 && pass<.05 && separation>3.1 && previous.w>0. && travel<24. &&
+           all(greaterThan(lastUV,vec2(0.))) && all(lessThan(lastUV,vec2(1.)))){
+          vec2 d=.79/uFrame;
+          vec3 a=texture2D(tDiffuse,vUv+vec2(d.x,0.)).rgb;
+          vec3 b=texture2D(tDiffuse,vUv-vec2(d.x,0.)).rgb;
+          vec3 c=texture2D(tDiffuse,vUv+vec2(0.,d.y)).rgb;
+          vec3 e=texture2D(tDiffuse,vUv-vec2(0.,d.y)).rgb;
+          vec3 lo=min(min(a,b),min(c,e)), hi=max(max(a,b),max(c,e));
+          vec3 former=sanitizeColor(texture2D(tPrevious,lastUV).rgb);
+          vec3 safe=clamp(former,min(lo,col),max(hi,col));
+          float miss=length(former-safe)/(.14+length(col));
+          float match=(1.-smoothstep(.035,.29,miss))*(1.-smoothstep(9.,24.,travel));
+          float distanceGate=smoothstep(3.1,7.,separation);
+          // Both sides of a thin metal edge have the same contrast sign.
+          // Reuse the clamp neighbourhood to give the line fractional
+          // coverage, leaving single steps such as wall boundaries alone.
+          vec2 pair=vec2(dot(a-col,luma)*dot(b-col,luma),dot(c-col,luma)*dot(e-col,luma));
+          float crossing=smoothstep(.013,.175,max(pair.x,pair.y)/((.14+level)*(.14+level)));
+          float moving=distanceGate*smoothstep(.04,.48,travel);
+          float amount=(.43+.19*crossing)*match*moving;
+          // Recover low-contrast terrain detail lost in reconstruction.
+          // Never enhance thin silhouettes, highlights or disocclusions.
+          vec3 detail=col-.25*(a+b+c+e);
+          float range=dot(hi-lo,luma)/(.17+level);
+          float textureGain=.52*smoothstep(125.,540.,separation)*
+            (1.-smoothstep(.14,.47,range))*smoothstep(.012,.051,range);
+          vec3 line=pair.x>pair.y?.5*(a+b):.5*(c+e);
+          vec3 covered=mix(col,line,.22*crossing*moving);
+          col=sanitizeColor(mix(covered,safe,amount)+clamp(detail,-.05,.05)*textureGain*(1.-crossing));
+        }
+        // The tip moves much faster than the hand in a pole plant. Use
+        // the projected rigid segment to recover its own velocity, even
+        // when the shaft is thinner than the half-resolution depth sample.
+        float poleWeight=0.;
+        if(uPoleScale.x+uPoleScale.y>0.){
+          vec2 screen=vUv*uFrame;
+          for(int j=0;j<2;j++){
+            float scale=uPoleScale[j];
+            if(scale<=0.)continue;
+            vec4 line=uPoleNow[j];
+            vec2 delta=line.zw-line.xy;
+            float t=clamp(dot(screen-line.xy,delta)/max(.01,dot(delta,delta)),0.,1.);
+            vec2 onLine=line.xy+t*delta;
+            float width=1.+scale*(.009+.024*(1.-smoothstep(.012,.063,abs(t-.881))));
+            float d=distance(onLine,screen);
+            if(d<width+5.){
+              vec2 sweep=(mix(uPoleLast[j].xy,uPoleLast[j].zw,t)-onLine)*uShutter;
+              float radius=width+min(4.8,length(sweep)*.45);
+              float strength=smoothstep(.026,.132,t)*(1.-smoothstep(width*.43,radius+1.,d));
+              if(strength>poleWeight){
+                motion=mix(motion,sweep/uFrame,strength);
+                poleWeight=strength;
+              }
+            }
+          }
+        }
+        float span=length(motion*uFrame);
+        if(span>.4 && span<70.) {
+          // Short exposures keep distant piste signs and fast turns readable.
+          motion*=min(1.,(4.4+2.4*uSpeedBlur+3.3*poleWeight+5.8*pass)/span);
+          vec3 acc=col;
+          float weight=1.;
+          for(int i=-2;i<=2;i++){
+            if(i==0)continue;
+            vec2 at=clamp(vUv+float(i)*.25*motion,.0001,.9999);
+            float z=texture2D(uDepth,at).r;
+            float relativeDepth=(z-depth)/max(1.-depth,.0003);
+            float confidence=1.-smoothstep(.07,.42,abs(relativeDepth));
+            // A thin moving foreground edge exposes its background
+            // during the shutter. Retain that light at the sky end of
+            // a fence post as well as at its snow end. Avoid importing
+            // foreground colour into the background across a silhouette.
+            float reveal=smoothstep(3.,6.,separation)*smoothstep(.1,.53,relativeDepth);
+            confidence=max(confidence,.63*reveal);
+            confidence=max(confidence,max(.58*actor,.87*pass)*smoothstep(.1,.41,relativeDepth));
+            confidence=mix(confidence,1.,poleWeight);
+            acc+=sanitizeColor(texture2D(tDiffuse,at).rgb)*confidence;
+            weight+=confidence;
+          }
+          col=mix(col,acc/weight,smoothstep(.4,1.2,span));
+        }
       }
+
+      // Resolve exposure and output space in the final pass. Velocity samples
+      // are averaged in scene-linear light, before the camera response curve.
+      gl_FragColor = vec4(col,1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      col = gl_FragColor.rgb;
 
       // 2. Cinema Golden Sunset Anamorphic Streak & Warm Solar Halo (rich sunset glow without washing out snow contours!)
       if (uSunVisible > 0.01) {
@@ -149,12 +357,29 @@ export class AlpinePostFX {
   public cinemaPass: ShaderPass | null = null;
   public gtaoPass: GTAOPass | null = null;
   private renderTarget: THREE.WebGLRenderTarget | null = null;
+  private previous:THREE.WebGLRenderTarget|null=null;
+  private canReuse=false;
   private tmpVec = new THREE.Vector3();
   private bypass: boolean;
+  riderShadow?: RiderShadow;
+  panes?: WindowNeighbours;
+  private reusePanes=false;
   private width = 1;
   private height = 1;
   /** Resolution scale of the AO buffers (0.5 = half-res AO, upsampled when composited). */
   private aoScale = 0.5;
+  private pixelRatio = 0;
+  private exposure=new RiderExposure();
+  private passing=new GuestExposure();
+  private poleProjection=new THREE.Matrix4();
+  private polePoint=new THREE.Vector4();
+  private priorPoleMask=0;
+  private lastTime=-1;
+  private lastPosition=new THREE.Vector3();
+  private lastRotation=new THREE.Quaternion();
+  private lastProjection=new THREE.Matrix4();
+  private lastFov=0;
+  private invViewProjection=new THREE.Matrix4();
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -168,7 +393,7 @@ export class AlpinePostFX {
     this.width = width;
     this.height = height;
     if (bypass) {
-      // Mobile fast-path: skip HalfFloat 4x MSAA FBO, multi-pass Bloom & 10-tap radial blur!
+      // Mobile fast-path: skip HalfFloat 4x MSAA FBO, multi-pass Bloom & camera shutter!
       return;
     }
 
@@ -180,21 +405,21 @@ export class AlpinePostFX {
     });
 
     this.composer = new EffectComposer(renderer, this.renderTarget);
+    // Only the scene needs multisampling. The AO composite writes one colour
+    // per resolved pixel and the final pass writes straight to the canvas.
+    this.composer.renderTarget1.samples = 0;
+    this.composer.renderTarget1.depthBuffer = false;
     this.composer.addPass(new RenderPass(scene, camera));
 
     // Ground-Truth Ambient Occlusion: subtle natural contact shadows under skis, lodges & trees (never heavy black halos)
-    this.gtaoPass = new GTAOPass(scene, camera, width, height);
-    // CRITICAL: Exclude all Sprites (sunGlow, floodlight halos!) & sky/cloud/VFX meshes from GTAO's overrideMaterial
-    // depth/normal pass — otherwise THREE.Sprite billboards render as solid black rectangles over the sun & lamps!
-    const baseOverrideVis = this.gtaoPass.overrideVisibility.bind(this.gtaoPass);
-    this.gtaoPass.overrideVisibility = () => {
-      baseOverrideVis();
-      scene.traverse((obj) => {
-        if ((obj as THREE.Sprite).isSprite || obj.userData?.noAO === true) {
-          obj.visible = false;
-        }
-      });
-    };
+    this.gtaoPass = new SnowOcclusionPass(scene, camera, width, height,
+      renderer.extensions.has('EXT_color_buffer_float'));
+    // Reuse the resolved MSAA depth from the *same* pose and projection.
+    // GTAO reconstructs view normals across the more continuous side of
+    // each edge. Transparent spray, halos and tracks do not write depth.
+    const depth=new THREE.DepthTexture(width,height,THREE.UnsignedIntType);
+    this.composer.renderTarget2.depthTexture=depth;
+    this.gtaoPass.setGBuffer(depth);
     this.gtaoPass.updateGtaoMaterial({
       radius: 1.5,
       distanceExponent: 1.7,
@@ -214,20 +439,6 @@ export class AlpinePostFX {
       samples: 12,
     });
     this.gtaoPass.blendIntensity = 0.24;
-    // NaN/Inf firewall on GTAO blend output so corrupted AO texels can NEVER turn into black blocks in the HDR buffer
-    const gtaoBlendMat = (this.gtaoPass as unknown as { blendMaterial?: THREE.ShaderMaterial }).blendMaterial;
-    if (gtaoBlendMat?.fragmentShader?.includes('gl_FragColor = vec4(mix(vec3(1.), texel.rgb, intensity), texel.a);')) {
-      gtaoBlendMat.fragmentShader = gtaoBlendMat.fragmentShader.replace(
-        'gl_FragColor = vec4(mix(vec3(1.), texel.rgb, intensity), texel.a);',
-        `vec3 safeAo = vec3(
-          (texel.r >= 0.0 && texel.r <= 1.0) ? texel.r : 1.0,
-          (texel.g >= 0.0 && texel.g <= 1.0) ? texel.g : 1.0,
-          (texel.b >= 0.0 && texel.b <= 1.0) ? texel.b : 1.0
-        );
-        gl_FragColor = vec4(mix(vec3(1.), safeAo, intensity), texel.a);`
-      );
-      gtaoBlendMat.needsUpdate = true;
-    }
     this.composer.addPass(this.gtaoPass);
     this.applyAoSize();
 
@@ -237,6 +448,10 @@ export class AlpinePostFX {
       0.45,
       0.94
     );
+    // These targets contain only full-screen quads, never scene depth.
+    const bloom=this.bloomPass;
+    for(const target of [bloom.renderTargetBright,...bloom.renderTargetsHorizontal,...bloom.renderTargetsVertical])
+      target.depthBuffer=false;
     // CRITICAL GPU NaN/Inf FIREWALL: A single NaN pixel in an RGBA16F HDR target spreads through UnrealBloomPass's
     // 5-level Gaussian mip pyramid into a giant stair-stepped black rectangle on Apple Metal / Intel / AMD ANGLE GPUs!
     // Sanitizing texel.rgb with an IEEE-754 finite range check right before the high-pass filter makes bloom-box corruption impossible.
@@ -255,7 +470,7 @@ export class AlpinePostFX {
     }
     this.composer.addPass(this.bloomPass);
 
-    this.composer.addPass(new OutputPass());
+    this.bloomPass.setSize(Math.max(256,width >> 1),Math.max(256,height >> 1));
 
     this.cinemaPass = new ShaderPass(AlpineCinemaShader);
     this.composer.addPass(this.cinemaPass);
@@ -273,6 +488,12 @@ export class AlpinePostFX {
   /** QA / quality switches for the ambient-occlusion pass. */
   public setAmbientOcclusion(enabled: boolean, intensity = 0.24, resolutionScale = 0.5): void {
     if (!this.gtaoPass) return;
+    if(this.gtaoPass.enabled!==enabled)this.canReuse=false;
+    if(!enabled && this.previous){
+      this.previous.dispose();
+      this.previous=null;
+      this.cinemaPass!.uniforms.tPrevious.value=null;
+    }
     this.gtaoPass.enabled = enabled;
     this.gtaoPass.blendIntensity = intensity;
     if (resolutionScale !== this.aoScale) {
@@ -282,10 +503,20 @@ export class AlpinePostFX {
   }
 
   public setSize(width: number, height: number): void {
+    if (this.width===width && this.height===height &&
+        this.pixelRatio===this.renderer.getPixelRatio())return;
     this.width = width;
     this.height = height;
     if (this.bypass || !this.composer || !this.bloomPass) return;
+    const ratio = this.renderer.getPixelRatio();
+    if (this.pixelRatio !== ratio) {
+      this.composer.setPixelRatio(ratio);
+      this.pixelRatio = ratio;
+    }
     this.composer.setSize(width, height);
+    this.canReuse=false;
+    this.previous?.dispose();
+    this.previous=null;
     this.bloomPass.setSize(Math.max(256, Math.floor(width * 0.5)), Math.max(256, Math.floor(height * 0.5)));
     this.applyAoSize();
   }
@@ -314,13 +545,67 @@ export class AlpinePostFX {
     nightFactor: number,
     speedKmh: number,
     airborne: boolean,
-    elapsed: number
+    elapsed: number,
+    rider?:THREE.Vector3,
+    rig?:ExposureRig|null,
+    guest?:PassingGuest
   ): void {
     if (this.bypass || !this.cinemaPass) return;
-    this.cinemaPass.uniforms.uTime.value = elapsed;
+    const u=this.cinemaPass.uniforms;
+    u.uTime.value = elapsed;
+    const dt=elapsed-this.lastTime;
+    const continuous=dt>0 && dt<.08 && this.lastPosition.distanceToSquared(camera.position)<16 &&
+      this.lastRotation.angleTo(camera.quaternion)<.12 && Math.abs(camera.fov-this.lastFov)<3;
+    this.reusePanes=continuous||(dt===0 && this.lastPosition.distanceToSquared(camera.position)<.01 &&
+      this.lastRotation.angleTo(camera.quaternion)<.01 && camera.fov===this.lastFov);
+    u.uShutter.value=continuous && rider && this.gtaoPass?.enabled ?
+      Math.min(.44,(1/200+nightFactor*.003)/dt) : 0;
+    u.uDepth.value=this.gtaoPass?.depthTexture??null;
+    this.renderer.getDrawingBufferSize(u.uFrame.value);
+    if(rider && u.uShutter.value>0){
+      this.invViewProjection.multiplyMatrices(camera.matrixWorld,camera.projectionMatrixInverse);
+      u.uClipToLast.value.multiplyMatrices(this.lastProjection,this.invViewProjection);
+      u.uToRider.value.makeTranslation(-rider.x,-rider.y,-rider.z).multiply(this.invViewProjection);
+    }
+    u.uPassing.value=this.passing.project(u.uShutter.value>0?guest:undefined,
+      this.invViewProjection,this.lastProjection,u.uToGuest.value,u.uGuestLast.value,u.uGuestFlex.value);
+    this.lastTime=elapsed;
+    this.lastFov=camera.fov;
+    this.lastPosition.copy(camera.position);
+    this.lastRotation.copy(camera.quaternion);
+    this.lastProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+
+    const scales=u.uPoleScale.value as THREE.Vector2;
+    scales.set(0,0);
+    let poleMask=0;
+    u.uMoving.value=this.exposure.project(rig,rider,this.lastProjection,u.uFrame.value,
+      u.uShutter.value,u.uJoint.value,u.uSweep.value);
+    if(rig?.poleL&&u.uShutter.value>0){
+      const frame=u.uFrame.value as THREE.Vector2;
+      const last=u.uPoleLast.value as Float32Array;
+      const curr=u.uPoleNow.value as Float32Array;
+      last.set(curr);
+      for(let j=0;j<2;j++){
+        const part=j?rig.poleR:rig.poleL;
+        if(!part?.visible)continue;
+        this.poleProjection.multiplyMatrices(this.lastProjection,part.matrixWorld);
+        const a=this.polePoint.set(0,0,0,1).applyMatrix4(this.poleProjection);
+        if(a.w<.21||a.w>16)continue;
+        const k=4*j;
+        curr[k]=(.5+.5*a.x/a.w)*frame.x;
+        curr[k+1]=(.5+.5*a.y/a.w)*frame.y;
+        a.set(0,-1.18,0,1).applyMatrix4(this.poleProjection);
+        if(a.w<.21)continue;
+        curr[k+2]=(.5+.5*a.x/a.w)*frame.x;
+        curr[k+3]=(.5+.5*a.y/a.w)*frame.y;
+        poleMask|=1<<j;
+        if(this.priorPoleMask&(1<<j))scales.setComponent(j,.5*frame.y*camera.projectionMatrix.elements[5]/a.w);
+      }
+    }
+    this.priorPoleMask=poleMask;
 
     // Project distant sun into screen UV space for subtle golden anamorphic flare & sun shafts
-    const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    const camFwd = this.tmpVec.set(0,0,-1).applyQuaternion(camera.quaternion);
     const facingSun = camFwd.dot(sunDir);
     if (facingSun > 0.15 && nightFactor < 0.85) {
       this.tmpVec.copy(camera.position).addScaledVector(sunDir, 10000);
@@ -335,7 +620,7 @@ export class AlpinePostFX {
       this.cinemaPass.uniforms.uSunVisible.value = 0.0;
     }
 
-    // Speed-reactive peripheral radial motion blur (ramps smoothly from 42 km/h -> 96 km/h, center stays sharp!)
+    // Speed-reactive shutter length (ramps smoothly from 42 km/h -> 96 km/h, center stays sharp!)
     const rawNorm = THREE.MathUtils.clamp((speedKmh - 42) / 52, 0, 1);
     const speedNorm = rawNorm * rawNorm * (3 - 2 * rawNorm);
     const targetBlur = Math.min(1.12, speedNorm * 0.94 + (airborne && speedKmh > 55 ? 0.18 : 0));
@@ -351,11 +636,33 @@ export class AlpinePostFX {
       this.renderer.render(this.scene, this.camera);
       return;
     }
+    this.riderShadow?.render(this.renderer, this.camera, !!this.gtaoPass?.enabled);
+    // Reuse last frame's AO colour attachment without a blit. The first
+    // pass writes the 4x target. The composite writes the single-sample one.
+    const resolved=this.composer.renderTarget1;
+    const u=this.cinemaPass!.uniforms;
+    const temporal=!!this.gtaoPass?.enabled && resolved.width*resolved.height<=3200000;
+    u.uTemporal.value=temporal&&this.canReuse&&this.previous?1:0;
+    u.tPrevious.value=u.uTemporal.value?this.previous!.texture:null;
+    if(this.panes){
+      this.panes.previous.value=u.tPrevious.value;
+      this.panes.valid.value=this.reusePanes?u.uTemporal.value:0;
+    }
+    this.composer.readBuffer=this.composer.renderTarget2;
+    this.composer.writeBuffer=resolved;
     this.composer.render();
+    this.panes?.viewProjection.value.multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse);
+    if(temporal){
+      this.composer.renderTarget1=this.previous??resolved.clone();
+      this.previous=resolved;
+    }
+    this.canReuse=temporal;
   }
 
   public dispose(): void {
-    this.gtaoPass?.dispose?.();
-    this.renderTarget?.dispose();
+    for (const pass of this.composer?.passes ?? []) pass.dispose();
+    this.riderShadow?.dispose();
+    this.previous?.dispose();
+    this.composer?.dispose();
   }
 }

@@ -1,0 +1,29 @@
+{
+  "雪场": "国家高山滑雪中心（延庆雪飞燕）",
+  "省区": "北京市 · 延庆区 · 小海陀山",
+  "数据时点": "2026-12-14T18:56:18Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (1025x1025) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 25.71,
+    "OpenSkiMap_lifts": 11,
+    "SkiResort_info": null,
+    "官方或公开链接": [
+      "https://english.beijing.gov.cn/beijing2022/venues/yanqing/202103/t20210316_2308898.html"
+    ]
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 15,
+    "lifts": {
+      "chair_lift": 5,
+      "gondola": 5,
+      "magic_carpet": 1
+    },
+    "buildings": 37,
+    "roads": 65,
+    "rivers": 0,
+    "landmarks": 6
+  },
+  "冬季落日方位": "西南偏西 (SW) 234.8° (40.55°N 球面天文模型)"
+}

@@ -1,0 +1,47 @@
+{
+  "雪场": "中旅松花湖度假区",
+  "覆盖范围": "公开地图可定位的雪道及提升线路。实际开放范围、道宽、标高和设备可能变化，不用于导航或安全判断。",
+  "数据时点": "2026-12-13T05:08:17Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "雪道和设施": "resort_data.json 的 osmWays 列出雪道原始 way 编号，索道 id 即 way 编号。可在 https://www.openstreetmap.org/way/ 后加编号查阅。",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 / Z11 · https://registry.opendata.aws/terrain-tiles/",
+  "雪况底图": "Contains modified Copernicus Sentinel data (2026) · Sentinel-2 L2A SCL 20m",
+  "影像": "S2B_51TYJ_20260104_0_L2A",
+  "地表覆盖": "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium",
+  "地表许可": "https://esa-worldcover.org/en/data-access · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/",
+  "线路计数": {
+    "trails": 51,
+    "lifts": {
+      "gondola": 2,
+      "chair_lift": 5,
+      "magic_carpet": 8
+    }
+  },
+  "建模方法": "高度按 DEM 采样，对局部逆坡做保序拟合。publishedLength 和 publishedDrop 为资料值，length 和 verticalDrop 为当前建模段。widthSource 为 estimate 时按难度估宽。未列 ratedSpeed 的运速、补点塔架、站房造型、缺少数据的楼高、客流和降雪状态为模拟值。",
+  "离线气象": "Open-Meteo / Copernicus ERA5 + ERA5-Land，2023、2024、2025 年 12 月 1 日至次年 2 月 28 日共 270 天。气温、体感、湿度、风速、气压取日均值的平均，风向为每日主导方向的圆均值。非实时观测。https://open-meteo.com/en/docs/historical-weather-api",
+  "参数参考": {
+    "原六条索道速度，未套用到新增H索": "https://www.ahtech.com.cn/cn/info_73.aspx?itemid=5302"
+  },
+  "索道设备资料": {
+    "A索": "https://www.skiresort.info/ski-resort/lake-songhua-resort/ski-lifts/l102575/",
+    "G索": "https://www.skiresort.info/ski-resort/lake-songhua-resort/ski-lifts/l102581/",
+    "C索": "https://www.skiresort.info/ski-resort/lake-songhua-resort/ski-lifts/l102577/",
+    "D索": "https://www.skiresort.info/ski-resort/lake-songhua-resort/ski-lifts/l102578/",
+    "F索": "https://www.skiresort.info/ski-resort/lake-songhua-resort/ski-lifts/l102580/",
+    "B索": "https://www.skiresort.info/ski-resort/lake-songhua-resort/ski-lifts/l102576/"
+  },
+  "总运力来源": "模拟值",
+  "地标定位": "按 osmWay 建筑轮廓中心、osmNode 标注点和提升线两端定位。未标海拔的地点使用地形取样。",
+  "场地参考": [
+    "https://www.jl.gov.cn/szfzt/jlyhyshjjxs/dxzf/202611/t20261116_3686321.html"
+  ],
+  "建筑参考": {
+    "雪道图": "https://www.summitskitour.com/blogs/ski-destinations/lake-songhua-resort-%E2%80%94-a-premium-family-ski-destination-in-northeast-china",
+    "山顶与雪道": "https://www.princehotels.co.jp/syoukako/ski.html",
+    "雪场与吊厢": "https://www.seibuprince.com/lake-songhua-ski-resort",
+    "新华社·度假区航拍": "https://www.news.cn/20250731/7fe331336be042048c22809bfe75b4c0/c.html",
+    "王子酒店": "https://summitskitour.com/products/松花湖王子酒店",
+    "森之舞台": "https://archinect.com/news/gallery/150052120/14/meta-project-s-triangular-lookout-offers-breathtaking-views-of-the-songhua-lake-resort"
+  },
+  "建筑还原": "resort_data.json 的 footprints 按 OSM way 编号记录原始轮廓（本地米制 X/Z）。模型按分翼近似，层高、进深、材质、积雪、站房及局部位置依据影像估算，并非实测。"
+}

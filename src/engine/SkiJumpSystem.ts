@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { TrailData } from '../types';
 import type { TerrainField } from './TerrainField';
 
@@ -117,6 +118,41 @@ export class SkiJumpSystem {
 
       this.buildElevatedTowerMesh(hill, concreteMat, steelDarkMat, trackSnowMat, grooveMat, glassMat, accentRedMat, ledMat);
       this.buildLandingDistanceLines(hill, tr);
+    }
+    this.batchStatic();
+  }
+
+  /** Landing markings, identical piers and start houses used to issue a
+   * separate draw per stripe/beam. Keep opaque and transparent passes apart. */
+  private batchStatic() {
+    const parts=new Map<string,THREE.Mesh[]>();
+    this.group.updateMatrixWorld(true);
+    this.group.traverse(o=>{
+      if(!(o instanceof THREE.Mesh)||Array.isArray(o.material))return;
+      const m=o.material as THREE.MeshStandardMaterial;
+      const key=[m.type,m.color.getHex(),m.metalness,m.roughness,m.opacity,m.side,
+        o.material===this.ledMat,o.castShadow,o.receiveShadow,!!o.geometry.attributes.uv].join('/');
+      const list=parts.get(key)??[];
+      list.push(o);
+      parts.set(key,list);
+    });
+    const inverse=new THREE.Matrix4().copy(this.group.matrixWorld).invert();
+    for(const list of parts.values()){
+      if(list.length<2)continue;
+      const geos=list.map(p=>{
+        const g=(p.geometry as THREE.BufferGeometry).clone();
+        if(!g.index)g.setIndex(Array.from({length:g.attributes.position.count},(_,i)=>i));
+        g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inverse,p.matrixWorld));
+        return g;
+      });
+      const merged=mergeGeometries(geos);
+      if(!merged)continue;
+      const first=list[0];
+      const item=new THREE.Mesh(merged,first.material);
+      item.castShadow=first.castShadow;
+      item.receiveShadow=first.receiveShadow;
+      for(const o of list)o.removeFromParent();
+      this.group.add(item);
     }
   }
 
@@ -461,6 +497,7 @@ export class SkiJumpSystem {
         color: ln.color,
         transparent: true,
         opacity: ln.color === 0x2d5a3c ? 0.55 : 0.88,
+        forceSinglePass:true,
         side: THREE.DoubleSide,
         depthWrite: false,
         polygonOffset: true,

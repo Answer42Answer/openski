@@ -120,6 +120,31 @@ const FRAG_COMMON = /* glsl */ `
 const FRAG_SUN = /* glsl */ `
   ${FRAG_COMMON}
 
+  uniform sampler2D uDistrict;
+  uniform bool uHasDistrict;
+  // Walk from a ground receiver towards the sun. No camera shadow cascade
+  // is available at city distances. Use the green channel of the existing
+  // shadow target so neither the lit building nor a skier self-occludes.
+  float cityLight(vec2 xz,float h0) {
+    if(!uHasDistrict||uSunDir.y<.015)return 1.;
+    vec2 dir=normalize(uSunDir.xz+vec2(.000001));
+    float rise=uSunDir.y/max(.001,length(uSunDir.xz));
+    float shadow=0.;
+    for(int i=0;i<23;i++){
+      float d=3.+float(i)*(5.+.36*float(i));
+      vec2 p=xz+dir*d;
+      vec2 uv=(p-uOrigin)/uWorld;
+      float h=texture2D(uDistrict,uv).g*127.5;
+      if(h>1.5 && !outside(p)){
+        float gap=h+sampleH(p)-h0-d*rise;
+        float covered=smoothstep(-2.-d*.035,1.,gap);
+        shadow=max(shadow,covered*(1.-smoothstep(115.,310.,d)));
+        if(shadow>.96)break;
+      }
+    }
+    return 1.-shadow*.83;
+  }
+
   // Soft heightfield shadow: min over the ray of k * (rayHeight - terrainHeight) / distance,
   // which widens the penumbra with blocker distance (cheap approximation of the sun's angular size).
   float sunVisibility(vec2 xz, float h0) {
@@ -167,7 +192,7 @@ const FRAG_SUN = /* glsl */ `
     vec2 xz = uOrigin + vUv * uWorld;
     float h0 = sampleH(xz);
     float vis = sunVisibility(xz, h0) * forestVisibility(xz);
-    gl_FragColor = vec4(vis, vis, vis, 1.0);
+    gl_FragColor = vec4(vis,vis*cityLight(xz,h0),vis,1.0);
   }
 `;
 
@@ -273,6 +298,8 @@ export class TerrainLightBaker {
     const sharedUniforms = () => ({
       uHeight: { value: null as THREE.Texture | null },
       uSplat: { value: null as THREE.Texture | null },
+      uDistrict: {value:null as THREE.Texture|null},
+      uHasDistrict: {value:false},
       uGrid: { value: 1025 },
       uWorld: { value: 8400 },
       uOrigin: { value: new THREE.Vector2(-4200, -4200) },
@@ -318,6 +345,9 @@ export class TerrainLightBaker {
 
     this.quad = new FullScreenQuad(this.sunMat);
   }
+
+  /** Read-only DEM for the small visor reflection shader. No extra upload. */
+  public get heightTexture() { return this.heightTex; }
 
   public get sunTexture(): THREE.Texture {
     return this.sunRT.texture;
@@ -377,6 +407,11 @@ export class TerrainLightBaker {
     this.opts.splat = splat;
     this.sunMat.uniforms.uSplat.value = splat;
     this.skyMat.uniforms.uSplat.value = splat;
+  }
+
+  public setDistrict(map?:THREE.Texture){
+    this.sunMat.uniforms.uDistrict.value=map??null;
+    this.sunMat.uniforms.uHasDistrict.value=!!map;
   }
 
   public setForestShadow(strength: number): void {

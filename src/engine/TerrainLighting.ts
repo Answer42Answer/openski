@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { alpineAir,alpineSun } from './AlpineAir';
 
 /**
  * Shared "baked macro terrain lighting" uniforms + a composable material patch.
@@ -28,6 +29,7 @@ export function createNeutralLightTexture(): THREE.DataTexture {
 export const terrainLightUniforms = {
   /** Soft direct-sun visibility for the inner high-res DEM (R channel). */
   uTlSunVis: { value: makeWhiteTexture() as THREE.Texture },
+  uTlHeight: { value: null as THREE.Texture|null },
   /** Sky visibility / terrain ambient occlusion for the inner DEM (R channel). */
   uTlSkyVis: { value: makeWhiteTexture() as THREE.Texture },
   /** World-space bounds of the inner DEM: (minX, minZ, sizeX, sizeZ). */
@@ -51,6 +53,28 @@ const VERT_BODY = /* glsl */ `
   vTlWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
 #endif
 `;
+
+/** Near a snowfield, the ground hemisphere also lights the cloth. The
+ * scene hemi already accounts for diffuse skylight. Approximate the
+ * additional sun reflected by snow, separately from direct visibility
+ * in the local shadow map. A broad reflection lobe brings out creases
+ * in dark shells even when the sky probe is well above the snow. */
+export function snowBounce(shader:THREE.WebGLProgramParametersWithUniforms){
+  shader.fragmentShader=shader.fragmentShader.replace('#include <lights_fragment_end>',`
+    #if NUM_DIR_LIGHTS > 0 && defined(TERRAIN_IRRADIANCE)
+      vec3 upAxis=viewMatrix[1].xyz;
+      float incidence=max(0.,dot(directionalLights[0].direction,upAxis));
+      float lowerHemisphere=clamp(.5-.5*dot(normal,upAxis),0.,1.);
+      vec3 snowFlux=directionalLights[0].color*incidence*tlSnowSun*vec3(.73,.78,.83);
+      float lowAngle=1.-saturate(dot(normal,geometryViewDir));
+      float mirrorY=dot(reflect(-geometryViewDir,normal),upAxis);
+      float returnLobe=mix(1.-smoothstep(-.76,.76,mirrorY),lowerHemisphere,.44);
+      irradiance+=snowFlux*lowerHemisphere*.77;
+      reflectedLight.indirectSpecular+=snowFlux*returnLobe*RECIPROCAL_PI
+        *(.54+.36*lowAngle*lowAngle)*material.specularColor;
+    #endif
+    #include <lights_fragment_end>`);
+}
 
 const FRAG_DECL = /* glsl */ `
 varying vec3 vTlWorldPos;
@@ -79,6 +103,9 @@ const FRAG_DEBUG = /* glsl */ `
 const FRAG_PRE = /* glsl */ `
   vec2 tlUv = clamp((vTlWorldPos.xz - uTlBounds.xy) / uTlBounds.zw, 0.0, 1.0);
   float tlSunVis = mix(1.0, texture2D(uTlSunVis, tlUv).r, uTlSunStrength);
+  // A body can shadow itself while the snow beside it is still sunlit.
+  #define TERRAIN_IRRADIANCE
+  float tlSnowSun=tlSunVis;
   vec4 tlSkySample = texture2D(uTlSkyVis, tlUv);
   // R = combined ambient factor stored as 0..1 for a 0..1.5 range; keep luminous shadow floor (0.68..1.08) so shaded snow stays airy & soft
   float tlSkyVis = mix(1.0, clamp(tlSkySample.r * 1.5, 0.68, 1.08), uTlAoStrength);
@@ -107,9 +134,72 @@ function getPatchedLightsBegin(): string {
   return patchedLightsBegin;
 }
 
+// The orthographic sun map follows the view. Taper receivers over the
+// outer sixth instead of cutting whole silhouettes at one shadow texel.
+const sunMapShader = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+  'return mix( 1.0, shadow, shadowIntensity );',
+  `vec2 margin = abs(shadowCoord.xy*2.-1.);
+   float penumbra = 1.-smoothstep(.81,.995,max(margin.x,margin.y));
+   return mix(1.,shadow,shadowIntensity*penumbra);`
+);
+
+// The r172 soft PCF kernel is separable. Along one axis the four
+// weights are (1-f,1,1,f)/3. Collapse each pair into one linear lookup
+// on a depth comparison sampler, preserving all 16 blocker tests.
+const groundShadow=/* glsl */`
+  #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+    uniform highp sampler2DShadow uSnowDepth;
+    float getSnowShadow(vec2 size,float intensity,float bias,float radius,vec4 clip) {
+      vec3 p=clip.xyz/clip.w;
+      p.z+=bias;
+      vec2 margin=abs(p.xy*2.-1.);
+      float edge=max(margin.x,margin.y);
+      #ifdef SNOW_FOOTPRINT
+        // A pixel on the far side of a roll can span several metres
+        // downhill but only a few centimetres across it. Integrate over
+        // that interval, following receiver depth as well as map XY.
+        vec3 dx=dFdx(p),dy=dFdy(p);
+        vec3 axis=dot(dx.xy,dx.xy)>dot(dy.xy,dy.xy)?dx:dy;
+        vec2 span=axis.xy*size;
+        float width2=dot(span,span);
+      #endif
+      if(edge>=.995 || p.z>1.)return 1.;
+      #ifdef SNOW_FOOTPRINT
+        if(width2>16.){
+          // Fade in just beyond the width of the 3x3 PCF kernel.
+          // Stop a grazing projection crossing the entire shadow map.
+          axis*=min(1.,180.*inversesqrt(width2))*smoothstep(16.,49.,width2);
+          float integral=0.;
+          for(int j=0;j<8;j++){
+            float u=(float(j)+.5)*.125-.5;
+            vec2 lateral=vec2((j%2==0?-.41:.41),(j%4<2?.39:-.39))/size;
+            integral+=texture(uSnowDepth,p+axis*u+vec3(lateral,0.));
+          }
+          return mix(1.,integral*.125,intensity*(1.-smoothstep(.81,.995,edge)));
+        }
+      #endif
+      vec2 uv=p.xy*size;
+      vec2 f=fract(uv+.5);
+      vec2 centre=uv-f;
+      vec2 a=2.-f, b=1.+f;
+      vec2 first=(centre-(1.-f)/a)/size;
+      vec2 last=(centre+1.+f/b)/size;
+      float lo=texture(uSnowDepth,vec3(first,p.z))*a.x+
+               texture(uSnowDepth,vec3(last.x,first.y,p.z))*b.x;
+      float hi=texture(uSnowDepth,vec3(first.x,last.y,p.z))*a.x+
+               texture(uSnowDepth,vec3(last,p.z))*b.x;
+      float shadow=(lo*a.y+hi*b.y)*(1./9.);
+      return mix(1.,shadow,intensity*(1.-smoothstep(.81,.995,edge)));
+    }
+  #endif
+`;
+
 export interface TerrainLightPatchOptions {
   /** Apply the sky-visibility (ambient occlusion) term. Default true. */
   ao?: boolean;
+  receiveCity?:boolean;
+  snowDepth?:THREE.DepthTexture;
+  shadowFootprint?:boolean;
 }
 
 /**
@@ -127,6 +217,7 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
   const prevCompile = material.onBeforeCompile;
   const prevKey = material.customProgramCacheKey ? material.customProgramCacheKey() : '';
   const useAo = options.ao !== false;
+  const receiver=options.receiveCity?FRAG_PRE.replace('uTlSunVis, tlUv).r','uTlSunVis, tlUv).g'):FRAG_PRE;
 
   material.onBeforeCompile = function (shader, renderer) {
     prevCompile.call(this, shader, renderer);
@@ -144,9 +235,17 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
         .replace('#include <project_vertex>', `#include <project_vertex>\n${VERT_BODY}`);
     }
 
+    shader.fragmentShader=shader.fragmentShader.replace('#include <shadowmap_pars_fragment>',sunMapShader);
     if (shader.fragmentShader.includes('#include <lights_fragment_begin>')) {
       let frag = shader.fragmentShader.replace('void main() {', `${FRAG_DECL}\nvoid main() {`);
-      frag = frag.replace('#include <lights_fragment_begin>', `${FRAG_PRE}\n${getPatchedLightsBegin()}`);
+      let lights=getPatchedLightsBegin();
+      const directional='getShadow( directionalShadowMap[ i ],';
+      if(options.snowDepth && lights.includes(directional)){
+        shader.uniforms.uSnowDepth={value:options.snowDepth};
+        frag=(options.shadowFootprint?'#define SNOW_FOOTPRINT\n':'')+groundShadow+frag;
+        lights=lights.replace(directional,'getSnowShadow(');
+      }
+      frag = frag.replace('#include <lights_fragment_begin>', `${receiver}\n${lights}`);
       if (useAo) {
         frag = frag.replace(
           '#include <lights_fragment_end>',
@@ -155,9 +254,26 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
   reflectedLight.indirectSpecular *= tlSkyVis;`
         );
       }
-      shader.fragmentShader = frag;
+      // Use the same atmospheric path for snow, distant vegetation and
+      // buildings so that the town never cuts through the haze layer.
+      shader.uniforms.uAlpineSun=alpineSun;
+      shader.fragmentShader=alpineAir+frag.replace('#include <fog_fragment>',`
+        #if defined(USE_FOG) && defined(FOG_EXP2)
+          gl_FragColor.rgb=throughAir(gl_FragColor.rgb,vTlWorldPos,fogColor,fogDensity);
+        #else
+          #include <fog_fragment>
+        #endif`);
     }
 
+    if(options.shadowFootprint){
+      // At the silhouette of a slope a long, thin triangle may cover
+      // one MSAA sample without covering the pixel centre. Extrapolating
+      // normals there can turn a shaded valley into a solar highlight.
+      for(const stage of ['vertexShader','fragmentShader'] as const){
+        shader[stage]=shader[stage].replace(/varying vec3 (vWorldNorm|vWorldPos|vTlWorldPos|vViewPosition);/g,
+          'centroid varying vec3 $1;');
+      }
+    }
     if (shader.fragmentShader.includes('#include <opaque_fragment>')) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
@@ -166,7 +282,7 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
     }
   };
 
-  material.customProgramCacheKey = () => `${prevKey}|terrainLight${useAo ? '+ao' : ''}`;
+  material.customProgramCacheKey = () => `${prevKey}|terrainLight${useAo ? '+ao' : ''}${options.receiveCity?'+city':''}${options.snowDepth?'+depth':''}${options.shadowFootprint?'+footprint':''}`;
   material.needsUpdate = true;
   return material;
 }

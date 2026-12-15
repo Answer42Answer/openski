@@ -90,6 +90,7 @@ export interface ResortRegistryItem {
   verticalDrop: number;
   totalTrails: number;
   totalLifts: number;
+  winterWeather?: { windKmh: number; windDirDeg: number; feelsLikeC: number; pressureHpa: number };
   typicalTempC: number;
   typicalHumidityPct: number;
   snowQuality: string;
@@ -157,6 +158,12 @@ export interface ChinaAtlasData {
 }
 
 export interface TrailData {
+  /** Source ways for mapped routes. Do not add procedural rollers to their ordinary pistes. */
+  publishedGrade?: string;
+  publishedLength?: number;
+  publishedDrop?: number;
+  widthSource?: string;
+  osmWays?: number[];
   id: string;
   name: string;
   en: string;
@@ -176,6 +183,15 @@ export interface TrailData {
 }
 
 export interface LiftData {
+  carriersPerSide?: number;
+  ratedSpeed?: number;
+  seats?: number;
+  capacityHr?: number;
+  equipmentSource?: string;
+  detachable?: boolean;
+  publishedLength?: number;
+  publishedDrop?: number;
+  osmType?: string;
   id: string;
   name: string;
   en: string;
@@ -196,6 +212,7 @@ export interface LandmarkData {
 }
 
 export interface ResortData {
+  footprints?: Record<string, [number, number][]>;
   resort: {
     name: string;
     en: string;
@@ -306,9 +323,22 @@ export function getLiftSpec(lift: LiftData): LiftSpec {
     return {
       category: 'magic_carpet',
       categoryLabel: '雪场魔毯 · 传送带',
-      shortTag: '魔毯 0.85M/S',
-      speedMs: 0.85,
+      shortTag: lift.ratedSpeed ? `魔毯 · 资料 ${lift.ratedSpeed}m/s` : '魔毯 · 模拟 0.85m/s',
+      speedMs: lift.ratedSpeed ?? 0.85,
       detachable: false,
+    };
+  }
+  if (lift.osmType) {
+    const cabin = lift.type === 'gondola';
+    const detachable = lift.detachable ?? cabin;
+    const speedMs = lift.ratedSpeed ?? (detachable ? 5 : 2.3);
+    const label = (lift.seats ? lift.seats + '人' : '') + (cabin ? '吊厢' : detachable ? '高速吊椅' : '吊椅');
+    return {
+      category: cabin ? (speedMs >= 6 ? 'express_gondola' : 'mid_gondola') :
+        (detachable ? 'express_chair' : 'fixed_chair'),
+      categoryLabel: label + (lift.ratedSpeed ? ' · 资料速度' : ' · 模拟速度'),
+      shortTag: label + ' · ' + (lift.ratedSpeed ? '资料 ' : '模拟 ') + speedMs + 'm/s',
+      speedMs, detachable,
     };
   }
   if (lift.type === 'gondola') {

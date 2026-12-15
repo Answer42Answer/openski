@@ -1,0 +1,25 @@
+{
+  "雪场": "霍林河滑雪场",
+  "省区": "内蒙古自治区 · 内蒙古",
+  "数据时点": "2026-12-14T19:09:33Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (513x513) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 1.13,
+    "OpenSkiMap_lifts": 1,
+    "SkiResort_info": null,
+    "官方或公开链接": []
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 2,
+    "lifts": {
+      "gondola": 1
+    },
+    "buildings": 1,
+    "roads": 3,
+    "rivers": 0,
+    "landmarks": 2
+  },
+  "冬季落日方位": "西南偏西 (SW) 230.5° (45.59°N 球面天文模型)"
+}

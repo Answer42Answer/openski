@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { surfaceLoad } from './EdgeContact';
 import type { RideStyle, SkiTelemetry, StanceMode, TechniqueMode, TrailData, TrickBanner } from '../types';
 import type { TerrainField } from './TerrainField';
 import type { TerrainParkSystem, RailFeature } from './TerrainParkSystem';
@@ -85,7 +86,6 @@ export class SkiPhysics {
   private readonly trailGridCell = 96;
   private cruiseIndex = 0;
   private cruisePhase = 0;
-  private prevGroundSlopeVy = 0;
   public lastSlopeChangeRate = 0;
   public airHeight = 0;
   private normalTmp = new THREE.Vector3(0, 1, 0);
@@ -271,6 +271,20 @@ export class SkiPhysics {
         idx++;
       }
     }
+    // Mid-trail starts, short runs and lift dismounts need the same protection.
+    if (this.collisions.isBlocked(pts[idx][0],pts[idx][2],1.35)) {
+      for (let offset=1; offset<pts.length; offset++) {
+        const ahead = idx+offset, behind = idx-offset;
+        if (ahead<pts.length-1 && !this.collisions.isBlocked(pts[ahead][0],pts[ahead][2],1.35)) {
+          idx=ahead;
+          break;
+        }
+        if (behind>=0 && !this.collisions.isBlocked(pts[behind][0],pts[behind][2],1.35)) {
+          idx=behind;
+          break;
+        }
+      }
+    }
     const p0 = pts[idx];
     // On straight runs look 2 segments ahead; on tight S-bends/switchbacks align squarely down the immediate lane (idx -> idx + 1)!
     const p1 = pts[Math.min(pts.length - 1, idx + 1)];
@@ -284,7 +298,8 @@ export class SkiPhysics {
     const turnCos = (d1x * d2x + d1z * d2z) / (l1 * l2);
     const pLook = pts.length > 6 && turnCos > 0.88 ? p2 : p1;
 
-    this.pos.set(p0[0], this.terrain.getHeight(p0[0], p0[2]), p0[2]);
+    const pt=this.collisions.freePoint(p0[0],p0[2],this.terrain.meta.worldSize*.465);
+    this.pos.set(pt.x, this.terrain.getHeight(pt.x,pt.z), pt.z);
     const dx = pLook[0] - p0[0];
     const dz = pLook[2] - p0[2];
     this.headingRad = Math.atan2(-dx, -dz);
@@ -316,8 +331,7 @@ export class SkiPhysics {
   /** Steep-Style Helicopter Drop-In: spawn anywhere on Jiangjunshan facing cleanly down the natural fall line! */
   public spawnAtWorldPoint(x: number, z: number): void {
     const bound = this.terrain.meta.worldSize * 0.45;
-    const cx = THREE.MathUtils.clamp(x, -bound, bound);
-    const cz = THREE.MathUtils.clamp(z, -bound, bound);
+    const {x:cx,z:cz} = this.collisions.freePoint(x,z,bound);
     const cy = this.terrain.getHeight(cx, cz);
     const n = this.terrain.getNormal(cx, cz, this.normalTmp, 4.0);
     // Steepest downhill vector lies along (n.x, n.z)
@@ -353,8 +367,33 @@ export class SkiPhysics {
     this.totalDistanceM = 0;
   }
 
+  private boundaryCooldown=0;
+
+  /** Slow only outward motion over the last 24 metres of usable DEM.
+   * Keep tangential velocity and a hard backstop for falls and jumps. */
+  private guardBoundary(dt: number) {
+    const bound = this.terrain.meta.worldSize*.47-.6;
+    this.boundaryCooldown=Math.max(0,this.boundaryCooldown-dt);
+    for (const axis of ['x','z'] as const) {
+      const side = Math.sign(this.pos[axis]);
+      const gap=bound-Math.abs(this.pos[axis]);
+      const out = side*this.vel[axis];
+      if (gap >= 24) continue;
+      if (gap<0) this.pos[axis]=side*bound;
+      if (out<=0) continue;
+      if (this.boundaryCooldown<=0 && !this.wipedOut) {
+        this.lastBanner={id:this.bannerSeq++,title:'接近雪场边界',subtitle:'请转向雪场内侧',points:0,failed:false};
+        this.bannerTimer=2;
+        this.boundaryCooldown=6;
+      }
+      const pressure=1-THREE.MathUtils.smoothstep(gap,0,24);
+      this.vel[axis]=side*(gap<=.1 ? -Math.min(4,1+.18*out) : out*Math.exp(-dt*pressure*6));
+    }
+  }
+
   public step(dt: number, input: ControlInput): SkiTelemetry {
     const safeDt = Math.min(dt, 0.05);
+    this.lastSlopeChangeRate=0;
     this.landingImpact = Math.max(0, this.landingImpact - safeDt * 3.8);
     this.railCooldown = Math.max(0, this.railCooldown - safeDt);
     this.butterCooldown = Math.max(0, this.butterCooldown - safeDt);
@@ -373,8 +412,9 @@ export class SkiPhysics {
       this.wipeoutTime += safeDt;
       this.vel.x *= Math.exp(-3.2 * safeDt);
       this.vel.z *= Math.exp(-3.2 * safeDt);
-      this.pos.x += this.vel.x * safeDt;
-      this.pos.z += this.vel.z * safeDt;
+      this.vel.y=0;
+      this.collisions.move(this.pos,this.vel,safeDt,.76,0);
+      this.guardBoundary(safeDt);
       this.pos.y = this.terrain.getHeight(this.pos.x, this.pos.z);
       if (this.wipeoutTime > 1.25) {
         this.wipedOut = false;
@@ -382,6 +422,7 @@ export class SkiPhysics {
         const fwdX = -Math.sin(this.headingRad);
         const fwdZ = -Math.cos(this.headingRad);
         this.vel.set(fwdX * 5.0, 0, fwdZ * 5.0);
+        this.guardBoundary(0);
       }
       return this.buildTelemetry(0, false, false, false);
     }
@@ -886,8 +927,7 @@ export class SkiPhysics {
       const nextZ = this.pos.z + this.vel.z * safeDt;
       const nextGroundH = this.terrain.getHeight(nextX, nextZ);
       const terrainSlopeVy = (nextGroundH - groundH) / Math.max(0.001, safeDt);
-      this.lastSlopeChangeRate = (terrainSlopeVy - this.prevGroundSlopeVy) / Math.max(0.01, safeDt);
-      this.prevGroundSlopeVy = terrainSlopeVy;
+      this.lastSlopeChangeRate=surfaceLoad(this.terrain,this.pos.x,this.pos.z,groundH,this.vel.x,this.vel.z);
 
       // Check True World-Space Tabletop Kicker / Backcountry Lip & Olympic Halfpipe Wall Launch!
       const lipInfo = this.park.queryLipLaunch(this.pos.x, this.pos.z);
@@ -989,16 +1029,8 @@ export class SkiPhysics {
     // Integrate motion
     const prevX = this.pos.x;
     const prevZ = this.pos.z;
-    this.pos.addScaledVector(this.vel, safeDt);
-
-    const bound = this.terrain.meta.worldSize * 0.47;
-    this.pos.x = THREE.MathUtils.clamp(this.pos.x, -bound, bound);
-    this.pos.z = THREE.MathUtils.clamp(this.pos.z, -bound, bound);
-
-    // Resolve Spatial Collisions (zero ghosting through trees, pylons, cannons, B-net fences, OR other skiers!)
-    const preGroundH = this.terrain.getHeight(this.pos.x, this.pos.z);
-    const airH = Math.max(0, this.pos.y - preGroundH);
-    const colRes = this.collisions.resolve(this.pos, this.vel, 0.55, airH);
+    const airH = this.airborne ? Math.max(0,this.pos.y-groundH) : 0;
+    const colRes = this.collisions.move(this.pos,this.vel,safeDt,.55,airH);
     if (colRes.hitSolid && colRes.impactSpeed > 17.5 && !this.autoCruise) {
       // High-speed direct tree/pylon crash -> Steep wipeout!
       this.wipedOut = true;
@@ -1012,6 +1044,7 @@ export class SkiPhysics {
     if (this.crowdCollider && !this.wipedOut) {
       const skCol = this.crowdCollider(this.pos, this.vel, airH);
       if (skCol.collided) {
+        this.collisions.resolve(this.pos,this.vel,.55,airH);
         if (skCol.impactSpeed >= 12.2 && !this.autoCruise) {
           this.wipedOut = true;
           this.wipeoutTime = 0;
@@ -1037,6 +1070,8 @@ export class SkiPhysics {
         }
       }
     }
+
+    this.guardBoundary(safeDt);
 
     // Subtle fresh heavy-snow drag on ground
     if (!this.airborne && this.weatherPowderDrag > 0.001) {

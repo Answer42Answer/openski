@@ -264,7 +264,7 @@ export function loadChinaAtlasBundle(
 
   const promise = Promise.all([
     fetchJsonWithProgress<ChinaAtlasData>(
-      assetUrl('/data/china_atlas.json'),
+      assetUrl('/data/china_atlas.json?v=ne2'),
       760_000,
       tracker.makeReporter('atlas')
     ),

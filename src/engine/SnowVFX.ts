@@ -1,32 +1,90 @@
 import * as THREE from 'three';
 import type { LiveWeatherInfo, RideStyle } from '../types';
+import { getTileableNoiseLUT } from './TerrainField';
+import { looseSnow } from './SnowImprint';
+import { CarveTracks } from './CarveTracks';
+import type { TerrainField } from './TerrainField';
 import { createSoftDiscTexture } from './AtmosphereSystem';
 
 const MAX_SPRAY = 1800;
-const TRACK_SEGMENTS = 400; // ~280m of crisp persistent S-turn snow tracks!
 const FLURRY_COUNT = 2200;
+
+// A powder cell can remain visible for .95 s. A fixed per-frame cap
+// overwrote live cells at 90/120 Hz and made the plume pulse. Reserve
+// some of the same ring for passing guests. Carry fractional births so
+// frame rate cannot change the mass of snow kicked up in a metre.
+export class SprayBudget {
+  private fraction=0;
+  private readonly balance=new Float64Array(4);
+  private readonly edge=new Float64Array(8);
+  reset(){this.fraction=0;this.balance.fill(0);this.edge.fill(0);}
+  // Keep the missing fraction of each grain size from one frame to
+  // the next. A random draw per birth left one ski with no powder for
+  // several exposures, followed by an opaque patch in a single frame.
+  grain(wake:number,fracture:number){
+    const b=this.balance;
+    b[0]+=fracture;
+    b[1]+=.69-.22*wake-fracture;
+    b[2]+=.17+.04*wake;
+    b[3]+=.14+.18*wake;
+    const a=b[0]>b[1]?0:1,c=b[2]>b[3]?2:3;
+    const pick=b[a]>b[c]?a:c;
+    b[pick]--;
+    return pick;
+  }
+  // Stratify each family independently. Jitter the switching point
+  // without allowing its cumulative error to wander.
+  choose(lane:number,share:number,jitter:number){
+    const w=this.edge[lane]+share;
+    if(w>.19+.62*jitter){this.edge[lane]=w-1;return true;}
+    this.edge[lane]=w;
+    return false;
+  }
+  take(dt:number,rate:number,mobile:boolean){
+    const want=Math.min(MAX_SPRAY-180,rate)*(mobile?.38:1);
+    const n=this.fraction+Math.max(0,dt*want);
+    const count=Math.floor(n);
+    this.fraction=n-count;
+    return count;
+  }
+}
+
+// Keep the full reserve for a lone nearby rider. Additional guests
+// split it in image-depth order, with a minimum for the farthest one.
+export function guestQuota(rank:number,count:number){
+  return count===1?180:count===2?(rank===0?117:63):(rank===0?101:rank===1?51:28);
+}
 
 export class SnowVFX {
   public group = new THREE.Group();
 
   // 1. Dynamic Powder Spray Particles
-  private sprayPositions = new Float32Array(MAX_SPRAY * 3);
-  private sprayVelocities = new Float32Array(MAX_SPRAY * 3);
-  private sprayAges = new Float32Array(MAX_SPRAY);
-  private sprayLifetimes = new Float32Array(MAX_SPRAY);
-  private spraySizes = new Float32Array(MAX_SPRAY);
+  // Immutable birth state. Integrate drag and gravity on the GPU so only
+  // freshly discharged particles cross the CPU/GPU boundary.
+  private spray=new THREE.InterleavedBuffer(new Float32Array(MAX_SPRAY*10),10)
+    .setUsage(THREE.DynamicDrawUsage);
+  private snowTime=0;
+  private readonly lastView=new THREE.Matrix4();
+  private lastExposure=-1;
+  private guestCarry=new Float32Array(3);
+  private gustSeed=42793;
+  private gust(){
+    this.gustSeed=(Math.imul(this.gustSeed,1664525)+1013904223)>>>0;
+    return this.gustSeed/4294967296;
+  }
+  private lastExpiry=0;
   private sprayGeo: THREE.BufferGeometry;
   private sprayMat: THREE.ShaderMaterial;
   private sprayCursor = 0;
+  private uploadStart=0;
 
-  // 2. Dual Ski Tracks + Single Snowboard Track Ribbons (with ZERO air-gap bridges!)
-  private trackPoints: { pos: THREE.Vector3; right: THREE.Vector3; isSki: boolean; width: number }[] = [];
-  private wasOffSnow = true;
-  private leftTrackMesh: THREE.Mesh;
-  private rightTrackMesh: THREE.Mesh;
-  private leftTrackPos: Float32Array;
-  private rightTrackPos: Float32Array;
-  private lastTrackPos = new THREE.Vector3(99999, 0, 99999);
+  private tracks: CarveTracks;
+  private readonly right = new THREE.Vector3();
+  private readonly emission = new THREE.Vector3();
+  private readonly bedNormal = new THREE.Vector3();
+  private wake=0;
+  private readonly budget=new SprayBudget();
+  private readonly velocity = new THREE.Vector3();
 
   // 3. Weather-Driven Drifting Snow Crystals & Blizzard Flurries around Camera
   private flurryPositions = new Float32Array(FLURRY_COUNT * 3);
@@ -39,71 +97,183 @@ export class SnowVFX {
   private flurryWindZ = 0.8;
   private mobilePerf: boolean;
 
-  constructor(mobilePerf = false) {
+  constructor(private readonly terrain: TerrainField, mobilePerf = false) {
     this.mobilePerf = mobilePerf;
     if (mobilePerf) this.activeFlurryCount = 260;
     this.sprayGeo = new THREE.BufferGeometry();
-    this.sprayGeo.setAttribute('position', new THREE.BufferAttribute(this.sprayPositions, 3));
-    this.sprayGeo.setAttribute('aSize', new THREE.BufferAttribute(this.spraySizes, 1));
-    this.sprayGeo.setAttribute('aAge', new THREE.BufferAttribute(this.sprayAges, 1));
-    this.sprayGeo.setAttribute('aLife', new THREE.BufferAttribute(this.sprayLifetimes, 1));
-
-    for (let i = 0; i < MAX_SPRAY; i++) {
-      this.sprayAges[i] = 99;
-      this.sprayLifetimes[i] = 1;
-    }
+    for (const [name,width,offset] of [
+      ['position',3,0],['aVelocity',3,3],['aSize',1,6],['aBirth',1,7],['aLife',1,8],['aSlope',1,9],
+    ] as const)this.sprayGeo.setAttribute(name,new THREE.InterleavedBufferAttribute(this.spray,width,offset));
 
     this.sprayMat = new THREE.ShaderMaterial({
       uniforms: {
+        uSnowTime:{value:0},
+        uPreviousView:{value:new THREE.Matrix4()},
+        uInterval:{value:0},
+        uBufferHeight:{value:720},
+        uTurbulence: { value:getTileableNoiseLUT() },
         uColor: { value: new THREE.Color(0xfff1e4) },
         uSunDir: { value: new THREE.Vector3(-0.9, 0.08, 0.25).normalize() },
         uSunColor: { value: new THREE.Color(0xff8e3c) },
         uNightFactor: { value: 0.36 },
       },
       vertexShader: `
+        attribute vec3 aVelocity;
         attribute float aSize;
-        attribute float aAge;
+        uniform float uSnowTime,uBufferHeight,uInterval;
+        uniform mat4 uPreviousView;
+        uniform vec3 uSunDir;
+        uniform float uNightFactor;
+        attribute float aBirth;
+        attribute float aSlope;
         attribute float aLife;
+        varying vec3 vAxis;
+        varying vec2 vSwirl;
+        varying vec4 vIce;
         varying float vAlpha;
-        varying vec3 vWorldPos;
+        varying float vScatter;
         void main() {
-          float t = clamp(aAge / max(0.01, aLife), 0.0, 1.0);
-          // Wispy, translucent powder: individual puffs must never stack into an opaque white blob.
-          vAlpha = sin(t * 3.14159) * (1.0 - t) * 0.20;
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
+          float age=max(0.,uSnowTime-aBirth);
+          if(age>=aLife){
+            gl_Position=vec4(2.,2.,2.,1.);
+            gl_PointSize=1.;
+            vAlpha=0.;
+            vSwirl=vec2(0.);
+            vIce=vec4(0.);
+            vAxis=vec3(0.);
+            vScatter=0.;
+            return;
+          }
+          float t=age/aLife;
+          // Diameter distinguishes single crystals, aggregates and dust.
+          float grain=1.-step(.092,aSize);
+          // A narrow band of dense powder travels with the board for
+          // its first few centimetres, before separating into the wake.
+          float sheet=step(.092,aSize)-step(.14,aSize);
+          float clump=step(.05,aSize)*grain;
+          // A suspended cloud takes longer to form than a broken chip.
+          // Fade near the base before the cloud crosses the ski silhouette.
+          float formation=smoothstep(.001,.084-.065*grain-.052*sheet,age);
+          vAlpha=(1.-smoothstep(.095,.96,t))*formation*(.112+.415*grain+.147*sheet);
+          vSwirl = vec2(aLife*9.17+t*.043,aSize*10.31+t*.14);
+          float seed=fract(127.33*aLife+159.2*aSize);
+          vIce=vec4(grain,seed,clump,smoothstep(.012,.29,age));
+          vAlpha*=mix(1.,mix(.34+.61*seed,.94,clump),grain);
+          // Integrate in a local tangent plane. Slope height uses the
+          // same drag as lateral travel. Ballistic chips bounce once while
+          // the finer suspended fraction curls out into the wake.
+          float drag=mix(2.81,1.21,grain)+.54*fract(73.*aLife)+2.32*sheet;
+          float g=mix(3.21,9.81,grain)+2.55*sheet;
+          float att=exp(-drag*age);
+          float run=(1.-att)/drag;
+          vec3 travel=aVelocity*vec3(run,age,run);
+          float flight=max(.01,2.*aVelocity.y/g);
+          float lift=age*(aVelocity.y-.5*g*age);
+          float sink=max(0.,age-flight);
+          float rebound=max(0.,sink*(.28*aVelocity.y-.5*g*sink));
+          float volume=(1.-grain-.54*sheet)*min(age*3.,1.);
+          // Adjacent suspended crystals share a turbulent eddy.
+          // Its phase is tied to the snow bed at the point of release.
+          float swirl=sin(9.2*age+dot(position.xz,vec2(2.81,-1.35))+.49*seed);
+          travel.xz+=volume*age*vec2(.39+.94*swirl,-.27+.87*cos(8.*age+dot(position.xz,vec2(1.71,2.39))));
+          travel.y=aSlope*run+max(lift,rebound)+volume*(.043+.091*t+.047*swirl);
+          vAlpha*=1.-smoothstep(.015,mix(.18,.073,grain)+.25*flight,sink);
+          vAlpha*=mix(.83,1.25,grain);
+          vec4 wp = modelMatrix * vec4(position+travel, 1.0);
+          // Directional scattering is constant over a single point.
+          vec3 eye=wp.xyz-cameraPosition;
+          float d2=dot(eye,eye);
+          float phase=max(0.,dot(eye,uSunDir))*inversesqrt(max(.00001,d2*dot(uSunDir,uSunDir)));
+          vScatter=phase*phase*phase*(1.-uNightFactor*.85);
+          vAlpha*=smoothstep(.1225,.42,d2);
           vec4 mvPos = viewMatrix * wp;
+          vec3 velocity=aVelocity*vec3(att,1.,att)+vec3(0.,aSlope*att-g*age,0.);
           gl_Position = projectionMatrix * mvPos;
-          float grow = 0.8 + t * 2.3;
-          gl_PointSize = clamp(aSize * grow * (300.0 / max(2.2, -mvPos.z)), 0.0, 52.0);
+          // Measure travel relative to the camera. A settling chip can
+          // cross more pixels than one moving alongside the lens.
+          vec2 sweep=vec2(0.);
+          if(uInterval>0. && gl_Position.w>.3){
+            vec4 prior=uPreviousView*vec4(wp.xyz-velocity*uInterval,1.);
+            if(prior.w>.3){
+              vec2 delta=gl_Position.xy/gl_Position.w-prior.xy/prior.w;
+              delta.x*=projectionMatrix[1][1]/projectionMatrix[0][0];
+              sweep=.5*uBufferHeight*delta*min(.44,.005/uInterval);
+            }
+          }
+          // Project metres with this camera's focal length. Small grains
+          // pick up a short glint while dust spreads across a larger area.
+          float grow = mix(.56+.37*sheet+(1.61-.49*sheet)*smoothstep(0.,.76,t),1.-.21*t+.33*clump*vIce.w,grain);
+          float focal=.5*uBufferHeight*projectionMatrix[1][1];
+          float diameter=aSize*grow*focal/max(1.65,-mvPos.z);
+          float trail=min(length(sweep),mix(4.,9.,grain));
+          float span=min(74.,diameter+trail);
+          float spanRatio=max(1.,span/max(1.12,diameter))+
+            smoothstep(.43,3.,trail)*(.54*sheet+.19*(1.-grain));
+          vAxis=vec3(sweep/max(.0001,length(sweep)),spanRatio);
+          if(trail<.0001)vAxis.xy=vec2(1.,0.);
+          gl_PointSize=max(1.,span);
+          // The same mass now covers a longer exposure.
+          vAlpha*=smoothstep(.1,1.08,diameter)*inversesqrt(spanRatio);
         }
       `,
       fragmentShader: `
+        uniform sampler2D uTurbulence;
         uniform vec3 uColor;
-        uniform vec3 uSunDir;
         uniform vec3 uSunColor;
         uniform float uNightFactor;
+        varying vec3 vAxis;
+        varying vec2 vSwirl;
+        varying vec4 vIce;
         varying float vAlpha;
-        varying vec3 vWorldPos;
+        varying float vScatter;
         void main() {
-          if (vAlpha <= 0.008) discard;
+          if (vAlpha <= 0.001) discard;
           vec2 c = gl_PointCoord - 0.5;
-          float d = length(c);
+          c=vec2(dot(c,vAxis.xy*vec2(1.,-1.)),dot(c,vAxis.yx)*vAxis.z);
+          float d=length(c);
           if (d > 0.5) discard;
-          float soft = pow(max(1.0 - d * 2.0, 0.0001), 2.1);
+          vec3 puff = texture2D(uTurbulence,c*.49+vSwirl).rgb;
+          vec2 filament=vec2(c.x,.73*c.y+.23*(puff.b-.5));
+          float soft = 1.-smoothstep(.021,.484,d+.24*(puff.r-.5));
+          float plume=smoothstep(.26,.73,puff.g*.72+.28*puff.b-.21*abs(filament.y));
+          soft *= .43+plume*1.04;
+          float crystals=vIce.x;
+          // A few facets catch the sun. Most are in shadow and break
+          // into smaller grains as the clump tumbles out of the track.
+          float face=.39+.94*vIce.y;
+          vec2 facet=abs(c+vec2(.12,-.18)*(puff.gb-.5));
+          float ice=max(max(facet.x*.87,facet.y),abs(c.x*.57+c.y*.71));
+          float frost=1.-smoothstep(.045,.41,ice+(puff.r-.5)*.29);
+          if(vIce.z>.5){
+            // One ballistic centre, several fragments peeling away.
+            // Fracture follows the flight axis and opens after release.
+            vec4 crack=fract(vIce.y*vec4(13.71,39.31,21.87,6.57));
+            vec2 r=c+(puff.rg-.5)*.24;
+            vec2 seam=vec2(.21*crack.x+.08,.49*(crack.y-.5));
+            vec2 slip=vec2(seam.y,-seam.x)*(crack.z-.5);
+            vec2 a=r+seam*vIce.w+slip,b=r-.74*seam*vIce.w+slip;
+            float chip=dot(r-slip,r-slip)*(18.+32.*crack.z);
+            float fleck=min(dot(a,a)*(41.+81.*crack.w)+1.34*crack.x,
+                            dot(b,b)*(44.+141.*crack.x)+1.48*crack.y);
+            float bits=min(chip,fleck)+.86*(puff.b-.5);
+            frost=1.-smoothstep(.02,1.13,bits);
+            face=.36+.38*puff.g+.24*vIce.y+.35*smoothstep(-.06,.13,r.y-.53*r.x);
+          }
+          soft=mix(soft,frost*(.68+.42*puff.b),crystals);
 
-          // Directional Mie forward-scattering (100% NaN-safe across all ANGLE/Metal/WebGL2 GPUs!)
-          vec3 toFrag = vWorldPos - cameraPosition;
-          float dCam = length(toFrag);
-          if (dCam < 0.35) discard;
-          vec3 viewDir = toFrag / dCam;
-          float sunLen = length(uSunDir);
-          vec3 sunN = sunLen > 0.001 ? (uSunDir / sunLen) : vec3(0.0, 1.0, 0.0);
-          float mie = pow(max(dot(viewDir, sunN), 0.0001), 3.0) * (1.0 - uNightFactor * 0.85);
+          float mie=vScatter;
           float edgeTrans = smoothstep(0.08, 0.46, d);
           vec3 shadedBase = mix(vec3(0.76, 0.84, 0.95), uColor, 0.68);
           vec3 backlitGold = mix(uColor, uSunColor * 1.22, 0.72);
           vec3 finalCol = clamp(mix(shadedBase, backlitGold, clamp(mie * (0.45 + 0.55 * edgeTrans), 0.0, 1.0)), vec3(0.0), vec3(4.0));
+          // The lee side of the plume occludes the snow under it.
+          // Larger chips scatter more light than the suspended powder.
+          // The top edge is sunlit. Preserve a blue, self-shadowed core
+          // where the churning blade ejects more powder than can disperse.
+          float scatter=.38+.64*plume+.15*puff.b+.46*(.5-gl_PointCoord.y)+.29*mie;
+          float facetLight=.24+1.18*smoothstep(.6,1.32,face-.56*c.y+.21*(puff.g-.5));
+          finalCol*=mix(vec3(.84,.93,1.06)*scatter,vec3(1.19,1.26,1.34)*facetLight,crystals)
+            *mix(1.21,.32,uNightFactor);
           gl_FragColor = vec4(finalCol, clamp(soft * vAlpha, 0.0, 1.0));
         }
       `,
@@ -114,53 +284,8 @@ export class SnowVFX {
     sprayPts.frustumCulled = false;
     this.group.add(sprayPts);
 
-    // Build Dual Carved Track Meshes.
-    // Lit (not unlit!) so the trough shadow follows the sun, the sky and the baked mountain shadow — soft cool snow-trough shadow.
-    const trackMat = new THREE.MeshStandardMaterial({
-      color: 0x9bb0ca,
-      roughness: 0.96,
-      metalness: 0.0,
-      transparent: true,
-      opacity: 0.26,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-    });
-
-    const mkRibbon = () => {
-      const geo = new THREE.BufferGeometry();
-      const arr = new Float32Array(TRACK_SEGMENTS * 2 * 3);
-      // Explicit unit upward normals so PBR MeshStandardMaterial NEVER falls back to FLAT_SHADED
-      // dFdx/dFdy cross-product normals (which produce NaN on degenerate zero-width air-gap ribbon triangles -> black bloom box!)
-      const norms = new Float32Array(TRACK_SEGMENTS * 2 * 3);
-      for (let i = 0; i < TRACK_SEGMENTS * 2; i++) {
-        norms[i * 3] = 0;
-        norms[i * 3 + 1] = 1;
-        norms[i * 3 + 2] = 0;
-      }
-      const indices: number[] = [];
-      for (let i = 0; i < TRACK_SEGMENTS - 1; i++) {
-        const a = i * 2;
-        indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-      }
-      geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-      geo.setAttribute('normal', new THREE.BufferAttribute(norms, 3));
-      geo.setIndex(indices);
-      geo.setDrawRange(0, 0);
-      const mesh = new THREE.Mesh(geo, trackMat);
-      mesh.frustumCulled = false;
-      mesh.userData.noAO = true;
-      this.group.add(mesh);
-      return { mesh, arr };
-    };
-
-    const leftR = mkRibbon();
-    const rightR = mkRibbon();
-    this.leftTrackMesh = leftR.mesh;
-    this.leftTrackPos = leftR.arr;
-    this.rightTrackMesh = rightR.mesh;
-    this.rightTrackPos = rightR.arr;
+    this.tracks = new CarveTracks(terrain);
+    this.group.add(this.tracks.mesh);
 
     // Soft circular drifting snowflakes (never squares!)
     for (let i = 0; i < FLURRY_COUNT; i++) {
@@ -224,23 +349,29 @@ export class SnowVFX {
     this.flurryGeo.setDrawRange(0, this.activeFlurryCount);
   }
 
-  public clearTracks(): void {
-    this.trackPoints.length = 0;
-    this.wasOffSnow = true;
-    this.leftTrackPos.fill(0);
-    this.rightTrackPos.fill(0);
-    this.leftTrackMesh.geometry.setDrawRange(0, 0);
-    this.rightTrackMesh.geometry.setDrawRange(0, 0);
-    (this.leftTrackMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.rightTrackMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    this.lastTrackPos.set(99999, 0, 99999);
+  public expose(camera:THREE.PerspectiveCamera, height:number, time:number){
+    const u=this.sprayMat.uniforms,dt=time-this.lastExposure;
+    u.uBufferHeight.value=height;
+    u.uInterval.value=dt>0&&dt<.08?dt:0;
+    u.uPreviousView.value.copy(this.lastView);
+    this.lastView.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+    this.lastExposure=time;
   }
 
-  /** Cleanly break snow ribbon when switching Ski <-> Snowboard mid-run (zero cross-ribbon artifacts!) */
-  public breakTrack(): void {
-    this.wasOffSnow = true;
-    this.lastTrackPos.set(99999, 0, 99999);
+  public clearTracks() {
+    this.budget.reset();
+    this.guestCarry.fill(0);
+    this.wake=this.lastExpiry=this.snowTime=0;
+    this.sprayCursor=this.uploadStart=0;
+    this.spray.array.fill(0);
+    this.spray.clearUpdateRanges();
+    this.spray.addUpdateRange(0,this.spray.array.length);
+    this.spray.needsUpdate=true;
+    this.sprayGeo.setDrawRange(0,0);
+    this.tracks.clear();
   }
+
+  public breakTrack() { this.wake=0; this.tracks.break(); }
 
   public setTint(colorHex: number, sunDir?: THREE.Vector3, sunColor?: THREE.Color, nightFactor?: number): void {
     this.sprayMat.uniforms.uColor.value.setHex(colorHex);
@@ -249,18 +380,69 @@ export class SnowVFX {
     if (nightFactor !== undefined) this.sprayMat.uniforms.uNightFactor.value = nightFactor;
   }
 
-  private spawnParticle(pos: THREE.Vector3, vel: THREE.Vector3, size: number, life: number): void {
-    const i = this.sprayCursor;
-    this.sprayCursor = (this.sprayCursor + 1) % MAX_SPRAY;
-    this.sprayPositions[i * 3] = pos.x;
-    this.sprayPositions[i * 3 + 1] = pos.y;
-    this.sprayPositions[i * 3 + 2] = pos.z;
-    this.sprayVelocities[i * 3] = vel.x;
-    this.sprayVelocities[i * 3 + 1] = vel.y;
-    this.sprayVelocities[i * 3 + 2] = vel.z;
-    this.spraySizes[i] = size;
-    this.sprayAges[i] = 0;
-    this.sprayLifetimes[i] = life;
+  private spawnParticle(pos:THREE.Vector3,vel:THREE.Vector3,size:number,life:number,age:number,slope=0) {
+    const a=this.spray.array,i=this.sprayCursor*10;
+    this.sprayCursor=(this.sprayCursor+1)%MAX_SPRAY;
+    pos.toArray(a,i);
+    vel.toArray(a,i+3);
+    a[i+6]=size;
+    a[i+7]=this.snowTime-age;
+    a[i+8]=life;
+    a[i+9]=slope;
+    this.lastExpiry=Math.max(this.lastExpiry,this.snowTime+life-age);
+  }
+
+  /** Three slots share the 180 births/s left by SprayBudget. Follow
+   * the contact through the frame, not a stationary burst at each pose.
+   * Called just before the main snow update advances the simulation. */
+  guestWake(slot:number,dt:number,pose:THREE.Matrix4,vx:number,vz:number,edge:number,board:boolean,count:number){
+    dt=Math.min(.05,dt);
+    const m=pose.elements,speed=Math.min(31,Math.hypot(vx,vz));
+    const slip=Math.min(1,Math.abs(vx*m[0]+vz*m[2])*.29);
+    const load=Math.min(1,Math.abs(edge)+slip*.56);
+    const bed=looseSnow(m[12],m[14]);
+    const rate=speed*(8+14*load)*(.58+.84*bed);
+    const want=this.guestCarry[slot]+dt*Math.min(guestQuota(slot,count),rate)*(this.mobilePerf?.42:1);
+    const n=Math.floor(want);
+    this.guestCarry[slot]=want-n;
+    for(let i=0;i<n;i++){
+      const past=dt*(i+.5)/n;
+      const side=this.gust()<.5+.47*load?(edge>0?-1:1):(edge>0?1:-1);
+      const dx=side*(board?.112:.178);
+      const dz=(board?.32:.43)+.39*this.gust();
+      const x=m[12]+dx*m[0]+dz*m[8]-vx*past,z=m[14]+dx*m[2]+dz*m[10]-vz*past;
+      this.emission.set(x,this.terrain.getHeight(x,z)+.031,z);
+      const grade=this.gust(),sheet=grade<.36,powder=grade>.68;
+      const across=side*(.38+this.gust())*(.88+speed*load*.39)*(sheet?.57:1);
+      const ahead=-speed*((sheet?.41:.1)+.25*this.gust());
+      const slope=across*m[1]+ahead*m[9];
+      this.velocity.set(across*m[0]+ahead*m[8],.33+(.61+load*1.34)*this.gust()*(.63+.75*bed),
+        across*m[2]+ahead*m[10]);
+      this.spawnParticle(this.emission,this.velocity,
+        sheet?.097+.04*this.gust():powder?.204+.26*this.gust():.014+.057*this.gust(),
+        sheet?.28+.112*this.gust():.41+.31*this.gust(),past-dt,slope);
+    }
+  }
+
+  /** The binding, hips and outside sleeve plough a widening fan. Reuse
+   * the player's particles and decay with residual sliding velocity. */
+  public fallSpray(pose:THREE.Matrix4,vx:number,vz:number,down:number,dt:number,side:number){
+    if(down<.01)return;
+    const speed=Math.hypot(vx,vz);
+    if(speed<.21)return;
+    const m=pose.elements;
+    const x=m[12]+m[4]*.39*down,z=m[14]+m[6]*.39*down;
+    const y=this.terrain.getHeight(x,z);
+    const count=Math.min(this.mobilePerf?9:24,Math.floor(dt*speed*(42+78*down)+Math.random()));
+    for(let k=0;k<count;k++){
+      const width=(Math.random()-.5)*(.3+.84*down),age=dt*(k+.5)/count;
+      const push=(Math.random()-.46-side*.12)*(1.74+.37*speed);
+      const fine=Math.random()<.42;
+      this.emission.set(x+m[10]*width-vx*age,y+.066+Math.random()*.072,z-m[8]*width-vz*age);
+      this.velocity.set(vx*.23+m[10]*push,.22+Math.random()**1.78*(1.05+.18*speed),vz*.23-m[8]*push);
+      this.spawnParticle(this.emission,this.velocity,fine?.18+Math.random()*.29:.014+Math.random()*.035,
+        fine?.39+Math.random()*.28:.26+Math.random()*.11,age);
+    }
   }
 
   public update(
@@ -275,147 +457,105 @@ export class SnowVFX {
     landingImpact: number,
     style: RideStyle,
     skiModeActive: boolean,
-    grinding = false
+    grinding = false, leftSki = -.12, rightSki = .12
   ): void {
     const safeDt = Math.min(dt, 0.05);
 
+    this.snowTime+=safeDt;
+    this.sprayMat.uniforms.uSnowTime.value=this.snowTime;
+    const start=this.uploadStart;
     if (skiModeActive && (!airborne || grinding)) {
       const speed = Math.hypot(riderVel.x, riderVel.z);
       const intensity = Math.abs(edgeAngle) * 1.35 + braking * 2.8 + landingImpact * 3.4 + (grinding ? 2.0 : 0);
-      const rawEmit = speed > 1.8 ? Math.min(34, Math.floor(speed * (0.40 + intensity * 1.05))) : 0;
-      const emitCount = this.mobilePerf ? Math.ceil(rawEmit * 0.38) : rawEmit;
+      // Discharge per metre travelled. Mix ballistic chips with lingering powder.
+      const slip = Math.abs(riderVel.x*Math.cos(headingRad)-riderVel.z*Math.sin(headingRad));
+      const scuff = Math.min(1, .19*slip+intensity*1.14+Math.min(.108,speed*.007));
+      const load=Math.min(1,scuff*.74+landingImpact+braking*.45);
+      this.wake+=(load-this.wake)*(1-Math.exp(-safeDt*(load>this.wake?17:5.2)));
+      const loose=looseSnow(riderPos.x,riderPos.z);
+      const bed=.37+.89*loose;
+      const backwash=THREE.MathUtils.clamp(.47*this.wake+.41*scuff+.13*bed,.055,1);
+      const emitCount=this.budget.take(safeDt,speed>1.8?speed*(22+backwash*154)*bed:0,this.mobilePerf);
 
-      const right = new THREE.Vector3(Math.cos(headingRad), 0, -Math.sin(headingRad));
-      const sprayDir = edgeAngle >= 0 ? -1 : 1;
-      const pPos = new THREE.Vector3();
-      const pVel = new THREE.Vector3();
+      const right = this.right.set(Math.cos(headingRad), 0, -Math.sin(headingRad));
+      const sprayDir = -Math.tanh(6.2*edgeAngle);
+      const pPos = this.emission;
+      const pVel = this.velocity;
 
+      const tailX = Math.sin(headingRad)*.61;
+      const tailZ = Math.cos(headingRad)*.61;
+      const behindY = this.terrain.getHeight(riderPos.x+tailX,riderPos.z+tailZ);
+      const chips = Math.min(1, scuff+.19+.29*this.wake);
+      const normal=this.terrain.getNormal(riderPos.x,riderPos.z,this.bedNormal,.72);
+      const crossSlope=-(normal.x*right.x+normal.z*right.z)/Math.max(normal.y,.37);
+      const along=-(normal.x*riderVel.x+normal.z*riderVel.z)/Math.max(normal.y,.37);
+      // A sustained carve throws a thin sheet away from the loaded
+      // contact. Its granular part has a low launch angle. Finer dust
+      // sheds off later, and loses downhill speed first.
+      const fracture=.013+.082*scuff+.023*loose;
+      const ridge=Math.tanh(edgeAngle*3.7);
+      const fanSpeed=(.73+.43*speed)*(.29+.68*chips)+.58*slip;
+      const shearHeight=.24+1.46*scuff+.91*braking+1.51*landingImpact;
+      const pulse=.86+.22*Math.sin(5.21*riderPos.x+2.17*riderPos.z)+.37*loose;
       for (let k = 0; k < emitCount; k++) {
-        pPos.copy(riderPos);
-        pPos.x += (Math.random() - 0.5) * 0.5;
-        pPos.y += 0.05 + Math.random() * 0.16;
-        pPos.z += (Math.random() - 0.5) * 0.5;
-
-        const outSpeed = (1.8 + speed * 0.26) * (0.55 + Math.random() * 1.0);
+        const grade=this.budget.grain(this.wake,fracture);
+        // A compact sheet at the blade breaks into a drifting powder
+        // wake. Its fine fraction is advected together before it fans out.
+        const chip=grade<2,clump=grade===0;
+        const ribbon=grade===2;
+        const side=this.budget.choose(grade,.5+.455*scuff*sprayDir,Math.random())?1:-1;
+        const track = style === 'ski' ?
+          (this.budget.choose(4+grade,.5+.38*scuff*sprayDir,Math.random()) ? rightSki : leftSki)+.036*ridge :
+          .106*ridge+side*.1*(1.-Math.abs(ridge));
+        const age=safeDt*(k+.5)/emitCount;
+        // The cutting edge starts ahead of the boot. Follow its
+        // whole wetted length, loading the tail as the edge bites.
+        const run=Math.random();
+        const tail=THREE.MathUtils.lerp(chip?-.5:ribbon?.04:.61,style==='ski'?1.37:1.21,
+          run*(1.+(.76*scuff+.22)*(1.-run)));
+        pPos.set(riderPos.x + tailX*tail + track*right.x-age*riderVel.x,
+          riderPos.y + (behindY-riderPos.y)*tail + crossSlope*track + .026 + Math.random()*.038-age*along,
+          riderPos.z + tailZ*tail + track*right.z-age*riderVel.z);
+        // A short sheet of snow shears off the tail. The suspended
+        // fraction lags the board, then expands in the lee of that sheet.
+        const speedFraction=Math.random();
+        const sheet=.48+.21*loose+.16*Math.sin(5.28*pPos.z+3.16*pPos.x);
+        const outSpeed=fanSpeed*pulse*(chip?(.32+speedFraction*1.12)*(clump?.64:1.)
+          :ribbon?.39*sheet+.33*speedFraction:sheet+speedFraction*(.17+.37*scuff));
+        // Fine snow is entrained and carries downhill momentum. It
+        // spreads past the binding before rising into the wake.
+        const momentum=(ribbon?.49:.17)+Math.random()*(chip?.31:.144);
+        const tangent=along*momentum+crossSlope*side*outSpeed;
         pVel.set(
-          riderVel.x * 0.20 + right.x * sprayDir * outSpeed + (Math.random() - 0.5) * 2.2,
-          0.9 + Math.random() * (1.5 + braking * 2.4 + landingImpact * 3.0),
-          riderVel.z * 0.20 + right.z * sprayDir * outSpeed + (Math.random() - 0.5) * 2.2
+          riderVel.x*momentum + right.x*side*outSpeed,
+          .18+(.16+Math.random()**1.72)*(.62+shearHeight)*(.68+.53*speedFraction)*bed*
+            (clump?.86:chip?1.43:ribbon?.58:.76),
+          riderVel.z*momentum + right.z*side*outSpeed
         );
-        this.spawnParticle(
-          pPos,
-          pVel,
-          grinding ? 0.55 + Math.random() * 0.4 : 1.1 + Math.random() * (1.4 + braking * 1.2),
-          grinding ? 0.22 + Math.random() * 0.18 : 0.42 + Math.random() * 0.55
-        );
+        const diameter=clump?.05+Math.random()**2.64*.034:
+          chip?.0046+Math.random()**1.78*.023:ribbon?.095+Math.random()*.041:
+          .146+Math.random()**1.4*(.15+.24*backwash*bed);
+        this.spawnParticle(pPos,pVel,diameter,
+          chip ? .26+Math.random()*.36 : ribbon?.23+Math.random()*.15:.47+Math.random()*.48,age,tangent);
       }
 
-      if (grinding) {
-        this.wasOffSnow = true;
-      } else if (this.lastTrackPos.distanceTo(riderPos) > 0.72) {
-        this.lastTrackPos.copy(riderPos);
-        const curPos = riderPos.clone().add(new THREE.Vector3(0, 0.035, 0));
-        const curRight = right.clone();
-
-        // Break ribbon cleanly with degenerate zero-width vertices whenever landing after a jump/rail (ZERO floating midair bridge!)
-        if (this.wasOffSnow && this.trackPoints.length > 0) {
-          const prev = this.trackPoints[this.trackPoints.length - 1];
-          this.trackPoints.push({ pos: prev.pos.clone(), right: prev.right.clone(), isSki: prev.isSki, width: 0 });
-          this.trackPoints.push({ pos: curPos.clone(), right: curRight.clone(), isSki: style === 'ski', width: 0 });
-        }
-        this.wasOffSnow = false;
-
-        this.trackPoints.push({
-          pos: curPos,
-          right: curRight,
-          isSki: style === 'ski',
-          width: style === 'ski' ? 0.085 : 0.16 + Math.abs(edgeAngle) * 0.08,
-        });
-        while (this.trackPoints.length > TRACK_SEGMENTS) {
-          this.trackPoints.shift();
-        }
-        const n = this.trackPoints.length;
-        for (let i = 0; i < TRACK_SEGMENTS; i++) {
-          const tp = this.trackPoints[Math.min(i, Math.max(0, n - 1))];
-          if (!tp) continue;
-          const idx = i * 6;
-          if (tp.width <= 0.001) {
-            // Degenerate zero-area ribbon segment -> completely invisible across air gaps!
-            this.leftTrackPos[idx] = tp.pos.x;
-            this.leftTrackPos[idx + 1] = tp.pos.y;
-            this.leftTrackPos[idx + 2] = tp.pos.z;
-            this.leftTrackPos[idx + 3] = tp.pos.x;
-            this.leftTrackPos[idx + 4] = tp.pos.y;
-            this.leftTrackPos[idx + 5] = tp.pos.z;
-            this.rightTrackPos[idx] = tp.pos.x;
-            this.rightTrackPos[idx + 1] = tp.pos.y;
-            this.rightTrackPos[idx + 2] = tp.pos.z;
-            this.rightTrackPos[idx + 3] = tp.pos.x;
-            this.rightTrackPos[idx + 4] = tp.pos.y;
-            this.rightTrackPos[idx + 5] = tp.pos.z;
-          } else if (tp.isSki) {
-            // Two crisp parallel ski tracks spaced +-0.14m apart!
-            const off = 0.14;
-            const w = tp.width;
-            this.leftTrackPos[idx] = tp.pos.x + tp.right.x * (-off - w);
-            this.leftTrackPos[idx + 1] = tp.pos.y;
-            this.leftTrackPos[idx + 2] = tp.pos.z + tp.right.z * (-off - w);
-            this.leftTrackPos[idx + 3] = tp.pos.x + tp.right.x * (-off + w);
-            this.leftTrackPos[idx + 4] = tp.pos.y;
-            this.leftTrackPos[idx + 5] = tp.pos.z + tp.right.z * (-off + w);
-
-            this.rightTrackPos[idx] = tp.pos.x + tp.right.x * (off - w);
-            this.rightTrackPos[idx + 1] = tp.pos.y;
-            this.rightTrackPos[idx + 2] = tp.pos.z + tp.right.z * (off - w);
-            this.rightTrackPos[idx + 3] = tp.pos.x + tp.right.x * (off + w);
-            this.rightTrackPos[idx + 4] = tp.pos.y;
-            this.rightTrackPos[idx + 5] = tp.pos.z + tp.right.z * (off + w);
-          } else {
-            // Single sleek snowboard carved groove
-            const w = tp.width;
-            this.leftTrackPos[idx] = tp.pos.x - tp.right.x * w;
-            this.leftTrackPos[idx + 1] = tp.pos.y;
-            this.leftTrackPos[idx + 2] = tp.pos.z - tp.right.z * w;
-            this.leftTrackPos[idx + 3] = tp.pos.x + tp.right.x * w;
-            this.leftTrackPos[idx + 4] = tp.pos.y;
-            this.leftTrackPos[idx + 5] = tp.pos.z + tp.right.z * w;
-
-            // Collapse right track to zero width for snowboard
-            this.rightTrackPos[idx] = tp.pos.x;
-            this.rightTrackPos[idx + 1] = tp.pos.y;
-            this.rightTrackPos[idx + 2] = tp.pos.z;
-            this.rightTrackPos[idx + 3] = tp.pos.x;
-            this.rightTrackPos[idx + 4] = tp.pos.y;
-            this.rightTrackPos[idx + 5] = tp.pos.z;
-          }
-        }
-        const activeDrawIndices = Math.max(0, (n - 1) * 6);
-        this.leftTrackMesh.geometry.setDrawRange(0, activeDrawIndices);
-        this.rightTrackMesh.geometry.setDrawRange(0, activeDrawIndices);
-        (this.leftTrackMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-        (this.rightTrackMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-      }
-    } else if (skiModeActive && airborne) {
-      this.wasOffSnow = true;
+      if (grinding) this.tracks.break();
+      else this.tracks.stamp(riderPos, headingRad, style, Math.min(1, intensity),edgeAngle,leftSki,rightSki);
+    } else {
+      this.tracks.break();
     }
 
-    for (let i = 0; i < MAX_SPRAY; i++) {
-      if (this.sprayAges[i] < this.sprayLifetimes[i]) {
-        this.sprayAges[i] += safeDt;
-        const i3 = i * 3;
-        this.sprayVelocities[i3 + 1] -= 4.8 * safeDt;
-        this.sprayVelocities[i3] *= 0.96;
-        this.sprayVelocities[i3 + 2] *= 0.96;
-        this.sprayPositions[i3] += this.sprayVelocities[i3] * safeDt;
-        this.sprayPositions[i3 + 1] += this.sprayVelocities[i3 + 1] * safeDt;
-        this.sprayPositions[i3 + 2] += this.sprayVelocities[i3 + 2] * safeDt;
-      }
+    if(start!==this.sprayCursor){
+      if(this.sprayCursor<start){
+        this.spray.addUpdateRange(start*10,(MAX_SPRAY-start)*10);
+        if(this.sprayCursor)this.spray.addUpdateRange(0,this.sprayCursor*10);
+      } else this.spray.addUpdateRange(start*10,(this.sprayCursor-start)*10);
+      this.spray.needsUpdate=true;
+      this.uploadStart=this.sprayCursor;
     }
-    (this.sprayGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.sprayGeo.attributes.aAge as THREE.BufferAttribute).needsUpdate = true;
-    (this.sprayGeo.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
-    (this.sprayGeo.attributes.aLife as THREE.BufferAttribute).needsUpdate = true;
+    this.sprayGeo.setDrawRange(0,this.snowTime<this.lastExpiry?MAX_SPRAY:0);
 
+    if (!this.activeFlurryCount) return;
     const box = 90;
     const half = box * 0.5;
     for (let i = 0; i < this.activeFlurryCount; i++) {
@@ -427,12 +567,9 @@ export class SnowVFX {
       let dx = this.flurryPositions[i3] - cameraPos.x;
       let dy = this.flurryPositions[i3 + 1] - cameraPos.y;
       let dz = this.flurryPositions[i3 + 2] - cameraPos.z;
-      if (dx > half) dx -= box;
-      else if (dx < -half) dx += box;
-      if (dy > 24) dy -= 48;
-      else if (dy < -24) dy += 48;
-      if (dz > half) dz -= box;
-      else if (dz < -half) dz += box;
+      if (Math.abs(dx) > half) dx -= box * Math.round(dx/box);
+      if (Math.abs(dy) > 24) dy -= 48 * Math.round(dy/48);
+      if (Math.abs(dz) > half) dz -= box * Math.round(dz/box);
 
       this.flurryPositions[i3] = cameraPos.x + dx;
       this.flurryPositions[i3 + 1] = cameraPos.y + dy;

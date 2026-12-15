@@ -1,0 +1,30 @@
+{
+  "雪场": "多乐美地滑雪场",
+  "省区": "河北省 · 张家口市 · 崇礼区",
+  "数据时点": "2026-12-14T18:58:19Z",
+  "地图": "© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright",
+  "地形": "AWS Terrain Tiles · Terrarium Z14 (1025x1025) / Z11 56km · https://registry.opendata.aws/terrain-tiles/",
+  "雪道交叉核对": {
+    "OpenSkiMap_km": 7.48,
+    "OpenSkiMap_lifts": 4,
+    "SkiResort_info": null,
+    "官方或公开链接": [
+      "https://www.saibeiski.com/",
+      "http://www.duolemeidi.com.cn/"
+    ]
+  },
+  "离线气象": "Open-Meteo / Copernicus ERA5-Seamless 2023-2026 冬季(12-2月)历史气候均值",
+  "线路与环境计数": {
+    "trails": 9,
+    "lifts": {
+      "gondola": 1,
+      "chair_lift": 2,
+      "magic_carpet": 1
+    },
+    "buildings": 9,
+    "roads": 20,
+    "rivers": 3,
+    "landmarks": 9
+  },
+  "冬季落日方位": "西南偏西 (SW) 234.6° (40.83°N 球面天文模型)"
+}

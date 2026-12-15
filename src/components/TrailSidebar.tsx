@@ -96,7 +96,7 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
                   : 'text-white/50 border-transparent hover:text-white/80'
               }`}
             >
-              索道 · {lifts.length}
+              索道及魔毯 · {lifts.length}
             </button>
           </div>
           <button
@@ -178,7 +178,10 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
                     {active && (
                       <div className="mt-2 pl-4 space-y-2">
                         <p className={`text-[10.5px] text-white/70 leading-snug ${compact ? 'line-clamp-2' : 'leading-relaxed'}`}>
-                          {t.desc}
+                          {t.publishedGrade && <span className="text-sky-200">{t.publishedGrade} · </span>}
+                          {t.publishedLength ? `公布长度 ${t.publishedLength}m · 落差 ${t.publishedDrop}m` : t.desc}
+                          {t.widthSource && <span className="block">{t.widthSource === 'estimate' ? '估算道宽' :
+                            t.widthSource === 'historic report' ? '历史道宽' : '资料道宽'} {t.width}m · 上方为建模段数据</span>}
                         </p>
                         <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                           <button
@@ -232,6 +235,14 @@ export const TrailSidebar: React.FC<TrailSidebarProps> = ({
                         </>
                       )}
                     </div>
+                    {(lf.capacityHr || lf.publishedLength) && <div className="mt-1 text-[10px] text-sky-200/90">
+                      {lf.publishedLength && `资料长度 ${lf.publishedLength}m`}
+                      {lf.publishedDrop && ` · 落差 ${lf.publishedDrop}m`}
+                      {lf.capacityHr && <span className="block">运力 {lf.capacityHr} 人次/时
+                        {lf.equipmentSource && <a className="ml-2 underline" href={lf.equipmentSource}
+                          target="_blank" rel="noreferrer">来源 ↗</a>}
+                      </span>}
+                    </div>}
                   </div>
                   <button
                     onClick={() => {

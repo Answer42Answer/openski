@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RampBatch } from './RampBatch';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { TrailData } from '../types';
 import type { TerrainField } from './TerrainField';
@@ -89,6 +90,8 @@ export class TerrainParkSystem {
   public halfpipes: HalfpipeFeature[] = [];
   public rails: RailFeature[] = [];
   private loader = new GLTFLoader();
+  private surfaces: THREE.BufferGeometry[]=[];
+  public ramps?: RampBatch;
 
   constructor(private terrain: TerrainField) {}
 
@@ -118,7 +121,7 @@ export class TerrainParkSystem {
         : trails
             .filter(
               (t) =>
-                t.featured &&
+                !t.osmWays && t.featured &&
                 t.length > 850 &&
                 t.pisteType !== 'ski_jump' &&
                 t.pisteType !== 'snow_park' &&
@@ -274,6 +277,12 @@ export class TerrainParkSystem {
       }
     }
 
+    if(this.surfaces.length){
+      this.ramps=new RampBatch(this.surfaces,this.rampMaterial());
+      this.group.add(this.ramps.mesh);
+      this.surfaces.length=0;
+    }
+
     // Gently depress underlying coarse terrain mesh triangles strictly inside kicker & halfpipe interiors -> ZERO z-fighting!
     this.terrain.applyKickerUnderbedClearance((x, z) => this.getKickerDelta(x, z));
     if (this.halfpipes.length > 0) {
@@ -351,6 +360,11 @@ export class TerrainParkSystem {
       if (dy > best) best = dy;
     }
     return best;
+  }
+
+  intersects(x:number,z:number,r:number){
+    return this.halfpipes.some(h=>x+r>=h.minX&&x-r<=h.maxX&&z+r>=h.minZ&&z-r<=h.maxZ) ||
+      this.kickers.some(k=>Math.abs(x-k.cx)<=36+r&&Math.abs(z-k.cz)<=36+r);
   }
 
   public getWorldHeight(x: number, z: number, baseTerrainY: number): number {
@@ -935,6 +949,82 @@ export class TerrainParkSystem {
     return { onLip: false, launchTan: 0, kicker: null };
   }
 
+  private rampMaterial(){
+    const rampNormal = this.terrain.snowNormalMap ? this.terrain.snowNormalMap.clone() : null;
+    if (rampNormal) {
+      rampNormal.repeat.set(0.08, 0.08);
+      rampNormal.needsUpdate = true;
+    }
+
+    // SOLID OPAQUE MATTE GROOMED CORDUROY SNOW (roughness 0.86, zero plastic/ice sheen!)
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.0,
+      normalMap: rampNormal,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      transparent: false,
+      depthWrite: true,
+    });
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSunDir = this.terrain.shaderUniforms.uSunDir;
+      shader.uniforms.uSunColor = this.terrain.shaderUniforms.uSunColor;
+      shader.uniforms.uNightFactor = this.terrain.shaderUniforms.uNightFactor;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vKWorldPos;
+          varying vec3 vKWorldNorm;
+          varying vec2 vKLocalXZ;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vec4 kwp = modelMatrix * vec4(transformed, 1.0);
+          vKWorldPos = kwp.xyz;
+          vKWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+          vKLocalXZ = uv;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform vec3 uSunDir;
+          uniform vec3 uSunColor;
+          uniform float uNightFactor;
+          varying vec3 vKWorldPos;
+          varying vec3 vKWorldNorm;
+          varying vec2 vKLocalXZ;`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          // Matching groomed "面条雪" corduroy ribs running straight up the kicker takeoff & down the landing!
+          float kCamD = length(cameraPosition - vKWorldPos);
+          float kCordPhase = vKLocalXZ.x * 27.0;
+          float kCordAA = (1.0 - smoothstep(0.45, 1.65, fwidth(kCordPhase))) * (1.0 - smoothstep(10.0, 50.0, kCamD));
+          float kCordTone = mix(0.5, sin(kCordPhase) * 0.5 + 0.5, kCordAA);
+          diffuseColor.rgb *= mix(0.91, 1.05, kCordTone);`
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `// Match TerrainField's subtle golden backlit subsurface snow transmission + Night Park Stadium Floodlights!
+          vec3 kToCam = cameraPosition - vKWorldPos;
+          vec3 kViewDir = kToCam / max(length(kToCam), 0.001);
+          float kBacklit = pow(max(dot(-kViewDir, uSunDir), 0.0001), 5.0);
+          float kRim = pow(max(1.0 - max(dot(vKWorldNorm, kViewDir), 0.0), 0.0001), 3.0);
+          float kSSS = kBacklit * (0.20 + 0.60 * kRim) * (1.0 - uNightFactor * 0.85);
+          float kStadium = smoothstep(0.48, 0.95, uNightFactor);
+          vec3 kFlood = diffuseColor.rgb * vec3(0.96, 0.91, 0.82) * 0.68 * kStadium;
+          gl_FragColor.rgb = clamp(gl_FragColor.rgb + uSunColor * kSSS * 0.10 + kFlood, vec3(0.0), vec3(6.0));
+          #include <dithering_fragment>`
+        );
+    };
+
+    return mat;
+  }
+
   private createSmoothSnowKicker(k: KickerFeature): void {
     this.kickers.push(k);
 
@@ -1015,82 +1105,7 @@ export class TerrainParkSystem {
     geo.setIndex(indices);
     geo.computeVertexNormals();
 
-    const rampNormal = this.terrain.snowNormalMap ? this.terrain.snowNormalMap.clone() : null;
-    if (rampNormal) {
-      rampNormal.repeat.set(0.08, 0.08);
-      rampNormal.needsUpdate = true;
-    }
-
-    // SOLID OPAQUE MATTE GROOMED CORDUROY SNOW (roughness 0.86, zero plastic/ice sheen!)
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.0,
-      normalMap: rampNormal,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      transparent: false,
-      depthWrite: true,
-    });
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uSunDir = this.terrain.shaderUniforms.uSunDir;
-      shader.uniforms.uSunColor = this.terrain.shaderUniforms.uSunColor;
-      shader.uniforms.uNightFactor = this.terrain.shaderUniforms.uNightFactor;
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          varying vec3 vKWorldPos;
-          varying vec3 vKWorldNorm;
-          varying vec2 vKLocalXZ;`
-        )
-        .replace(
-          '#include <worldpos_vertex>',
-          `#include <worldpos_vertex>
-          vec4 kwp = modelMatrix * vec4(transformed, 1.0);
-          vKWorldPos = kwp.xyz;
-          vKWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
-          vKLocalXZ = uv;`
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          uniform vec3 uSunDir;
-          uniform vec3 uSunColor;
-          uniform float uNightFactor;
-          varying vec3 vKWorldPos;
-          varying vec3 vKWorldNorm;
-          varying vec2 vKLocalXZ;`
-        )
-        .replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-          // Matching groomed "面条雪" corduroy ribs running straight up the kicker takeoff & down the landing!
-          float kCamD = length(cameraPosition - vKWorldPos);
-          float kCordPhase = vKLocalXZ.x * 27.0;
-          float kCordAA = (1.0 - smoothstep(0.45, 1.65, fwidth(kCordPhase))) * (1.0 - smoothstep(10.0, 50.0, kCamD));
-          float kCordTone = mix(0.5, sin(kCordPhase) * 0.5 + 0.5, kCordAA);
-          diffuseColor.rgb *= mix(0.91, 1.05, kCordTone);`
-        )
-        .replace(
-          '#include <dithering_fragment>',
-          `// Match TerrainField's subtle golden backlit subsurface snow transmission + Night Park Stadium Floodlights!
-          vec3 kToCam = cameraPosition - vKWorldPos;
-          vec3 kViewDir = kToCam / max(length(kToCam), 0.001);
-          float kBacklit = pow(max(dot(-kViewDir, uSunDir), 0.0001), 5.0);
-          float kRim = pow(max(1.0 - max(dot(vKWorldNorm, kViewDir), 0.0), 0.0001), 3.0);
-          float kSSS = kBacklit * (0.20 + 0.60 * kRim) * (1.0 - uNightFactor * 0.85);
-          float kStadium = smoothstep(0.48, 0.95, uNightFactor);
-          vec3 kFlood = diffuseColor.rgb * vec3(0.96, 0.91, 0.82) * 0.68 * kStadium;
-          gl_FragColor.rgb = clamp(gl_FragColor.rgb + uSunColor * kSSS * 0.10 + kFlood, vec3(0.0), vec3(6.0));
-          #include <dithering_fragment>`
-        );
-    };
-
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.group.add(mesh);
+    this.surfaces.push(geo);
 
     // Tall crisp takeoff lip markers + blue landing zone flags seated flush on the snow berm (skip on mini rail entry rollers)
     if (k.kind !== 'roller') {

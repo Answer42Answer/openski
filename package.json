@@ -23,7 +23,8 @@
   "scripts": {
     "dev": "vite --port 5173 --host",
     "build": "tsc && vite build",
-    "preview": "vite preview --port 4173 --host"
+    "preview": "vite preview --port 4173 --host",
+    "test:render": "node scripts/verify_rendering.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

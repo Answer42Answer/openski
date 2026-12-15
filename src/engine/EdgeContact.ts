@@ -1,0 +1,74 @@
+import * as THREE from 'three';
+import type { TerrainField } from './TerrainField';
+
+type Surface = Pick<TerrainField,'getHeight'>;
+
+/** Contact samples in the actual binding frame, including the rise at the
+ * ends. Keep the lowest vertex of each rail at each longitudinal station. */
+export class EdgeContact {
+  private readonly rails:{part:THREE.Mesh,points:Float32Array}[]=[];
+  private readonly world=new THREE.Vector3();
+  add(part:THREE.Mesh) {
+    const pos=part.geometry.attributes.position;
+    const points=new Map<number,THREE.Vector3>();
+    for(let i=0;i<pos.count;i++){
+      const y=pos.getY(i), x=pos.getX(i), z=pos.getZ(i);
+      if(y>.044)continue;
+      const key=Math.round(z*10000)*2+(x>0?1:0);
+      const last=points.get(key);
+      if(!last || y<last.y || (last.y===y&&Math.abs(x)>Math.abs(last.x)))
+        points.set(key,new THREE.Vector3(x,y,z));
+    }
+    const flat=new Float32Array(points.size*3);
+    let k=0;
+    for(const p of points.values()){p.toArray(flat,k);k+=3;}
+    this.rails.push({part,points:flat});
+  }
+
+  clearance(ground:Surface) {
+    let min=Infinity;
+    const p=this.world;
+    for(const {part,points} of this.rails){
+      part.updateWorldMatrix(true,false);
+      for(let i=0;i<points.length;i+=3){
+        p.fromArray(points,i).applyMatrix4(part.matrixWorld);
+        min=Math.min(min,p.y-ground.getHeight(p.x,p.z));
+      }
+    }
+    return min;
+  }
+}
+
+/** Vertical curvature load in m/s² along the actual path, including skids.
+ * A sample on either side of the boot spans at least the running length.
+ * Extend that span with speed to account for the reaction time of the legs.
+ * Constant grade (even under acceleration) produces no bump impulse. */
+export function surfaceLoad(ground:Surface,x:number,z:number,y:number,vx:number,vz:number) {
+  const speed2=vx*vx+vz*vz;
+  if(speed2<.04)return 0;
+  const seconds2=.066*.066+.82*.82/speed2;
+  const t=Math.sqrt(seconds2),dx=vx*t,dz=vz*t;
+  const rise=ground.getHeight(x+dx,z+dz)+ground.getHeight(x-dx,z-dz)-2*y;
+  return rise/seconds2;
+}
+
+/** Convert suspension load to an angular target for the leg spring.
+ * The knee can absorb more travel into a trough than it can release
+ * over a crest. A smooth stop avoids a sudden halt in the upper body. */
+export function legTravel(load:number,stance:number) {
+  const room=load>0?.54:Math.max(.015,.82*(stance-.048));
+  const d=.067*load;
+  return d*room/Math.sqrt(room*room+d*d);
+}
+
+/** Fit a support plane over the running length rather than lagging a
+ * point normal at a DEM triangle boundary. Keep all motion in world metres. */
+export function supportNormal(ground:Surface,x:number,z:number,heading:number,out:THREE.Vector3) {
+  const c=Math.cos(heading),s=Math.sin(heading);
+  const length=.626, width=.197;
+  const dx=c*width,dz=-s*width,bx=s*length,bz=c*length;
+  const a=ground.getHeight(x-dx-bx,z-dz-bz), b=ground.getHeight(x+dx-bx,z+dz-bz);
+  const d=ground.getHeight(x-dx+bx,z-dz+bz), e=ground.getHeight(x+dx+bx,z+dz+bz);
+  const lateral=(a+d-b-e)/4/width, back=(a+b-d-e)/4/length;
+  return out.set(c*lateral+s*back,1,-s*lateral+c*back).normalize();
+}

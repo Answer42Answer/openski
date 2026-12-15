@@ -1,3 +1,5 @@
+import { landmarkViews } from './engine/LandmarkViews';
+import { vibrationAvailable, vibrationEnabled } from './engine/RideFeedback';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
@@ -49,6 +51,7 @@ import type {
   WeatherMode,
 } from './types';
 import { DIFFICULTY_INFO } from './types';
+import { loadQuality, saveQuality, QUALITY_LABELS, type QualityMode } from './engine/Quality';
 import { installDebugBridge } from './utils/debugBridge';
 import { TopBar } from './components/TopBar';
 import { TrailSidebar } from './components/TrailSidebar';
@@ -161,6 +164,8 @@ export function App() {
   const [heatmap, setHeatmap] = useState(false);
   const [goggleRim, setGoggleRim] = useState(false);
   const [ambientOcclusion, setAmbientOcclusion] = useState(true);
+  const [quality, setQuality] = useState(loadQuality);
+  const [feedback, setFeedback] = useState(vibrationEnabled);
   const [bgmTrackId, setBgmTrackId] = useState<BgmTrackId>('sunset_dreams');
   const [muted, setMuted] = useState(false);
   const [autoCruise, setAutoCruise] = useState(false);
@@ -174,6 +179,9 @@ export function App() {
   const [telemetry, setTelemetry] = useState<SkiTelemetry>(INITIAL_TELEMETRY);
   const [previewInfo, setPreviewInfo] = useState<PreviewPointInfo>(INITIAL_PREVIEW);
   const [focalMm, setFocalMm] = useState<24 | 35 | 50>(35);
+  const views = landmarkViews[activeResortMeta?.id ?? ''];
+  const [sight, setSight] = useState('');
+  const [showPins, setShowPins] = useState(true);
   const [pins, setPins] = useState<ScreenPin[]>([]);
 
   const getSharedAudio = useCallback((): AlpineAudio => {
@@ -290,6 +298,7 @@ export function App() {
         setDrawerOpen((v) => !v);
       } else if (e.code === 'KeyM') {
         setMode('overview');
+        setSight('');
         engine?.enterOverviewMode();
       }
     };
@@ -307,6 +316,12 @@ export function App() {
             onLoaded: (data) => {
               if (disposed) return;
               setResort(data);
+              const sight = views?.find(v => v[0] === q.get('landmark') && q.get('resort') === activeResortMeta.id);
+              setSight('');
+              if (sight && q.get('autostart') !== '1') {
+                created.focusLandmark(sight);
+                setSight(sight[0]);
+              }
               setChallengeDefs(created.challenges.getDefinitions());
               const def =
                 data.trails.find((t) => t.name === '金光大道') ||
@@ -330,7 +345,11 @@ export function App() {
               const qStyle = q.get('style') as RideStyle | null;
               if (qStyle) created.setRideStyle(qStyle);
               const qWeather = q.get('weather') as WeatherMode | null;
-              if (qWeather) created.setWeatherMode(qWeather);
+              if (qTod) setTimeOfDay(qTod);
+              if (qWeather) {
+                setWeatherMode(qWeather);
+                created.setWeatherMode(qWeather);
+              }
               if (q.get('autostart') === '1') {
                 const qTrail = q.get('trail');
                 const trail = qTrail ? data.trails.find((t) => t.name === qTrail || t.id === qTrail) : def;
@@ -347,7 +366,7 @@ export function App() {
             },
             onTelemetry: (t) => setTelemetry(t),
             onPinsUpdate: (p) => setPins(p),
-            onTrailClicked: (t) => setSelectedTrail(t),
+            onTrailClicked: (t) => { setSight(''); setSelectedTrail(t); },
             onPreviewUpdate: (info) => setPreviewInfo(info),
             onAutoCruiseChange: (active) => setAutoCruise(active),
             onTechniqueChange: (tech) => setTechnique(tech),
@@ -362,6 +381,7 @@ export function App() {
             onCrowdReportUpdate: (rep) => setCrowdReport(rep),
             onBgmTrackChange: (tid) => setBgmTrackId(tid),
             onModeAutoChange: (nextM) => {
+              setSight('');
               setMode(nextM);
               setDrawerOpen(false);
             },
@@ -405,6 +425,19 @@ export function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, activeResortMeta?.id]);
+
+  const [renderStatus, setRenderStatus] = useState('');
+  useEffect(() => {
+    if (!drawerOpen || loading) return;
+    const update = () => {
+      const q = engineRef.current?.quality;
+      if (q) setRenderStatus([q.mode === 'auto' ? '当前' + QUALITY_LABELS[q.tier] : '',
+        q.fps ? q.fps + ' FPS' : ''].filter(Boolean).join(' · '));
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [drawerOpen, loading, quality]);
 
   // Authoritative sync: guarantees TopBar Ski/Board button & Outfit NEVER drift out of sync with live 3D rig
   useEffect(() => {
@@ -472,6 +505,7 @@ export function App() {
   const handleModeChange = (nextMode: SimMode) => {
     const eng = engineRef.current;
     if (!eng) return;
+    setSight('');
     setMode(nextMode);
     setDrawerOpen(false);
     setWardrobeOpen(false);
@@ -489,8 +523,20 @@ export function App() {
     }
   };
 
+  const selectSight = (key:string) => {
+    const view = views?.find(v => v[0] === key);
+    setSight(view?.[0] ?? '');
+    if (view) engineRef.current?.focusLandmark(view);
+    else engineRef.current?.enterOverviewMode();
+  };
+  const stepSight = (delta:number) => {
+    const i=views.findIndex(v=>v[0]===sight);
+    selectSight(views[(i+delta+views.length)%views.length][0]);
+  };
+
   const handleSelectTrail = (t: TrailData) => {
     setSelectedTrail(t);
+    setSight('');
     engineRef.current?.selectTrail(t, true);
   };
 
@@ -609,30 +655,35 @@ export function App() {
       {/* Suppress ALL game UI & loading overlays when in mobile portrait — show ONLY pure LandscapeGuard */}
       {!viewport.isPortraitBlocked && (
         <>
-          {/* Minimalist Topographic 3D Landmark Callouts (Overview Mode Only) */}
-      {!loading && mode === 'overview' && (
+      {!loading && mode === 'overview' && !sight && showPins && (
         <div className="fixed inset-0 pointer-events-none z-10 overflow-hidden">
-          {pins.map(
-            (pin) =>
-              pin.visible && (
-                <div
-                  key={pin.id}
-                  style={{ transform: `translate(${pin.x}px, ${pin.y}px)` }}
-                  className="absolute -translate-x-1/2 -translate-y-full flex flex-col items-center"
-                >
-                  <div
-                    style={{ backgroundColor: 'rgba(10, 12, 16, 0.90)' }}
-                    className="backdrop-blur-sm border border-white/30 shadow-lg px-2.5 py-1 text-[10px] font-semibold tracking-wider whitespace-nowrap flex items-center gap-1.5 text-white"
-                  >
-                    {pin.kind === 'summit_lodge' && <span className="w-1.5 h-1.5 bg-[#e63b2e]" />}
-                    <span>{pin.name}</span>
-                    <span className="font-mono text-white/65">{pin.sub}</span>
-                  </div>
-                  <div className="w-px h-5 bg-[#0a0c10]/80 border-l border-white/75" />
-                  <div className="w-1.5 h-1.5 bg-[#e63b2e] border border-white rotate-45 -mt-0.5" />
-                </div>
-              )
-          )}
+          <svg className="absolute inset-0 w-full h-full" aria-hidden="true">
+            {pins.map(p => (
+              <g key={p.id} stroke="white">
+                <path d={`M${p.x} ${p.y}l${p.dx} ${p.dy}`} stroke="#11283c" strokeWidth="3" opacity=".55" />
+                <path d={`M${p.x} ${p.y}l${p.dx} ${p.dy}`} />
+                <circle cx={p.x} cy={p.y} r="3" fill={p.trail ? DIFFICULTY_INFO[p.trail.difficulty].color : '#fcbb52'} />
+              </g>
+            ))}
+          </svg>
+          {pins.map(({id,name,sub,trail,x,y,dx,dy}) => {
+            const active = !!trail && selectedTrail?.id === trail.id;
+            const style = {transform: `translate3d(${x+dx}px,${y+dy}px,0) translate(-50%,-50%)`};
+            const box = 'absolute left-0 top-0 flex gap-1.5 items-center whitespace-nowrap px-2 py-1 text-[11px] font-semibold shadow-md border rounded-sm ';
+            return trail ? (
+              <button key={id} type="button" data-tag={id} style={style} aria-pressed={active}
+                onClick={() => handleSelectTrail(trail)}
+                className={box + 'pointer-events-auto hover:border-white ' +
+                  (active ? 'bg-white text-slate-950 border-white' : 'bg-slate-950/85 text-white border-white/40')}>
+                <i className="w-2 h-2 rotate-45 border border-white/50" style={{background:DIFFICULTY_INFO[trail.difficulty].color}}/>
+                {name}
+              </button>
+            ) : (
+              <div key={id} data-tag={id} style={style} className={box+'bg-[#182a3a]/90 border-amber-200/60 text-amber-100'}>
+                {name}{sub && <span className="font-mono text-[10px] text-white/80">{sub}</span>}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -826,7 +877,7 @@ export function App() {
       )}
 
       {/* Compact Live Resort Weather (Temp + %RH Humidity + Snow Quality) + Daily Crowd Strip (Overview Mode Top-Center) */}
-      {!loading && mode === 'overview' && weatherInfo && crowdReport && (
+      {!loading && mode === 'overview' && !sight && weatherInfo && crowdReport && (
         viewport.isCompactLandscape ? (
           <button
             type="button"
@@ -1085,6 +1136,41 @@ export function App() {
             <span>返回 3D 全国滑雪场版图 · 切换雪场</span>
           </button>
 
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] text-white/60">
+              <span>画质</span>
+              <span className="tabular-nums">{renderStatus}</span>
+            </div>
+            <div role="group" aria-label="画质" className="grid grid-cols-5 gap-1">
+              {(Object.keys(QUALITY_LABELS) as QualityMode[]).map(value => (
+                <button
+                  type="button"
+                  key={value}
+                  aria-pressed={value === quality}
+                  className={`py-2 text-[11px] font-semibold ${value === quality ? 'game-btn-active' : 'game-btn'}`}
+                  onClick={() => {
+                    engineRef.current?.setQuality(value);
+                    setQuality(value);
+                    saveQuality(value);
+                  }}
+                >
+                  {QUALITY_LABELS[value]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {vibrationAvailable() && (
+            <button type="button" aria-pressed={feedback}
+              className={`w-full py-2 text-[11px] font-semibold ${feedback ? 'game-btn-active' : 'game-btn'}`}
+              onClick={() => {
+                engineRef.current?.feedback.setEnabled(!feedback);
+                setFeedback(!feedback);
+              }}>
+              滑行触感 · {feedback ? '已开启' : '已关闭'}
+            </button>
+          )}
+
           {/* Time of Day */}
           <div className="space-y-1.5">
             <div className="text-[10px] font-mono tracking-widest text-white/50 uppercase">时段与真实太阳高度角</div>
@@ -1232,21 +1318,23 @@ export function App() {
                 {heatmap ? 'ON' : 'OFF'}
               </button>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-white/80">环境光遮蔽 (GTAO)</span>
-              <button
-                onClick={() => {
-                  const next = !ambientOcclusion;
-                  setAmbientOcclusion(next);
-                  engineRef.current?.setAmbientOcclusion(next);
-                }}
-                className={`px-3 py-1 text-[10px] font-mono font-bold transition ${
-                  ambientOcclusion ? 'bg-white text-[#0a0c10]' : 'game-btn'
-                }`}
-              >
-                {ambientOcclusion ? 'ON' : 'OFF'}
-              </button>
-            </div>
+            {engineRef.current?.quality.ao && (
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-white/80">环境光遮蔽 (GTAO)</span>
+                <button
+                  onClick={() => {
+                    const next = !ambientOcclusion;
+                    setAmbientOcclusion(next);
+                    engineRef.current?.setAmbientOcclusion(next);
+                  }}
+                  className={`px-3 py-1 text-[10px] font-mono font-bold transition ${
+                    ambientOcclusion ? 'bg-white text-[#0a0c10]' : 'game-btn'
+                  }`}
+                >
+                  {ambientOcclusion ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            )}
             <div className="flex items-center justify-between">
               <span className="text-[11px] text-white/80">第一人称雪镜边框</span>
               <button
@@ -1375,7 +1463,7 @@ export function App() {
       {/* Overview Mode: Left Tactical Trail Roster + Bottom Minimal Action Bar */}
       {!loading && resort && mode === 'overview' && (
         <>
-          <TrailSidebar
+          {!sight && <TrailSidebar
             trails={resort.trails}
             lifts={resort.lifts}
             selectedTrail={selectedTrail}
@@ -1384,7 +1472,7 @@ export function App() {
             onPreviewTrail={handlePreviewTrail}
             onSkiTrail={handleSkiTrail}
             onRideLift={(liftId) => handleRideLift(liftId)}
-          />
+          />}
 
           {selectedTrail && (
             <div
@@ -1394,7 +1482,8 @@ export function App() {
                   : 'bottom-5 px-4 py-2.5 gap-4'
               } left-1/2 -translate-x-1/2 z-20 game-panel flex items-center pointer-events-auto whitespace-nowrap`}
             >
-              <div className="text-xs flex items-center gap-2 min-w-0">
+              {sight ? <button className="game-btn px-3 py-1.5 text-xs" onClick={()=>stepSight(-1)} aria-label="上一处地标">‹ 上一处</button>
+                : <div className="text-xs flex items-center gap-2 min-w-0 overflow-hidden">
                 <span
                   className={`w-2 h-2 rotate-45 shrink-0 ${
                     selectedTrail.difficulty === 'expert' ? 'border border-white/85' : ''
@@ -1404,11 +1493,22 @@ export function App() {
                 <span className="font-bold tracking-wider text-white truncate max-w-[140px] md:max-w-none">
                   {selectedTrail.name}
                 </span>
-                <span className="font-mono text-[10.5px] text-white/55 hidden sm:inline">
+                <span className="font-mono text-[10.5px] text-white/55 hidden lg:inline">
                   {selectedTrail.length}M · DROP {selectedTrail.verticalDrop}M · MAX {selectedTrail.maxSlope}°
                 </span>
-              </div>
-              <button
+              </div>}
+              {views && <select aria-label="地标近景" value={sight} className="game-btn px-2 py-1.5 text-[11px] cursor-pointer max-w-[126px]"
+                onChange={e => selectSight(e.target.value)}>
+                <option value="" className="text-black">{sight ? '返回全景' : '地标近景'}</option>
+                {views.map(([key,name]) => <option value={key} key={key} className="text-black">{name}</option>)}
+              </select>}
+              {sight ? <>
+                <button className="game-btn px-3 py-1.5 text-xs" onClick={()=>stepSight(1)} aria-label="下一处地标">下一处 ›</button>
+                <button className="game-btn px-2 py-1.5 text-[11px]" onClick={() => handleModeChange('overview')}>返回全景</button>
+              </>
+                : <button type="button" aria-pressed={showPins} onClick={() => setShowPins(!showPins)}
+                className="game-btn px-2 py-1.5 text-[11px]">{showPins ? '隐藏标注' : '显示标注'}</button>}
+              {!sight && <><button
                 type="button"
                 onClick={() => handlePreviewTrail(selectedTrail)}
                 className={`game-btn ${viewport.isCompactLandscape ? 'px-2.5 py-1.5 text-[10.5px]' : 'px-3 py-1.5 text-[11px]'} font-semibold flex items-center gap-1`}
@@ -1423,7 +1523,7 @@ export function App() {
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>开始滑降</span>
-              </button>
+              </button></>}
             </div>
           )}
         </>
@@ -1592,7 +1692,7 @@ export function App() {
       )}
 
       {/* Dynamic Topographic Minimap (Hidden in Ski mode on touch devices so top-right speedometer stays spacious!) */}
-      {!loading && resort && !drawerOpen && !wardrobeOpen && mode !== 'gondola' && !(mode === 'ski' && touchControlsActive) && (
+      {!loading && resort && !(sight && mode === 'overview') && !drawerOpen && !wardrobeOpen && mode !== 'gondola' && !(mode === 'ski' && touchControlsActive) && (
         <Minimap
           trails={resort.trails}
           selectedTrailId={selectedTrail?.id ?? null}

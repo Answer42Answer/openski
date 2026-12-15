@@ -687,4 +687,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    if sys.argv[1:] == ["--northeast"]:
+        from verify_northeast import verify
+        verify(load_dem)
+    else:
+        main()

@@ -1,35 +1,35 @@
 #!/usr/bin/env python3
 """
-Build real-data 3D Japan Winter Satellite Relief Map assets for OpenSki:
+Build ULTRA-HD real-data 3D Japan Winter Satellite Relief Map assets for OpenSki:
   - public/data/japan_relief_meta.json
-  - public/data/japan_relief_dem_512.bin    (512x448 uint16 AWS Terrarium Z6 real elevation DEM)
-  - public/data/japan_relief_albedo.webp    (1536x1344 bright NASA/Esri winter satellite + MODIS Jan 2024 snow)
-  - public/data/japan_relief_mask_2k.png    (2048x1792 antialiased Natural Earth 50m Japan archipelago cutout mask)
-  - public/data/japan_outer_border.json     (Vector coastline segments for architectural 3D pedestal skirt)
+  - public/data/japan_relief_dem_512.bin    (1024x896 uint16 AWS Terrarium Z8 real elevation DEM -> 4x sharper!)
+  - public/data/japan_relief_albedo.webp    (2560x2240 Esri World Imagery Z8 + NASA MODIS Jan 2024 winter snow -> 16x sharper!)
+  - public/data/japan_relief_mask_2k.png    (2048x1792 supersampled Natural Earth 10m Japan archipelago cutout mask)
+  - public/data/japan_outer_border.json     (Natural Earth 10m coastline skirt segments + 47 Japanese prefecture borders!)
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
 import json
-import math
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance
 import requests
 
 ROOT = Path(__file__).resolve().parent.parent
-RAW_DIR = ROOT / "raw_data/japan/relief_tiles"
+RAW_DIR = ROOT / "raw_data/japan/relief_tiles_hd"
+NE10_DIR = ROOT / "raw_data/earth"
 RAW_DIR.mkdir(parents=True, exist_ok=True)
+NE10_DIR.mkdir(parents=True, exist_ok=True)
 OUT_DIR = ROOT / "public/data"
 
 LON_MIN, LON_MAX = 128.0, 146.5
 LAT_MIN, LAT_MAX = 30.0, 46.0
-DEM_W, DEM_H = 512, 448
-ALB_W, ALB_H = 1536, 1344
+DEM_W, DEM_H = 1024, 896
+ALB_W, ALB_H = 2560, 2240
 MASK_W, MASK_H = 2048, 1792
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "OpenSki-JapanRelief/1.0"})
+SESSION.headers.update({"User-Agent": "OpenSki-JapanReliefHD/2.0"})
 
 
 def lonlat_to_merc_px(lon, lat, z):
@@ -48,9 +48,28 @@ def download_tile(kind: str, z: int, x: int, y: int) -> Path:
         url = f"https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
     else:
         url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-    r = SESSION.get(url, timeout=30)
+    for attempt in range(3):
+        try:
+            r = SESSION.get(url, timeout=30)
+            r.raise_for_status()
+            p.write_bytes(r.content)
+            return p
+        except Exception:
+            if attempt == 2:
+                raise
+    return p
+
+
+def download_ne10(filename: str, url: str) -> Path:
+    p = NE10_DIR / filename
+    if p.exists() and p.stat().st_size > 50_000:
+        print(f"  [cache] {filename} ({p.stat().st_size:,}B)")
+        return p
+    print(f"  [fetch] {filename} <- {url}")
+    r = SESSION.get(url, timeout=90)
     r.raise_for_status()
     p.write_bytes(r.content)
+    print(f"  [saved] {filename} ({p.stat().st_size:,}B)")
     return p
 
 
@@ -60,7 +79,8 @@ def sample_mercator_mosaic(kind: str, z: int, out_w: int, out_h: int):
     tx0, tx1 = int(x0 // 256), int(x1 // 256)
     ty0, ty1 = int(y1 // 256), int(y0 // 256)
     tasks = [(kind, z, tx, ty) for tx in range(tx0, tx1 + 1) for ty in range(ty0, ty1 + 1)]
-    with ThreadPoolExecutor(max_workers=10) as ex:
+    print(f"  [{kind}] Z{z}: {len(tasks)} tiles ({tx1-tx0+1}x{ty1-ty0+1})...", flush=True)
+    with ThreadPoolExecutor(max_workers=14) as ex:
         paths = list(ex.map(lambda t: download_tile(*t), tasks))
     gw = (tx1 - tx0 + 1) * 256
     gh = (ty1 - ty0 + 1) * 256
@@ -104,9 +124,43 @@ def sample_mercator_mosaic(kind: str, z: int, out_w: int, out_h: int):
         return out / 255.0
 
 
+def rdp_simplify(pts, eps: float):
+    if len(pts) <= 3:
+        return pts
+    keep = [False] * len(pts)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(pts) - 1)]
+    eps2 = eps * eps
+    while stack:
+        s, e = stack.pop()
+        if e - s <= 1:
+            continue
+        x1, y1 = pts[s]
+        x2, y2 = pts[e]
+        dx, dy = x2 - x1, y2 - y1
+        denom = dx * dx + dy * dy
+        max_d2 = -1.0
+        idx = -1
+        for i in range(s + 1, e):
+            px, py = pts[i]
+            if denom < 1e-12:
+                d2 = (px - x1) ** 2 + (py - y1) ** 2
+            else:
+                t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / denom))
+                d2 = (px - (x1 + t * dx)) ** 2 + (py - (y1 + t * dy)) ** 2
+            if d2 > max_d2:
+                max_d2 = d2
+                idx = i
+        if max_d2 > eps2 and idx != -1:
+            keep[idx] = True
+            stack.append((s, idx))
+            stack.append((idx, e))
+    return [pts[i] for i in range(len(pts)) if keep[i]]
+
+
 def build_japan_relief():
-    print("1. Sampling real AWS Terrarium Z6 DEM for Japan archipelago...")
-    dem = sample_mercator_mosaic("dem", 6, DEM_W, DEM_H)
+    print("1. Sampling ULTRA-HD AWS Terrarium Z8 DEM (1024x896) for Japan archipelago...")
+    dem = sample_mercator_mosaic("dem", 8, DEM_W, DEM_H)
     max_elev = float(max(3800.0, dem.max()))
     u16 = np.rint(np.clip(dem / max_elev * 65535.0, 0, 65535)).astype("<u2")
     u16.tofile(OUT_DIR / "japan_relief_dem_512.bin")
@@ -122,12 +176,11 @@ def build_japan_relief():
         "maxElev": round(max_elev, 1),
     }
     (OUT_DIR / "japan_relief_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    print(f"  Wrote japan_relief_dem_512.bin (maxElev={dem.max():.1f}m, size={(OUT_DIR/'japan_relief_dem_512.bin').stat().st_size:,}B)")
+    print(f"  Wrote japan_relief_dem_512.bin ({DEM_W}x{DEM_H}, maxElev={dem.max():.1f}m, {(OUT_DIR/'japan_relief_dem_512.bin').stat().st_size:,}B)")
 
-    print("2. Sampling Esri World Imagery Z6 + real NASA MODIS Jan 2024 winter snow for Japan albedo...")
-    sat = sample_mercator_mosaic("sat", 6, ALB_W, ALB_H)
+    print("2. Sampling ULTRA-HD Esri World Imagery Z8 (2560x2240) + NASA MODIS winter snow + Z8 hillshade...")
+    sat = sample_mercator_mosaic("sat", 8, ALB_W, ALB_H)
 
-    # Blend real NASA MODIS Jan 2024 snowpack from our cached earth_relief.webp B-channel!
     earth_rel = np.asarray(Image.open(OUT_DIR / "earth/earth_relief.webp").convert("RGB"), dtype=np.float32) / 255.0
     eh, ew = earth_rel.shape[:2]
     lons = np.linspace(LON_MIN, LON_MAX, ALB_W)
@@ -137,47 +190,56 @@ def build_japan_relief():
     eyg, exg = np.meshgrid(ey, ex, indexing="ij")
     snow_modis = earth_rel[eyg.astype(np.int32), exg.astype(np.int32), 2]
 
-    # Upsample DEM to ALB size for crisp alpine snowline & topographic hillshade
     RESAMPLE_BIL = getattr(Image, "Resampling", Image).BILINEAR
     dem_alb = np.asarray(Image.fromarray(dem).resize((ALB_W, ALB_H), RESAMPLE_BIL), dtype=np.float32)
-    gy, gx = np.gradient(dem_alb, 1100.0)
-    hillshade = np.clip(0.94 + (-gx * 0.55 - gy * 0.45), 0.72, 1.12)[..., None]
+    # Crisp fine-scale alpine topographic hillshade from Z8 DEM so every ridge, volcano & valley pops cleanly!
+    gy, gx = np.gradient(dem_alb, 700.0)
+    slope = np.hypot(gx, gy)
+    hillshade = np.clip(0.92 + (-gx * 0.62 - gy * 0.50), 0.64, 1.16)[..., None]
 
-    # Realistic deep winter snow cover across Hokkaido, Japanese Alps (Nagano/Niigata), and Tohoku mountain spine!
+    # Natural alpine snow distribution: preserves dark rocky steep ridges & green coastal valleys while blanketing snowfields!
     lat_grid = lats[:, None]
-    north_winter = np.clip((lat_grid - 35.2) / 6.5, 0.0, 1.0)
-    elev_snow = np.clip((dem_alb - 550.0 + north_winter * 520.0) / 620.0, 0.0, 1.0)
-    snow_blend = np.clip(np.maximum(snow_modis * 0.92, elev_snow * 0.88), 0.0, 0.94)
+    north_winter = np.clip((lat_grid - 35.4) / 6.8, 0.0, 1.0)
+    elev_snow = np.clip((dem_alb - 580.0 + north_winter * 560.0) / 600.0, 0.0, 1.0)
+    steep_rock_breakup = np.clip(1.0 - (slope - 0.35) * 0.9, 0.55, 1.0)
+    snow_blend = np.clip(np.maximum(snow_modis * 0.86, elev_snow * 0.88) * steep_rock_breakup, 0.0, 0.90)
 
-    sat_bright = np.power(np.clip(sat, 0.0, 1.0), 0.78) * 1.10
-    snow_col = np.array([0.94, 0.97, 1.00], dtype=np.float32) * hillshade
+    # Keep rich satellite texture detail visible underneath the winter snow!
+    sat_bright = np.power(np.clip(sat, 0.0, 1.0), 0.78) * 1.08 * np.clip(hillshade, 0.82, 1.12)
+    snow_col = np.array([0.93, 0.965, 1.00], dtype=np.float32) * hillshade
     winter_sat = sat_bright * (1.0 - snow_blend[..., None]) + np.clip(snow_col, 0.0, 1.0) * snow_blend[..., None]
     albedo_img = Image.fromarray(np.clip(winter_sat * 255.0, 0, 255).astype(np.uint8), mode="RGB")
-    albedo_img = ImageEnhance.Contrast(albedo_img).enhance(1.06)
-    albedo_img.save(OUT_DIR / "japan_relief_albedo.webp", format="WEBP", quality=86, method=5)
-    print(f"  Wrote japan_relief_albedo.webp ({(OUT_DIR/'japan_relief_albedo.webp').stat().st_size:,}B)")
+    albedo_img = ImageEnhance.Contrast(albedo_img).enhance(1.08)
+    albedo_img = ImageEnhance.Sharpness(albedo_img).enhance(1.22)
+    albedo_img.save(OUT_DIR / "japan_relief_albedo.webp", format="WEBP", quality=88, method=5)
+    print(f"  Wrote japan_relief_albedo.webp ({ALB_W}x{ALB_H}, {(OUT_DIR/'japan_relief_albedo.webp').stat().st_size:,}B)")
 
-    print("3. Building 2K antialiased vector coastline mask & outer pedestal skirt from Natural Earth 50m JPN...")
-    ne_path = ROOT / "raw_data/earth/ne_50m_countries.geojson"
-    ne = json.loads(ne_path.read_text(encoding="utf-8"))
-    jpn_rings = []
-    for feat in ne.get("features", []):
+    print("3. Fetching Natural Earth 10m Japan coastlines & 47 Prefecture borders...")
+    ne10_states = download_ne10(
+        "ne_10m_admin_1_states_provinces.geojson",
+        "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_1_states_provinces.geojson",
+    )
+    states_data = json.loads(ne10_states.read_text(encoding="utf-8"))
+
+    pref_rings = []
+    for feat in states_data.get("features", []):
         props = feat.get("properties", {})
-        iso = props.get("ISO_A3") or props.get("ADM0_A3") or ""
-        if iso != "JPN":
+        if props.get("adm0_a3") != "JPN" and props.get("iso_a2") != "JP":
             continue
-        geom = feat["geometry"]
+        geom = feat.get("geometry")
+        if not geom:
+            continue
         polys = [geom["coordinates"][0]] if geom["type"] == "Polygon" else [p[0] for p in geom["coordinates"]]
         for ring in polys:
-            # Keep islands inside our bounding box
             if any(LON_MIN <= pt[0] <= LON_MAX and LAT_MIN <= pt[1] <= LAT_MAX for pt in ring):
-                jpn_rings.append(ring)
+                pref_rings.append(ring)
 
-    # Supersampled 2x mask for silky-smooth fwidth() GPU cutout
+    # Also grab ultra-crisp 10m outer coastline from the union of all JPN prefecture polygons!
     mask_ss = Image.new("L", (MASK_W * 2, MASK_H * 2), 0)
     mdraw = ImageDraw.Draw(mask_ss)
-    segments = []
-    for ring in jpn_rings:
+    outer_segments = []
+    pref_segments = []
+    for ring in pref_rings:
         pts_px = [
             ((pt[0] - LON_MIN) / (LON_MAX - LON_MIN) * (MASK_W * 2 - 1),
              (LAT_MAX - pt[1]) / (LAT_MAX - LAT_MIN) * (MASK_H * 2 - 1))
@@ -185,22 +247,53 @@ def build_japan_relief():
         ]
         if len(pts_px) >= 3:
             mdraw.polygon(pts_px, fill=255)
-        for i in range(len(ring) - 1):
-            lo0, la0 = ring[i]
-            lo1, la1 = ring[i + 1]
+        simp = rdp_simplify(ring, 0.018)
+        for i in range(len(simp) - 1):
+            lo0, la0 = simp[i]
+            lo1, la1 = simp[i + 1]
             if (LON_MIN <= lo0 <= LON_MAX and LAT_MIN <= la0 <= LAT_MAX) or (LON_MIN <= lo1 <= LON_MAX and LAT_MIN <= la1 <= LAT_MAX):
-                segments.append([round(lo0, 3), round(la0, 3), round(lo1, 3), round(la1, 3)])
+                pref_segments.append([round(lo0, 3), round(la0, 3), round(lo1, 3), round(la1, 3)])
+
+    # Extract clean outer coastal skirt segments from 10m country outline (or ne_10m_admin_0_countries)
+    ne10_countries = download_ne10(
+        "ne_10m_admin_0_countries.geojson",
+        "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_countries.geojson",
+    )
+    countries_data = json.loads(ne10_countries.read_text(encoding="utf-8"))
+    for feat in countries_data.get("features", []):
+        props = feat.get("properties", {})
+        iso = props.get("ISO_A3") or props.get("ADM0_A3") or ""
+        if iso != "JPN":
+            continue
+        geom = feat["geometry"]
+        polys = [geom["coordinates"][0]] if geom["type"] == "Polygon" else [p[0] for p in geom["coordinates"]]
+        for ring in polys:
+            if not any(LON_MIN <= pt[0] <= LON_MAX and LAT_MIN <= pt[1] <= LAT_MAX for pt in ring):
+                continue
+            pts_px = [
+                ((pt[0] - LON_MIN) / (LON_MAX - LON_MIN) * (MASK_W * 2 - 1),
+                 (LAT_MAX - pt[1]) / (LAT_MAX - LAT_MIN) * (MASK_H * 2 - 1))
+                for pt in ring
+            ]
+            if len(pts_px) >= 3:
+                mdraw.polygon(pts_px, fill=255)
+            simp = rdp_simplify(ring, 0.015)
+            for i in range(len(simp) - 1):
+                lo0, la0 = simp[i]
+                lo1, la1 = simp[i + 1]
+                if (LON_MIN <= lo0 <= LON_MAX and LAT_MIN <= la0 <= LAT_MAX) or (LON_MIN <= lo1 <= LON_MAX and LAT_MIN <= la1 <= LAT_MAX):
+                    outer_segments.append([round(lo0, 3), round(la0, 3), round(lo1, 3), round(la1, 3)])
 
     RESAMPLE_LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
     mask_2k = mask_ss.resize((MASK_W, MASK_H), RESAMPLE_LANCZOS)
     mask_2k.save(OUT_DIR / "japan_relief_mask_2k.png", optimize=True)
     (OUT_DIR / "japan_outer_border.json").write_text(
-        json.dumps({"segments": segments, "rings": [[[round(p[0], 3), round(p[1], 3)] for p in r] for r in jpn_rings]}, separators=(",", ":")),
+        json.dumps({"segments": outer_segments, "prefSegments": pref_segments}, separators=(",", ":")),
         encoding="utf-8",
     )
-    print(f"  Wrote japan_relief_mask_2k.png ({(OUT_DIR/'japan_relief_mask_2k.png').stat().st_size:,}B), {len(segments)} border segments across {len(jpn_rings)} islands")
+    print(f"  Wrote japan_relief_mask_2k.png ({(OUT_DIR/'japan_relief_mask_2k.png').stat().st_size:,}B), {len(outer_segments)} 10m coast segs, {len(pref_segments)} prefecture segs")
 
 
 if __name__ == "__main__":
     build_japan_relief()
-    print("Done! Real-data 3D Japan relief map assets ready.")
+    print("Done! ULTRA-HD Japan 3D relief map assets ready.")

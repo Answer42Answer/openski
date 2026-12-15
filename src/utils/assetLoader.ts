@@ -36,7 +36,10 @@ export interface JapanAtlasBundle {
   demBuf: ArrayBuffer;
   albedoImg: HTMLImageElement;
   mask2kImg: HTMLImageElement;
-  outerBorderData: { segments: [number, number, number, number][]; rings?: [number, number][][] };
+  outerBorderData: {
+    segments: [number, number, number, number][];
+    prefSegments?: [number, number, number, number][];
+  };
 }
 
 export interface WorldEarthBundle {
@@ -436,12 +439,12 @@ export function loadJapanAtlasBundle(
 
   const tracker = new ParallelProgressTracker(
     {
-      atlas: 28_000,
+      atlas: 32_000,
       meta: 300,
-      dem: 458_752,
-      albedo: 160_000,
-      mask2k: 60_000,
-      border: 42_000,
+      dem: 1_835_008,
+      albedo: 750_000,
+      mask2k: 65_000,
+      border: 190_000,
     },
     (loaded, total, doneCount, totalCount) => {
       const ratio = Math.min(1, loaded / total);
@@ -462,33 +465,36 @@ export function loadJapanAtlasBundle(
 
   const promise = Promise.all([
     fetchJsonWithProgress<JapanAtlasData>(
-      assetUrl('/data/japan_atlas.json?v=1'),
-      28_000,
+      assetUrl('/data/japan_atlas.json?v=hd2'),
+      32_000,
       tracker.makeReporter('atlas')
     ),
     fetchJsonWithProgress<ChinaReliefMeta>(
-      assetUrl('/data/japan_relief_meta.json?v=1'),
+      assetUrl('/data/japan_relief_meta.json?v=hd2'),
       300,
       tracker.makeReporter('meta')
     ),
     fetchArrayBufferWithProgress(
-      assetUrl('/data/japan_relief_dem_512.bin?v=1'),
-      458_752,
+      assetUrl('/data/japan_relief_dem_512.bin?v=hd2'),
+      1_835_008,
       tracker.makeReporter('dem')
     ),
     fetchImageWithProgress(
-      assetUrl('/data/japan_relief_albedo.webp?v=1'),
-      160_000,
+      assetUrl('/data/japan_relief_albedo.webp?v=hd2'),
+      750_000,
       tracker.makeReporter('albedo')
     ),
     fetchImageWithProgress(
-      assetUrl('/data/japan_relief_mask_2k.png?v=1'),
-      60_000,
+      assetUrl('/data/japan_relief_mask_2k.png?v=hd2'),
+      65_000,
       tracker.makeReporter('mask2k')
     ),
-    fetchJsonWithProgress<{ segments: [number, number, number, number][]; rings?: [number, number][][] }>(
-      assetUrl('/data/japan_outer_border.json?v=1'),
-      42_000,
+    fetchJsonWithProgress<{
+      segments: [number, number, number, number][];
+      prefSegments?: [number, number, number, number][];
+    }>(
+      assetUrl('/data/japan_outer_border.json?v=hd2'),
+      190_000,
       tracker.makeReporter('border')
     ),
   ])

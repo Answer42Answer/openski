@@ -260,7 +260,7 @@ export class ResortBuilder {
     const blueFenceBuf = { pos: [] as number[], uv: [] as number[], idx: [] as number[], vertCount: 0 };
 
     const buildFenceRibbon = (pts: THREE.Vector3[], mat: THREE.MeshStandardMaterial) => {
-      if (pts.length < 4) return; // Allow crisp ~24m+ S-bend guardrail runs while filtering tiny orphan scraps
+      if (pts.length < 3) return; // Keep crisp ~18m+ curve & outer-flank guardrail runs intact while filtering tiny scraps
       const buf = mat === orangeNetMat ? orangeFenceBuf : blueFenceBuf;
       let accDist = 0;
       // The top cord droops between supports. Follow the actual bank along
@@ -313,7 +313,9 @@ export class ResortBuilder {
       if (tr.points.length < 2) continue;
       const tCurve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
       const steps = Math.max(10, Math.floor(tr.length / 6.0));
-      const r = Math.min(28, Math.max(16, tr.width * 0.48)) + 5.0;
+      // Tight skiable center-lane clearance so dense multi-trail resorts (e.g. Niseko/Hakuba 55 runs)
+      // keep realistic outer-edge guardrails instead of erasing fences 25m away from neighboring trails!
+      const r = Math.min(18, Math.max(10.5, tr.width * 0.36));
       const r2 = r * r;
       for (let s = 0; s <= steps; s++) {
         const frac = s / steps;
@@ -364,11 +366,12 @@ export class ResortBuilder {
       return false;
     };
 
-    // Helper 2: Ensure NO fence point EVER intrudes into ANY trail's skiable centerline (< 7.5m on self, < r on other trails)
-    const crossesOtherTrail = (selfId: string, fx: number, fz: number): boolean => {
+    // Helper 2: Ensure NO fence point EVER intrudes into ANY trail's skiable centerline
+    const crossesOtherTrail = (selfId: string, fx: number, fz: number, radiusScale = 1.0): boolean => {
       const cx = Math.floor(fx / corrCell);
       const cz = Math.floor(fz / corrCell);
-      const selfClear2 = 7.5 * 7.5;
+      const selfClear2 = 7.0 * 7.0;
+      const scale2 = radiusScale * radiusScale;
       for (let ox = -1; ox <= 1; ox++) {
         for (let oz = -1; oz <= 1; oz++) {
           const list = corrGrid.get(`${cx + ox},${cz + oz}`);
@@ -381,7 +384,7 @@ export class ResortBuilder {
             if (c.trailId === selfId) {
               if (d2 < selfClear2) return true;
             } else {
-              if (d2 < c.r2) return true;
+              if (d2 < c.r2 * scale2) return true;
             }
           }
         }
@@ -501,10 +504,11 @@ export class ResortBuilder {
         for (const sideDir of [-1, 1]) {
           let currentSegment: THREE.Vector3[] = [];
           let currentPosts: { pos: THREE.Vector3; color: THREE.Color }[] = [];
+          let segmentHasDropoff = false;
 
           const flushFenceRun = () => {
-            if (currentSegment.length >= 4) {
-              buildFenceRibbon(currentSegment, netMat);
+            if (currentSegment.length >= 3) {
+              buildFenceRibbon(currentSegment, isSteep || segmentHasDropoff ? orangeNetMat : netMat);
               if(currentSegment.length%2===0){
                 const last=currentSegment[currentSegment.length-1].clone();
                 last.y-=.15;
@@ -516,6 +520,7 @@ export class ResortBuilder {
             }
             currentSegment = [];
             currentPosts = [];
+            segmentHasDropoff = false;
           };
 
           for (let s = 1; s < fenceSteps; s++) {
@@ -526,14 +531,29 @@ export class ResortBuilder {
 
             const sx = side.x * sideDir;
             const sz = side.z * sideDir;
+            const fx = pt.x + sx * halfW;
+            const fz = pt.z + sz * halfW;
+            const fy = this.terrain.getBaseHeight(fx, fz);
+
+            // Always emit iconic FIS Trail-Edge Marker Poles (left=Orange-Red, right=Alpine Blue) every ~20m
+            // along groomed piste shoulders even across wide open junctions, provided the pole stays clear of center lanes!
+            if (s % 3 === 1) {
+              const mx = pt.x + sx * Math.max(4.5, halfW - 1.2);
+              const mz = pt.z + sz * Math.max(4.5, halfW - 1.2);
+              if (!crossesOtherTrail(trail.id, mx, mz, 0.72) && !this.park.isNearFeature(mx, mz, 9.5)) {
+                const my = this.terrain.getBaseHeight(mx, mz);
+                edgeMarkerTransforms.push({
+                  pos: new THREE.Vector3(mx, my, mz),
+                  color: new THREE.Color(sideDir < 0 ? 0xe63b2e : 0x1e80e0),
+                });
+              }
+            }
+
             // Suppress ONLY interior dividing fences between tightly folded switchback legs; keep outer flanks 100% intact!
             if (isInteriorSwitchbackFold(trail.id, t * trail.length, pt.x, pt.z, sx, sz, halfW)) {
               flushFenceRun();
               continue;
             }
-            const fx = pt.x + sx * halfW;
-            const fz = pt.z + sz * halfW;
-            const fy = this.terrain.getBaseHeight(fx, fz);
 
             // Prevent sudden hairpin chord jumps across the inside apex of sharp 150° switchbacks!
             const prevPt = currentSegment.length > 0 ? currentSegment[currentSegment.length - 1] : null;
@@ -542,11 +562,11 @@ export class ResortBuilder {
               ? crossesOtherTrail(trail.id, (prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5) ||
                 crossesOtherTrail(trail.id, prevPt.x * 0.75 + fx * 0.25, prevPt.z * 0.75 + fz * 0.25) ||
                 crossesOtherTrail(trail.id, prevPt.x * 0.25 + fx * 0.75, prevPt.z * 0.25 + fz * 0.75) ||
-                this.park.isNearFeature((prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5, 12.0)
+                this.park.isNearFeature((prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5, 11.0)
               : false;
             const openJunction =
               crossesOtherTrail(trail.id, fx, fz) ||
-              this.park.isNearFeature(fx, fz, 12.0) ||
+              this.park.isNearFeature(fx, fz, 11.0) ||
               midCross;
 
             if (openJunction) {
@@ -557,6 +577,12 @@ export class ResortBuilder {
               flushFenceRun();
             }
 
+            // Detect steep downhill drop-off right outside this trail flank (>11° cross-slope) -> highlight with Orange B-Net!
+            const outY = this.terrain.getBaseHeight(fx + sx * 6.0, fz + sz * 6.0);
+            if (fy - outY > 1.25) {
+              segmentHasDropoff = true;
+            }
+
             currentSegment.push(new THREE.Vector3(fx, fy, fz));
 
             // Guardrail support poles every ~13m (only emitted when fence segment passes minimum length check!)
@@ -564,17 +590,6 @@ export class ResortBuilder {
               currentPosts.push({
                 pos: new THREE.Vector3(fx, fy - 0.15, fz),
                 color: s % 6 === 0 ? postColor : poleDark,
-              });
-            }
-
-            // FIS Trail-Edge Marker Poles (left=Red, right=Blue) every ~26m just inside groomed piste shoulder
-            if (s % 4 === 2) {
-              const mx = pt.x + sx * Math.max(4.5, halfW - 1.35);
-              const mz = pt.z + sz * Math.max(4.5, halfW - 1.35);
-              const my = this.terrain.getBaseHeight(mx, mz);
-              edgeMarkerTransforms.push({
-                pos: new THREE.Vector3(mx, my, mz),
-                color: new THREE.Color(sideDir < 0 ? 0xe63b2e : 0x1e80e0),
               });
             }
 
@@ -1313,6 +1328,34 @@ export class ResortBuilder {
         lakeMesh.renderOrder = -1;
         this.group.add(lakeMesh);
       }
+    }
+
+    // Place bespoke high-detail GLB alpine chalets at real OSM hotel/facility landmarks near ski slopes
+    // so ski-in/ski-out resort villages (e.g. Niseko Hirafu, Hakuba, Nozawa, Chongli) feature detailed timber lodges!
+    let extraChaletsPlaced = 0;
+    for (const lm of resort.landmarks) {
+      if (extraChaletsPlaced >= 8) break;
+      if (lm.kind !== 'hotel' && lm.kind !== 'facility') continue;
+      if (placedChalets.some(([px, pz]) => Math.hypot(px - lm.pos[0], pz - lm.pos[2]) < 26)) continue;
+      const [cx, cz] = findSafeLodgeSpot(lm.pos[0], lm.pos[2], 14.0);
+      if (placedChalets.some(([px, pz]) => Math.hypot(px - cx, pz - cz) < 22)) continue;
+      const yaw = ((extraChaletsPlaced * 1.13) % (Math.PI * 2)) - Math.PI;
+      const plot = new Footprint('chalet', cx + 3.5 * Math.sin(yaw), cz + 3.5 * Math.cos(yaw), yaw, 7.3, 10.7, Infinity);
+      if (this.collisions.structures.some((box) => box.overlaps(plot, 3))) continue;
+      const ch = chaletGltf.clone(true);
+      const cy = foundation(this.terrain, cx, cz, yaw, 7.3, 10.7);
+      ch.position.set(cx, cy, cz);
+      ch.rotation.y = yaw;
+      ch.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          c.castShadow = true;
+          c.receiveShadow = true;
+        }
+      });
+      this.group.add(ch);
+      placedChalets.push([cx, cz]);
+      this.collisions.addLodge(ch, 16, 12);
+      extraChaletsPlaced++;
     }
 
     // Elevated Olympic Ski Jump Towers (K95 / K70 / K37 / K18) are now built as 100% rideable architectural structures in SkiJumpSystem!

@@ -101,9 +101,10 @@ export function cityMasses(buildings:Building[],ground?:Ground) {
       walls.push([X,bottom,Z,width,height,depth,angle]);
       const seed=Math.sin(X*1.731+Z*3.98)*4312.71;
       const choice=seed-Math.floor(seed);
-      const gable=cap===undefined&&!wings && h<12.5 && W<25 && choice<.74;
-      const rise=cap??(gable?Math.min(1.86,W*(.126+choice*.118)):.25);
-      roofs.push([X,bottom+height-.02,Z,width+.41,rise,depth+.41,angle]);
+      const gable=cap===undefined&&!wings && h<18.5 && W<28 && choice<.88;
+      const rise=cap??(gable?Math.min(3.4,W*(.19+choice*.13)):.32);
+      const overhang=gable?.92:.41;
+      roofs.push([X,bottom+height-.02,Z,width+overhang,rise,depth+overhang,angle]);
       pitch.push(gable?choice+.01:cap&&cap>.85?.65+.21*choice:0);
     };
     // Sample all four corners of large buildings. Deepen the buried

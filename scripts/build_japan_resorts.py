@@ -808,9 +808,36 @@ def compile_japan_resort(m):
         [round(tr["endElevation"]) for tr in trails] + [lf["baseElevation"] for lf in lifts]
     )
 
-    # Ensure key base & summit landmarks exist
-    if len(landmarks) > 22:
-        lm_list = list(landmarks.values())[:22]
+    # Ensure authentic base_lodge (at main gondola/resort base) & summit_lodge (at main top station) exist
+    # so ResortBuilder spawns bespoke high-detail GLB alpine lodges, chalets, snowcats & flags!
+    main_gondola = next((lf for lf in lifts if lf["type"] == "gondola"), None) or (lifts[0] if lifts else None)
+    if main_gondola and len(main_gondola["pylons"]) >= 2:
+        b_pt = main_gondola["pylons"][0]
+        t_pt = main_gondola["pylons"][-1]
+        base_name = f"{m['shortName']} 山脚服务中心"
+        summit_name = f"{m['shortName']} 山顶展望大厅"
+        landmarks[base_name] = dict(
+            id="base_a",
+            name=base_name,
+            en=f"{m['en']} Base Lodge",
+            kind="base_lodge",
+            pos=[round(float(b_pt[0]), 2), round(float(b_pt[1]), 2), round(float(b_pt[2]), 2)],
+            elev=main_gondola["baseElevation"],
+        )
+        landmarks[summit_name] = dict(
+            id="summit_a",
+            name=summit_name,
+            en=f"{m['en']} Summit Lodge",
+            kind="summit_lodge",
+            pos=[round(float(t_pt[0]), 2), round(float(t_pt[1]), 2), round(float(t_pt[2]), 2)],
+            elev=main_gondola["topElevation"],
+        )
+
+    if len(landmarks) > 24:
+        # Always retain base_lodge & summit_lodge when capping landmarks
+        priority_lms = [x for x in landmarks.values() if x["kind"] in ("base_lodge", "summit_lodge")]
+        other_lms = [x for x in landmarks.values() if x["kind"] not in ("base_lodge", "summit_lodge")]
+        lm_list = priority_lms + other_lms[: 24 - len(priority_lms)]
         landmarks = {x["name"]: x for x in lm_list}
 
     # 4. Bake terrain_splat.png (RGBA: pistes / rock scree / alpine forest / urban+water)

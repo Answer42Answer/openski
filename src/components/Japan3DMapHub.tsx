@@ -432,8 +432,8 @@ export const Japan3DMapHub: React.FC<Japan3DMapHubProps> = ({
         return 0.68 + norm * 3.85;
       };
 
-      const segX = mobilePerf ? 240 : 320;
-      const segY = mobilePerf ? 210 : 280;
+      const segX = mobilePerf ? 288 : 384;
+      const segY = mobilePerf ? 252 : 336;
       const cols = segX + 1;
       const rows = segY + 1;
       const positions = new Float32Array(cols * rows * 3);
@@ -572,6 +572,25 @@ export const Japan3DMapHub: React.FC<Japan3DMapHubProps> = ({
       const coastMat = new THREE.LineBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.82 });
       disposables.push(coastGeo, coastMat);
       mapGroup.add(new THREE.LineSegments(coastGeo, coastMat));
+
+      // Real Natural Earth 10m Japanese 47 Prefecture borders (都道府県) draped cleanly over the 3D terrain!
+      const prefSegs = bundle.outerBorderData.prefSegments ?? [];
+      if (prefSegs.length > 0) {
+        const prefVerts: number[] = [];
+        for (let i = 0; i < prefSegs.length; i++) {
+          const [lo0, la0, lo1, la1] = prefSegs[i];
+          const [x0, z0] = lonLatToJapanXZ(lo0, la0);
+          const [x1, z1] = lonLatToJapanXZ(lo1, la1);
+          const y0 = elevToWorldY(sampleRelief(lo0, la0).elevM) + 0.05;
+          const y1 = elevToWorldY(sampleRelief(lo1, la1).elevM) + 0.05;
+          prefVerts.push(x0, y0, z0, x1, y1, z1);
+        }
+        const prefGeo = new THREE.BufferGeometry();
+        prefGeo.setAttribute('position', new THREE.Float32BufferAttribute(prefVerts, 3));
+        const prefMat = new THREE.LineBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.42 });
+        disposables.push(prefGeo, prefMat);
+        mapGroup.add(new THREE.LineSegments(prefGeo, prefMat));
+      }
 
       // 3D Beacons for Japan's 12 curated flagship resorts
       const litPillarMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.94 });

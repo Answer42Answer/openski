@@ -102,6 +102,46 @@ export interface ResortRegistryItem {
   dataDir: string;
   /** First verified contributor who lit up this resort with real DEM + calibrated trails/lifts */
   litBy?: ResortContributor;
+  /** Whether this resort is featured on the curated public map (filters out minor 1–4 trail hills) */
+  featuredOnMap?: boolean;
+  /** Canonical macro region bucket for the Country -> Region -> Resort hierarchy */
+  mapRegion?: ChinaRegionId;
+  /** Curated display order within the national & regional showcase */
+  curatedRank?: number;
+}
+
+export type ChinaRegionId = 'xinjiang' | 'chongli' | 'northeast' | 'west' | 'central';
+
+export interface WorldCountryEntry {
+  id: string;
+  iso: string;
+  name: string;
+  en: string;
+  continent: string;
+  status: 'lit' | 'planned';
+  lat: number;
+  lon: number;
+  cameraAlt: number;
+  mountainRanges: string;
+  peakElevation: number;
+  season: string;
+  tagline: string;
+  flagshipPreview: string[];
+  activeResortCount: number;
+  regionCount: number;
+}
+
+export interface WorldAtlasData {
+  version: string;
+  sources: string[];
+  countries: WorldCountryEntry[];
+}
+
+export interface EarthCountriesVectors {
+  source: string;
+  worldRings: [number, number][][];
+  chinaLines: [number, number][][];
+  skiCountryRings: Record<string, [number, number][][]>;
 }
 
 export interface PlannedResortItem {

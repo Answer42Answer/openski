@@ -1,6 +1,6 @@
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { ChinaAtlasData } from '../types';
+import type { ChinaAtlasData, EarthCountriesVectors, WorldAtlasData } from '../types';
 import { assetUrl } from './assetUrl';
 
 export interface LoadingProgress {
@@ -30,10 +30,18 @@ export interface ChinaAtlasBundle {
   outerBorderData: { segments: [number, number, number, number][] };
 }
 
+export interface WorldEarthBundle {
+  worldAtlas: WorldAtlasData;
+  countriesVectors: EarthCountriesVectors;
+  albedoImg: HTMLImageElement;
+  reliefImg: HTMLImageElement;
+}
+
 type ByteProgressCb = (loaded: number, total: number) => void;
 
 const rawBufferCache = new Map<string, Promise<ArrayBuffer>>();
 let cachedAtlasBundlePromise: Promise<ChinaAtlasBundle> | null = null;
+let cachedWorldEarthPromise: Promise<WorldEarthBundle> | null = null;
 
 export function formatBytesMB(bytes: number): string {
   if (bytes < 1024 * 1024) {
@@ -258,14 +266,14 @@ export function loadChinaAtlasBundle(
 
   onProgress?.({
     percent: 4,
-    stage: '正在连接资源服务器并拉取全国版图',
-    detail: '准备下载卫星高程与 773 座雪场数据',
+    stage: '正在连接资源服务器并拉取中国雪域版图',
+    detail: '准备下载卫星高程与精选雪场数据',
   });
 
   const promise = Promise.all([
     fetchJsonWithProgress<ChinaAtlasData>(
-      assetUrl('/data/china_atlas.json?v=ne2'),
-      760_000,
+      assetUrl('/data/china_atlas.json?v=global2'),
+      780_000,
       tracker.makeReporter('atlas')
     ),
     fetchJsonWithProgress<ChinaReliefMeta>(
@@ -312,5 +320,91 @@ export function loadChinaAtlasBundle(
     });
 
   cachedAtlasBundlePromise = promise;
+  return promise;
+}
+
+/**
+ * Parallel loader & memory cache for the real-data 3D Global Earth Atlas
+ * (NASA Blue Marble 4K WebP + global DEM/ocean relief + Natural Earth 50m country vectors + world ski registry).
+ */
+export function loadWorldEarthBundle(
+  onProgress?: (progress: LoadingProgress) => void
+): Promise<WorldEarthBundle> {
+  if (cachedWorldEarthPromise) {
+    cachedWorldEarthPromise
+      .then(() => {
+        onProgress?.({ percent: 92, stage: '正在恢复 3D 全球滑雪地球', detail: '已命中本地内存缓存' });
+      })
+      .catch(() => {});
+    return cachedWorldEarthPromise;
+  }
+
+  const tracker = new ParallelProgressTracker(
+    {
+      worldAtlas: 9_000,
+      countries: 162_000,
+      albedo: 824_000,
+      relief: 163_000,
+    },
+    (loaded, total, doneCount, totalCount) => {
+      const ratio = Math.min(1, loaded / total);
+      const pct = Math.min(88, Math.max(5, Math.round(5 + ratio * 83)));
+      let stage = '正在加载全球 NASA 卫星影像与国界矢量';
+      if (ratio > 0.45 && ratio <= 0.8) {
+        stage = '正在加载全球高程 DEM 与海洋地形数据';
+      } else if (ratio > 0.8) {
+        stage = '正在构建 3D 实景滑雪地球';
+      }
+      onProgress?.({
+        percent: pct,
+        stage,
+        detail: `${formatBytesMB(loaded)} / ${formatBytesMB(total)} · 资源 ${doneCount}/${totalCount}`,
+      });
+    }
+  );
+
+  onProgress?.({
+    percent: 5,
+    stage: '正在连接资源服务器并加载 3D 地球',
+    detail: '拉取 NASA 全球卫星影像与 Natural Earth 国界',
+  });
+
+  const promise = Promise.all([
+    fetchJsonWithProgress<WorldAtlasData>(
+      assetUrl('/data/earth/world_atlas.json?v=1'),
+      9_000,
+      tracker.makeReporter('worldAtlas')
+    ),
+    fetchJsonWithProgress<EarthCountriesVectors>(
+      assetUrl('/data/earth/earth_countries.json?v=1'),
+      162_000,
+      tracker.makeReporter('countries')
+    ),
+    fetchImageWithProgress(
+      assetUrl('/data/earth/earth_albedo.webp?v=1'),
+      824_000,
+      tracker.makeReporter('albedo')
+    ),
+    fetchImageWithProgress(
+      assetUrl('/data/earth/earth_relief.webp?v=1'),
+      163_000,
+      tracker.makeReporter('relief')
+    ),
+  ])
+    .then(([worldAtlas, countriesVectors, albedoImg, reliefImg]) => {
+      tracker.emit(true);
+      onProgress?.({
+        percent: 92,
+        stage: '正在渲染 3D 全球滑雪版图',
+        detail: '初始化大气散射、立体山脉与国家标注',
+      });
+      return { worldAtlas, countriesVectors, albedoImg, reliefImg };
+    })
+    .catch((err) => {
+      cachedWorldEarthPromise = null;
+      throw err;
+    });
+
+  cachedWorldEarthPromise = promise;
   return promise;
 }

@@ -33,6 +33,7 @@ import { AlpineAudio, BGM_TRACKS, type BgmTrackId } from './engine/AlpineAudio';
 import type {
   CameraMode,
   ChinaAtlasData,
+  ChinaRegionId,
   CrowdLevel,
   CrowdRecommendationReport,
   LiftRideStatus,
@@ -59,14 +60,17 @@ import { PreviewControls } from './components/PreviewControls';
 import { SkiHUD } from './components/SkiHUD';
 import { Minimap } from './components/Minimap';
 import { China3DMapHub } from './components/China3DMapHub';
+import { GlobalEarthHub } from './components/GlobalEarthHub';
 import { LandscapeGuard, useDeviceViewport } from './components/LandscapeGuard';
 import { MobileTouchControls } from './components/MobileTouchControls';
 import { trackSkiEvent, useSiteTraffic } from './utils/siteAnalytics';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import {
   loadChinaAtlasBundle,
+  loadWorldEarthBundle,
   type ChinaAtlasBundle,
   type LoadingProgress,
+  type WorldEarthBundle,
 } from './utils/assetLoader';
 
 const INITIAL_TELEMETRY: SkiTelemetry = {
@@ -130,15 +134,31 @@ export function App() {
       ? touchControlsOverride
       : viewport.isTouchDevice;
 
+  const [worldBundle, setWorldBundle] = useState<WorldEarthBundle | null>(null);
+  const [worldReady, setWorldReady] = useState(false);
+  const [worldProgress, setWorldProgress] = useState<LoadingProgress>({
+    percent: 4,
+    stage: '正在连接资源服务器并加载 3D 地球',
+    detail: '拉取 NASA 全球卫星影像与 Natural Earth 国界',
+  });
+
   const [atlas, setAtlas] = useState<ChinaAtlasData | null>(null);
   const [atlasBundle, setAtlasBundle] = useState<ChinaAtlasBundle | null>(null);
   const [atlasReady, setAtlasReady] = useState(false);
   const [atlasProgress, setAtlasProgress] = useState<LoadingProgress>({
     percent: 4,
-    stage: '正在连接资源服务器并拉取全国版图',
-    detail: '准备下载卫星高程与 773 座雪场数据',
+    stage: '正在连接资源服务器并拉取中国雪域版图',
+    detail: '准备下载卫星高程与精选雪场数据',
   });
-  const [screen, setScreen] = useState<'atlas' | 'resort'>('atlas');
+  const [initialAtlasRegion, setInitialAtlasRegion] = useState<ChinaRegionId | null>(() => {
+    const qReg = new URLSearchParams(window.location.search).get('region') as ChinaRegionId | null;
+    return qReg && ['xinjiang', 'chongli', 'northeast', 'west', 'central'].includes(qReg) ? qReg : null;
+  });
+  const [screen, setScreen] = useState<'globe' | 'atlas' | 'resort'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('country') === 'china' || params.get('region')) return 'atlas';
+    return 'globe';
+  });
   const [activeResortMeta, setActiveResortMeta] = useState<ResortRegistryItem | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -202,56 +222,87 @@ export function App() {
     };
   }, [getSharedAudio]);
 
-  // Single-wave parallel load for the entire 3D China Ski Atlas (metadata + 512 DEM + WebP albedo + 2K mask + borders)
+  // Load Global 3D Earth bundle immediately for Level 0 (全球选国), and load China Atlas in parallel or prefetch
   useEffect(() => {
     let cancelled = false;
-    loadChinaAtlasBundle((p) => {
-      if (!cancelled) setAtlasProgress(p);
-    })
-      .then((bundle) => {
-        if (cancelled) return;
-        setAtlasBundle(bundle);
-        setAtlas(bundle.atlas);
-        // Optional URL query deep-link support (?resort=jikepulin) for direct testing/bookmarks
-        const params = new URLSearchParams(window.location.search);
-        const qResort = params.get('resort');
-        if (qResort) {
-          const matched = bundle.atlas.activeResorts.find((r) => r.id === qResort);
-          if (matched) {
-            setActiveResortMeta(matched);
-            setTimeOfDay(defaultResortTimeOfDay(matched.id));
-            setScreen('resort');
-          }
-        }
+    const params = new URLSearchParams(window.location.search);
+    const hasDeepLinkResort = Boolean(params.get('resort'));
+
+    if (!hasDeepLinkResort) {
+      loadWorldEarthBundle((p) => {
+        if (!cancelled) setWorldProgress(p);
       })
-      .catch((err) => {
-        console.error('Failed to load China 3D Ski Atlas:', err);
-        if (!cancelled) {
-          setAtlasProgress({
-            percent: 100,
-            stage: '全国版图加载失败，请刷新重试',
-            detail: String(err?.message ?? err),
-          });
-          setAtlasReady(true);
-        }
-      });
+        .then((bundle) => {
+          if (!cancelled) setWorldBundle(bundle);
+        })
+        .catch((err) => {
+          console.error('Failed to load Global 3D Earth:', err);
+          if (!cancelled) {
+            setWorldReady(true);
+            setScreen('atlas');
+          }
+        });
+    }
+
+    // Load China Atlas immediately for deep-links or atlas screen; otherwise prefetch silently right after
+    const startChinaLoad = () => {
+      loadChinaAtlasBundle((p) => {
+        if (!cancelled) setAtlasProgress(p);
+      })
+        .then((bundle) => {
+          if (cancelled) return;
+          setAtlasBundle(bundle);
+          setAtlas(bundle.atlas);
+          const qResort = params.get('resort');
+          if (qResort) {
+            const matched = bundle.atlas.activeResorts.find((r) => r.id === qResort);
+            if (matched) {
+              setActiveResortMeta(matched);
+              setTimeOfDay(defaultResortTimeOfDay(matched.id));
+              setScreen('resort');
+            }
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to load China 3D Ski Atlas:', err);
+          if (!cancelled) {
+            setAtlasProgress({
+              percent: 100,
+              stage: '中国雪域版图加载失败，请刷新重试',
+              detail: String(err?.message ?? err),
+            });
+            setAtlasReady(true);
+          }
+        });
+    };
+
+    if (hasDeepLinkResort || screen === 'atlas') {
+      startChinaLoad();
+    } else {
+      const tid = window.setTimeout(startChinaLoad, 350);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(tid);
+      };
+    }
+
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // Quietly prefetch the 3D SkiEngine chunk in the background once the China Atlas is rendered & idle!
+  // Quietly prefetch the 3D SkiEngine chunk in the background once the Globe or China Atlas is rendered & idle!
   useEffect(() => {
-    if (!atlasReady) return;
+    if (!worldReady && !atlasReady) return;
     const timer = window.setTimeout(() => {
       import('./engine/SkiEngine').catch(() => {});
-    }, 1200);
+    }, 1400);
     return () => window.clearTimeout(timer);
-  }, [atlasReady]);
+  }, [worldReady, atlasReady]);
 
-  // Global [N] shortcut on the 3D China Atlas screen for seamless BGM switching
+  // Global [N] shortcut on the Globe / China Atlas screens for seamless BGM switching
   useEffect(() => {
-    if (screen !== 'atlas') return;
+    if (screen === 'resort') return;
     const onAtlasKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'KeyN' && !e.repeat) {
@@ -460,16 +511,48 @@ export function App() {
     [getSharedAudio]
   );
 
+  const handleEnterCountry = useCallback((countryId: string) => {
+    if (countryId !== 'china') return;
+    setInitialAtlasRegion(null);
+    setAtlasReady(false);
+    setAtlasProgress({
+      percent: 88,
+      stage: '正在展开中国 3D 卫星雪域版图',
+      detail: '准备进入五大雪域地区选择',
+    });
+    setScreen('atlas');
+    if (!atlasBundle) {
+      loadChinaAtlasBundle((p) => setAtlasProgress(p))
+        .then((bundle) => {
+          setAtlasBundle(bundle);
+          setAtlas(bundle.atlas);
+        })
+        .catch(() => setAtlasReady(true));
+    }
+  }, [atlasBundle]);
+
+  const handleBackToGlobe = useCallback(() => {
+    document.title = 'OpenSki — Open-Source 3D Alpine Ski Simulator | 开源 3D 实景滑雪场模拟器';
+    setWorldReady(false);
+    setScreen('globe');
+    if (!worldBundle) {
+      loadWorldEarthBundle((p) => setWorldProgress(p))
+        .then((bundle) => setWorldBundle(bundle))
+        .catch(() => setWorldReady(true));
+    }
+  }, [worldBundle]);
+
   const handleReturnToAtlas = useCallback(() => {
     document.title = 'OpenSki — Open-Source 3D Alpine Ski Simulator | 开源 3D 实景滑雪场模拟器';
+    setInitialAtlasRegion(activeResortMeta?.mapRegion ?? null);
     setAtlasReady(false);
     setAtlasProgress({
       percent: 90,
-      stage: '正在恢复全国 3D 地形视图',
+      stage: '正在恢复中国 3D 雪域视图',
       detail: '从本地缓存重建 3D 卫星版图',
     });
     setScreen('atlas');
-  }, []);
+  }, [activeResortMeta]);
 
   const handleGlobalCycleBgm = useCallback(() => {
     const audio = getSharedAudio();
@@ -594,7 +677,41 @@ export function App() {
   }, [viewport.isPortraitBlocked, loading]);
 
   // ============================================================================
-  // SCREEN 1: 3D CHINA SKI ATLAS MAIN HUB (全国 3D 滑雪场总览 · 新疆全境点亮)
+  // SCREEN 0: 3D GLOBAL EARTH ATLAS HUB (全球 3D 实景地球 · 选国家)
+  // ============================================================================
+  if (screen === 'globe') {
+    return (
+      <>
+        {worldBundle && (
+          <div className={viewport.isPortraitBlocked ? 'w-full h-full invisible pointer-events-none' : 'w-full h-full'}>
+            <GlobalEarthHub
+              bundle={worldBundle}
+              compact={viewport.isCompactLandscape}
+              bgmTrackId={bgmTrackId}
+              muted={muted}
+              trafficStats={trafficStats}
+              onEnterCountry={handleEnterCountry}
+              onCycleBgm={handleGlobalCycleBgm}
+              onToggleMute={handleGlobalToggleMute}
+              onReady={() => setWorldReady(true)}
+            />
+          </div>
+        )}
+        {!worldReady && !viewport.isPortraitBlocked && (
+          <LoadingOverlay
+            title="OPENSKI · 全球 3D 滑雪地球"
+            subtitle="GLOBAL EARTH · NASA BLUE MARBLE · NATURAL EARTH 50M"
+            progress={worldProgress}
+            hint="正在构建 3D 实景地球"
+          />
+        )}
+        <LandscapeGuard viewport={viewport} />
+      </>
+    );
+  }
+
+  // ============================================================================
+  // SCREEN 1: 3D CHINA SKI ATLAS (国家 → 地区 → 精选雪场)
   // ============================================================================
   if (screen === 'atlas') {
     return (
@@ -604,11 +721,13 @@ export function App() {
             <China3DMapHub
               atlas={atlas}
               atlasBundle={atlasBundle}
-              initialResortId={activeResortMeta?.id ?? 'jiangjunshan'}
+              initialResortId={activeResortMeta?.id ?? 'jikepulin'}
+              initialRegion={initialAtlasRegion}
               compact={viewport.isCompactLandscape}
               bgmTrackId={bgmTrackId}
               muted={muted}
               trafficStats={trafficStats}
+              onBackToGlobe={handleBackToGlobe}
               onSelectAndEnterResort={handleEnterResort}
               onCycleBgm={handleGlobalCycleBgm}
               onToggleMute={handleGlobalToggleMute}
@@ -619,8 +738,8 @@ export function App() {
         )}
         {!atlasReady && !viewport.isPortraitBlocked && (
           <LoadingOverlay
-            title="中国 3D 滑雪场数字版图"
-            subtitle="34 PROVINCES · XINJIANG 10 RESORTS · SATELLITE DEM ATLAS"
+            title="中国 3D 雪域实景版图"
+            subtitle="5 SKI REGIONS · 42 CURATED RESORTS · SATELLITE DEM ATLAS"
             progress={atlasProgress}
             hint="首次加载自动缓存"
           />
@@ -1133,7 +1252,7 @@ export function App() {
             className="w-full game-btn py-2 px-3 text-[11px] font-bold tracking-wider flex items-center justify-center gap-2 border-white/25 hover:border-[#e63b2e] hover:bg-[#e63b2e]/15"
           >
             <Globe className="w-3.5 h-3.5 text-[#e63b2e]" />
-            <span>返回 3D 全国滑雪场版图 · 切换雪场</span>
+            <span>返回 3D 滑雪版图 · 切换地区与雪场</span>
           </button>
 
           <div className="space-y-1.5">

@@ -31,7 +31,7 @@ interface TopBarProps {
   onCycleGondola: () => void;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({
+export const TopBar: React.FC<TopBarProps> = React.memo(({
   resortTitle = '将军山 · JIANGJUNSHAN',
   resortSub = 'ALTAY 47.83°N · 1325M',
   litBy,
@@ -246,4 +246,4 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
     </header>
   );
-};
+});

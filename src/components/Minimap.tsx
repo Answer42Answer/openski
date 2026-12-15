@@ -16,7 +16,7 @@ interface MinimapProps {
 }
 
 /** Minimalist monochrome topographic radar minimap (Click anywhere to Helicopter Drop-In!) */
-export const Minimap: React.FC<MinimapProps> = ({
+export const Minimap: React.FC<MinimapProps> = React.memo(({
   trails,
   selectedTrailId,
   locationLabel = 'ALTAY · 1325M',
@@ -81,6 +81,30 @@ export const Minimap: React.FC<MinimapProps> = ({
     return [sx, sy];
   };
 
+  // Precompute static SVG path strings once per resort (avoids rebuilding 60+ SVG path strings at 20Hz during skiing!)
+  const trailPaths = useMemo(() => {
+    return trails
+      .filter((t) => t.points.length >= 2)
+      .map((t) => {
+        const info = DIFFICULTY_INFO[t.difficulty] ?? DIFFICULTY_INFO.intermediate;
+        const d = t.points
+          .filter((_, i) => i % 2 === 0 || i === t.points.length - 1)
+          .map((p, idx) => {
+            const sx = ((p[0] - minX) / spanX) * 148 + 6;
+            const sy = ((p[2] - minZ) / spanZ) * 168 + 6;
+            return `${idx === 0 ? 'M' : 'L'}${sx.toFixed(1)},${sy.toFixed(1)}`;
+          })
+          .join(' ');
+        return {
+          id: t.id,
+          d,
+          color: info.color,
+          isBlack: t.difficulty === 'expert',
+          featured: !!t.featured,
+        };
+      });
+  }, [trails, minX, minZ, spanX, spanZ]);
+
   const handleMapClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!onDropIn) return;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -139,23 +163,13 @@ export const Minimap: React.FC<MinimapProps> = ({
           {locationLabel}
         </text>
 
-        {trails.map((t) => {
-          if (t.points.length < 2) return null;
-          const info = DIFFICULTY_INFO[t.difficulty] ?? DIFFICULTY_INFO.intermediate;
+        {trailPaths.map((t) => {
           const active = t.id === selectedTrailId;
-          const d = t.points
-            .filter((_, i) => i % 2 === 0 || i === t.points.length - 1)
-            .map((p, idx) => {
-              const [sx, sy] = toSvg(p[0], p[2]);
-              return `${idx === 0 ? 'M' : 'L'}${sx.toFixed(1)},${sy.toFixed(1)}`;
-            })
-            .join(' ');
-          const isBlack = t.difficulty === 'expert';
           return (
             <g key={t.id}>
-              {isBlack && !active && (
+              {t.isBlack && !active && (
                 <path
-                  d={d}
+                  d={t.d}
                   fill="none"
                   stroke="#ffffff"
                   strokeWidth={t.featured ? 2.6 : 1.9}
@@ -164,11 +178,11 @@ export const Minimap: React.FC<MinimapProps> = ({
                 />
               )}
               <path
-                d={d}
+                d={t.d}
                 fill="none"
-                stroke={active ? '#ffffff' : info.color}
+                stroke={active ? '#ffffff' : t.color}
                 strokeWidth={active ? 2.2 : t.featured ? 1.35 : 0.9}
-                strokeOpacity={active ? 1 : isBlack ? 0.95 : 0.65}
+                strokeOpacity={active ? 1 : t.isBlack ? 0.95 : 0.65}
                 strokeLinecap="round"
               />
             </g>
@@ -185,4 +199,4 @@ export const Minimap: React.FC<MinimapProps> = ({
       </svg>
     </div>
   );
-};
+});

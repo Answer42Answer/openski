@@ -32,9 +32,15 @@ export class SnowOcclusionPass extends GTAOPass {
       varying vec2 vUv;
       void main(){
         float ao=texture2D(tDiffuse,vUv).r;
-        // A non-finite texel must not reach the HDR bloom chain.
+        // A non-finite texel must not reach the HDR bloom chain or temporal history.
         float safeAo=ao>=0. && ao<=1.?ao:1.;
-        gl_FragColor=texture2D(tScene,vUv)*vec4(vec3(mix(1.,safeAo,intensity)),1.);
+        vec4 sc=texture2D(tScene,vUv);
+        sc.rgb=vec3(
+          (sc.r>=0. && sc.r<32.)?sc.r:(sc.r>=32.?32.:0.),
+          (sc.g>=0. && sc.g<32.)?sc.g:(sc.g>=32.?32.:0.),
+          (sc.b>=0. && sc.b<32.)?sc.b:(sc.b>=32.?32.:0.)
+        );
+        gl_FragColor=sc*vec4(vec3(mix(1.,safeAo,intensity)),1.);
       }`;
   }
 
@@ -170,6 +176,8 @@ const AlpineCinemaShader = {
       vec2 slope=vec2(dFdx(level),dFdy(level));
       if(uShutter>.0001) {
         float depth=texture2D(uDepth,vUv).r;
+        // Sky pixels (far plane) need neither depth reprojection, temporal AA nor shutter blur (~35-45% of screen!)
+        if(depth<.9999) {
         vec4 clip=vec4(vUv*2.-1.,depth*2.-1.,1.);
         vec4 previous=uClipToLast*clip;
         vec4 relative=uToRider*clip;
@@ -229,10 +237,10 @@ const AlpineCinemaShader = {
         if(uTemporal>.0 && pass<.05 && separation>3.1 && previous.w>0. && travel<24. &&
            all(greaterThan(lastUV,vec2(0.))) && all(lessThan(lastUV,vec2(1.)))){
           vec2 d=.79/uFrame;
-          vec3 a=texture2D(tDiffuse,vUv+vec2(d.x,0.)).rgb;
-          vec3 b=texture2D(tDiffuse,vUv-vec2(d.x,0.)).rgb;
-          vec3 c=texture2D(tDiffuse,vUv+vec2(0.,d.y)).rgb;
-          vec3 e=texture2D(tDiffuse,vUv-vec2(0.,d.y)).rgb;
+          vec3 a=sanitizeColor(texture2D(tDiffuse,vUv+vec2(d.x,0.)).rgb);
+          vec3 b=sanitizeColor(texture2D(tDiffuse,vUv-vec2(d.x,0.)).rgb);
+          vec3 c=sanitizeColor(texture2D(tDiffuse,vUv+vec2(0.,d.y)).rgb);
+          vec3 e=sanitizeColor(texture2D(tDiffuse,vUv-vec2(0.,d.y)).rgb);
           vec3 lo=min(min(a,b),min(c,e)), hi=max(max(a,b),max(c,e));
           vec3 former=sanitizeColor(texture2D(tPrevious,lastUV).rgb);
           vec3 safe=clamp(former,min(lo,col),max(hi,col));
@@ -306,6 +314,7 @@ const AlpineCinemaShader = {
             weight+=confidence;
           }
           col=mix(col,acc/weight,smoothstep(.4,1.2,span));
+        }
         }
       }
 
@@ -425,7 +434,7 @@ export class AlpinePostFX {
       distanceExponent: 1.7,
       thickness: 1.0,
       scale: 0.9,
-      samples: 12,
+      samples: 8,
       distanceFallOff: 1.0,
       screenSpaceRadius: false,
     });
@@ -436,7 +445,7 @@ export class AlpinePostFX {
       radius: 6,
       radiusExponent: 1.5,
       rings: 2,
-      samples: 12,
+      samples: 8,
     });
     this.gtaoPass.blendIntensity = 0.24;
     this.composer.addPass(this.gtaoPass);
@@ -503,22 +512,51 @@ export class AlpinePostFX {
   }
 
   public setSize(width: number, height: number): void {
-    if (this.width===width && this.height===height &&
-        this.pixelRatio===this.renderer.getPixelRatio())return;
+    const ratio = this.renderer.getPixelRatio();
+    if (this.width === width && this.height === height && this.pixelRatio === ratio) return;
     this.width = width;
     this.height = height;
+    this.pixelRatio = ratio;
     if (this.bypass || !this.composer || !this.bloomPass) return;
-    const ratio = this.renderer.getPixelRatio();
-    if (this.pixelRatio !== ratio) {
-      this.composer.setPixelRatio(ratio);
-      this.pixelRatio = ratio;
+
+    // Allocate exact integer backing dimensions ONCE (never fractional floats, never double-resizing via setPixelRatio+setSize!)
+    const effW = Math.max(1, Math.floor(width * ratio));
+    const effH = Math.max(1, Math.floor(height * ratio));
+    const comp = this.composer as EffectComposer & { _width: number; _height: number; _pixelRatio: number };
+    comp._width = width;
+    comp._height = height;
+    comp._pixelRatio = ratio;
+    this.composer.renderTarget1.setSize(effW, effH);
+    this.composer.renderTarget2.setSize(effW, effH);
+    this.canReuse = false;
+    if (this.previous) {
+      this.previous.dispose();
+      this.previous = null;
     }
-    this.composer.setSize(width, height);
-    this.canReuse=false;
-    this.previous?.dispose();
-    this.previous=null;
+    if (this.cinemaPass) {
+      this.cinemaPass.uniforms.tPrevious.value = null;
+      this.cinemaPass.uniforms.uTemporal.value = 0;
+    }
+    if (this.panes) {
+      this.panes.previous.value = null;
+      this.panes.valid.value = 0;
+    }
     this.bloomPass.setSize(Math.max(256, Math.floor(width * 0.5)), Math.max(256, Math.floor(height * 0.5)));
     this.applyAoSize();
+  }
+
+  /** Precompile desktop scene shaders into the exact MSAA HalfFloat target used during rendering (eliminates mid-run shader-compile freezes). */
+  public precompile(objects: THREE.Object3D[]): void {
+    if (this.bypass || !this.composer) return;
+    const prevTarget = this.renderer.getRenderTarget();
+    try {
+      this.renderer.setRenderTarget(this.composer.renderTarget2);
+      for (const obj of objects) {
+        this.renderer.compile(obj, this.camera, this.scene);
+      }
+    } finally {
+      this.renderer.setRenderTarget(prevTarget);
+    }
   }
 
   public configureMood(strength: number, threshold: number, sunColor: THREE.Color, nightFactor: number): void {

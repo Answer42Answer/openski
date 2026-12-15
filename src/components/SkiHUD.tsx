@@ -112,7 +112,7 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
             )}
           </div>
         ) : (
-          <div className="bg-[#0a0d14]/65 backdrop-blur-md border border-white/12 px-3.5 py-1.5 flex flex-col items-center shadow-lg">
+          <div className="bg-[#0a0d14]/82 border border-white/14 px-3.5 py-1.5 flex flex-col items-center shadow-lg">
             <div className="flex items-center gap-3 text-[10px] font-mono tracking-[0.2em] text-white/85">
               <span className="w-6 h-px bg-white/35" />
               <span className="font-bold text-white">
@@ -474,7 +474,7 @@ export const SkiHUD: React.FC<SkiHUDProps> = ({
             ? { right: 'max(14px, env(safe-area-inset-right, 14px))' }
             : undefined
         }
-        className={`fixed z-20 pointer-events-none flex flex-col items-end bg-[#0a0d14]/65 backdrop-blur-md border border-white/12 shadow-xl ${
+        className={`fixed z-20 pointer-events-none flex flex-col items-end bg-[#0a0d14]/82 border border-white/14 shadow-xl ${
           touchControlsActive
             ? compact
               ? 'top-12 px-2.5 py-1.5'

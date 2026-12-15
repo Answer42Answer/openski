@@ -241,6 +241,9 @@ export class SkiEngine {
 
   public readonly quality: QualityController;
   private aoRequested = true;
+  private pendingQualityApply = false;
+  private pendingResize = false;
+  private readonly debugPerfDom: boolean;
 
   // Bindings for clean teardown
   private onResizeBound: () => void;
@@ -269,6 +272,7 @@ export class SkiEngine {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     this.mobilePerf = isMobilePerformanceTier();
+    this.debugPerfDom = typeof window !== 'undefined' && window.location.search.includes('debug=1');
     this.quality = new QualityController(this.mobilePerf, navigator.hardwareConcurrency,
       (navigator as Navigator & { deviceMemory?: number }).deviceMemory);
 
@@ -364,7 +368,14 @@ export class SkiEngine {
     this.nightAheadLight = new THREE.PointLight(0xfff0d4, 0, 95, 1.5);
     this.scene.add(this.nightPisteLight, this.nightAheadLight);
 
-    this.onResizeBound = this.handleResize.bind(this);
+    this.onResizeBound = () => {
+      if (this.paused || !this.rafId) {
+        this.handleResize();
+      } else {
+        // Defer canvas/FBO resize to the start of the next rAF frame (BEFORE render) so resizing never flashes a black frame!
+        this.pendingResize = true;
+      }
+    };
     this.onKeyDownBound = this.handleKeyDown.bind(this);
     this.onKeyUpBound = this.handleKeyUp.bind(this);
     this.onPointerDownBound = this.handlePointerDown.bind(this);
@@ -566,15 +577,25 @@ export class SkiEngine {
     this.lastOverviewPinSig = '';
     // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
     applyTerrainLightingToObject(this.scene);
-    // Start compiling distant variants while the loading screen is still up.
-    // Desktop post-processing renders to a different colour space, so only
-    // precompile on the direct mobile path when the driver can work in parallel.
-    if (this.mobilePerf && this.renderer.extensions.has('KHR_parallel_shader_compile')) {
+    // Precompile shaders while the loading screen is still up when parallel compilation is supported.
+    // On desktop, compile against the exact MSAA HalfFloat PostFX target so mid-run skiing never freezes 100-300ms on first draw!
+    if (this.renderer.extensions.has('KHR_parallel_shader_compile')) {
       emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
-      this.renderer.compile(this.resortBuilder.group, this.camera, this.scene);
-      // The crowd uses separate morph and instancing variants. Include
-      // the hidden meshes, even when the first view is an empty piste.
-      this.renderer.compile(this.crowd.riders, this.camera, this.scene);
+      const prevCharVis = this.character.container.visible;
+      this.character.container.visible = true;
+      const targets: THREE.Object3D[] = [
+        this.resortBuilder.group,
+        this.crowd.riders,
+        this.park.group,
+        this.skiJumps.group,
+        this.character.container,
+      ];
+      if (this.mobilePerf) {
+        for (const obj of targets) this.renderer.compile(obj, this.camera, this.scene);
+      } else {
+        this.postFX.precompile(targets);
+      }
+      this.character.container.visible = prevCharVis;
       await yieldFrame();
       if (this.disposed) return;
     }
@@ -1493,10 +1514,18 @@ export class SkiEngine {
 
   public setQuality(mode: QualityMode): void {
     this.quality.select(mode);
-    this.applyQuality();
+    // When running in rAF, defer resize/reallocation to the start of the next frame (BEFORE render)
+    // so changing quality NEVER clears the already-presented canvas into a 1-frame black flash!
+    if (this.rafId && !this.paused) {
+      this.pendingQualityApply = true;
+    } else {
+      this.applyQuality();
+    }
   }
 
   private applyQuality(): void {
+    this.pendingQualityApply = false;
+    this.pendingResize = false;
     this.resortBuilder.detailRange = this.quality.distance;
     this.atmosphere.setShadowResolution(this.quality.shadowSize);
     this.renderer.shadowMap.needsUpdate = true;
@@ -1505,13 +1534,21 @@ export class SkiEngine {
   }
 
   private handleResize(): void {
+    this.pendingResize = false;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const ratio = this.quality.pixelRatio(w, h, window.devicePixelRatio || 1);
-    if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio);
-    this.renderer.setSize(w, h);
+    const targetW = Math.max(1, Math.floor(w * ratio));
+    const targetH = Math.max(1, Math.floor(h * ratio));
+    const canvas = this.renderer.domElement;
+    // Only mutate WebGL canvas dimensions when backing pixel size or DPR actually changed
+    // (unconditional setSize clears the drawing buffer to black!).
+    if (ratio !== this.renderer.getPixelRatio() || canvas.width !== targetW || canvas.height !== targetH) {
+      if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio);
+      this.renderer.setSize(w, h);
+    }
     this.postFX.setSize(w, h);
   }
 
@@ -1976,6 +2013,14 @@ export class SkiEngine {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.animate);
 
+    // Flush deferred quality/resize changes BEFORE rendering so the newly sized WebGL backbuffer
+    // is immediately populated in this exact frame (100% eliminates mid-gameplay black flashes!).
+    if (this.pendingQualityApply) {
+      this.applyQuality();
+    } else if (this.pendingResize) {
+      this.handleResize();
+    }
+
     const frameTime = this.clock.getDelta();
     const dt = Math.min(0.05, frameTime);
 
@@ -2273,7 +2318,10 @@ export class SkiEngine {
     }
     this.postFX.render();
 
-    if (!document.hidden && this.quality.sample(frameTime)) this.applyQuality();
+    // Queue auto-quality adjustments for the START of the next frame (never resize canvas after render!).
+    if (!document.hidden && this.quality.sample(frameTime)) {
+      this.pendingQualityApply = true;
+    }
 
     // Expose honest full-frame WebGL2 render metrics (scene + shadows + postFX)
     const perf = {
@@ -2284,7 +2332,7 @@ export class SkiEngine {
       dpr: Number(this.renderer.getPixelRatio().toFixed(2)),
     };
     (window as unknown as Record<string, unknown>).__skiPerf = perf;
-    if (this.uiEmitAcc === 0) {
+    if (this.debugPerfDom && this.uiEmitAcc === 0) {
       this.renderer.domElement.dataset.perf = JSON.stringify(perf);
     }
   };

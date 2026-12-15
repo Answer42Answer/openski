@@ -1690,14 +1690,10 @@ export const China3DMapHub: React.FC<China3DMapHubProps> = ({
                   backgroundColor: isSelected
                     ? 'rgba(255, 255, 255, 0.96)'
                     : isLit
-                    ? compact
-                      ? 'rgba(9, 14, 24, 0.92)'
-                      : 'rgba(9, 14, 24, 0.84)'
-                    : compact
-                    ? 'rgba(9, 13, 22, 0.82)'
-                    : 'rgba(9, 13, 22, 0.70)',
+                    ? 'rgba(9, 14, 24, 0.90)'
+                    : 'rgba(9, 13, 22, 0.80)',
                 }}
-                className={`${compact ? '' : 'backdrop-blur-md'} px-2 py-[3px] text-[10px] font-semibold tracking-wider whitespace-nowrap flex items-center gap-1.5 shadow-md border ${
+                className={`px-2 py-[3px] text-[10px] font-semibold tracking-wider whitespace-nowrap flex items-center gap-1.5 shadow-md border ${
                   isSelected
                     ? 'text-[#0a0c10] border-white'
                     : isLit

@@ -51,9 +51,9 @@ export class QualityController {
     this.frames = this.duration = this.slowWindows = this.fastWindows = 0;
   }
 
-  /** Require sustained load for downgrade and a much longer recovery. Ignore tab resumes. */
+  /** Require sustained load for downgrade and a much longer recovery. Ignore tab resumes & isolated spikes. */
   sample(seconds: number): boolean {
-    if (seconds <= 0 || seconds > .5) return false;
+    if (seconds <= 0 || seconds > .12) return false;
     const cooling = this.cooldown > 0;
     if (cooling) this.cooldown -= seconds;
     this.frames++;
@@ -63,11 +63,11 @@ export class QualityController {
     this.frames = this.duration = 0;
     this.fps = Math.round(1 / average);
     if (this.mode !== 'auto' || cooling) return false;
-    this.slowWindows = average > .021 ? this.slowWindows + 1 : 0;
+    this.slowWindows = average > .022 ? this.slowWindows + 1 : 0;
     this.fastWindows = average < .0175 ? this.fastWindows + 1 : 0;
-    if (this.slowWindows >= 2 && this.index > 0) {
+    if (this.slowWindows >= 3 && this.index > 0) {
       this.index--;
-      this.reset(3);
+      this.reset(4);
       return true;
     }
     if (this.fastWindows >= 10 && this.index < this.initial) {

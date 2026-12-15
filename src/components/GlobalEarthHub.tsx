@@ -171,28 +171,28 @@ const EARTH_FRAGMENT_SHADER = /* glsl */ `
     float bumpStrength = 2.6 * landMask;
     vec3 topoN = normalize(N + T * ((eL - eR) * bumpStrength) + B * ((eD - eU) * bumpStrength));
 
-    // Diffuse & soft wrap sunlight so the dark limb remains readable and majestic
+    // Bright, crisp daytime alpine orbital illumination (never dark or muddy!)
     float ndlRaw = dot(topoN, L);
-    float diffuse = smoothstep(-0.22, 0.88, ndlRaw);
-    float ambient = 0.34;
-    float fillLight = max(dot(topoN, normalize(vec3(-L.x, 0.35, -L.z))), 0.0) * 0.16;
+    float diffuse = smoothstep(-0.38, 0.86, ndlRaw);
+    float ambient = 0.60;
+    float fillLight = max(dot(topoN, normalize(vec3(-L.x, 0.42, -L.z))), 0.0) * 0.16;
 
-    // Ocean realistic specular sun glint + grazing Fresnel sapphire tint
+    // Ocean realistic specular sun glint + crisp sunlit cerulean sheen
     vec3 H = normalize(L + V);
-    float specOcean = pow(max(dot(N, H), 0.0), 46.0) * smoothstep(0.45, 0.85, water) * smoothstep(0.0, 0.25, ndlRaw) * 0.42;
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.1);
+    float oceanMask = smoothstep(0.45, 0.85, water);
+    float specOcean = pow(max(dot(N, H), 0.0), 38.0) * oceanMask * smoothstep(-0.1, 0.3, ndlRaw) * 0.36;
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8);
 
-    // High-mountain subtle sunlit snow sheen
-    float alpineBoost = snow * smoothstep(0.05, 0.65, ndlRaw) * 0.14;
+    // Crisp winter snowpack radiance so major alpine ski regions gleam cleanly
+    float snowSparkle = snow * (0.08 + 0.14 * smoothstep(-0.1, 0.75, ndlRaw));
 
-    vec3 litColor = albedo * (ambient + diffuse * 0.88 + fillLight) + vec3(0.88, 0.95, 1.0) * (specOcean + alpineBoost);
+    vec3 litColor = albedo * (ambient + diffuse * 0.58 + fillLight)
+      + vec3(0.92, 0.97, 1.0) * (specOcean + snowSparkle)
+      + vec3(0.03, 0.10, 0.22) * oceanMask * fresnel * 0.55;
 
-    // Subtle Rayleigh blue atmospheric haze on the limb
-    vec3 atmoColor = mix(vec3(0.24, 0.56, 0.96), vec3(0.55, 0.82, 1.0), smoothstep(-0.1, 0.7, dot(N, L)));
-    litColor = mix(litColor, atmoColor, fresnel * 0.48);
-
-    // Slight gentle warmth for high-elevation illuminated land
-    litColor += vec3(0.04, 0.03, 0.01) * elev * landMask * max(ndlRaw, 0.0);
+    // Clean bright Rayleigh sky-blue atmospheric scattering rim on the horizon limb
+    vec3 atmoColor = mix(vec3(0.36, 0.68, 0.98), vec3(0.66, 0.88, 1.0), smoothstep(-0.2, 0.7, dot(N, L)));
+    litColor = mix(litColor, atmoColor, fresnel * 0.44);
 
     gl_FragColor = vec4(litColor, 1.0);
   }
@@ -302,7 +302,8 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
     if (!host) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x060d1b);
+    // Bright refined Nordic orbital slate-blue (matches China 3D map aesthetic, never pitch black!)
+    scene.background = new THREE.Color(0x10223b);
 
     const camera = new THREE.PerspectiveCamera(
       40,
@@ -322,7 +323,7 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(host.clientWidth, host.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 1.18;
     host.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -457,12 +458,12 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
     scene.add(new THREE.LineSegments(gratGeo, gratMat));
     disposables.push(gratGeo, gratMat);
 
-    // 5. Real Natural Earth 50m World Country Borders
+    // 5. Real Natural Earth 50m World Country Borders (crisp alpine slate-blue readable over bright winter snow!)
     const worldBorderGeo = buildPolylinesGeometry(bundle.countriesVectors.worldRings, EARTH_RADIUS * 1.005);
     const worldBorderMat = new THREE.LineBasicMaterial({
-      color: 0x93c5fd,
+      color: 0x3b6998,
       transparent: true,
-      opacity: 0.23,
+      opacity: 0.44,
       depthWrite: false,
     });
     scene.add(new THREE.LineSegments(worldBorderGeo, worldBorderMat));
@@ -473,9 +474,9 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
     for (const [iso, rings] of Object.entries(bundle.countriesVectors.skiCountryRings)) {
       const g = buildPolylinesGeometry(rings, EARTH_RADIUS * 1.0075);
       const m = new THREE.LineBasicMaterial({
-        color: 0xbae6fd,
+        color: 0x0284c7,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.68,
         depthWrite: false,
       });
       scene.add(new THREE.LineSegments(g, m));
@@ -483,12 +484,12 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
       disposables.push(g, m);
     }
 
-    // 7. Official China Standard Border (Lit Country — Luminous Signal Red + Coral Halo + 10-Dash Line)
+    // 7. Official China Standard Border (Lit Country — Bold Alpine Crimson + Warm Coral Halo + 10-Dash Line)
     const chinaBorderGeo = buildPolylinesGeometry(bundle.countriesVectors.chinaLines, EARTH_RADIUS * 1.012);
     const chinaBorderMat = new THREE.LineBasicMaterial({
-      color: 0xff4d5a,
+      color: 0xe63b2e,
       transparent: true,
-      opacity: 0.96,
+      opacity: 1.0,
       depthWrite: false,
     });
     scene.add(new THREE.LineSegments(chinaBorderGeo, chinaBorderMat));
@@ -496,9 +497,9 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
 
     const chinaHaloGeo = buildPolylinesGeometry(bundle.countriesVectors.chinaLines, EARTH_RADIUS * 1.016);
     const chinaHaloMat = new THREE.LineBasicMaterial({
-      color: 0xfda4af,
+      color: 0xff6b6b,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.52,
       depthWrite: false,
     });
     scene.add(new THREE.LineSegments(chinaHaloGeo, chinaHaloMat));
@@ -687,14 +688,14 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
         (ring.material as THREE.MeshBasicMaterial).opacity = (1 - phase) * 0.68;
       }
 
-      // Highlight selected ski country border smoothly
+      // Highlight selected ski country border smoothly (crisp vibrant cyan/blue readable against white snow!)
       const selId = selectedIdRef.current;
       const selCountryObj = countries.find((c) => c.id === selId);
       const selIso = selCountryObj?.iso ?? '';
       skiCountryBorderMats.forEach((mat, iso) => {
         const active = iso === selIso;
-        mat.color.setHex(active ? 0xffffff : 0xbae6fd);
-        mat.opacity = active ? 0.92 : 0.36;
+        mat.color.setHex(active ? 0x0ea5e9 : 0x2563eb);
+        mat.opacity = active ? 0.98 : 0.54;
       });
       chinaBorderMat.opacity = selId === 'china' ? 1.0 : 0.82;
       chinaHaloMat.opacity = 0.32 + 0.16 * Math.sin(elapsed * 2.4);
@@ -793,7 +794,7 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
 
   return (
     <div
-      className={`relative w-screen h-screen overflow-hidden bg-[#060d1b] select-none transition-opacity duration-300 ${
+      className={`relative w-screen h-screen overflow-hidden bg-[#10223b] select-none transition-opacity duration-300 ${
         divingIntoCountry ? 'opacity-90' : 'opacity-100'
       }`}
     >
@@ -1306,7 +1307,7 @@ export const GlobalEarthHub: React.FC<GlobalEarthHubProps> = ({
           <span className="text-white/30">|</span>
           <span>拖拽旋转 3D 地球 · 滚轮缩放 · 点击中国进入地区选择</span>
           <span className="text-white/30">|</span>
-          <span className="text-sky-200/75">NASA Blue Marble · Natural Earth 50m</span>
+          <span className="text-sky-200/80">NASA Blue Marble · Terra MODIS Snow · Natural Earth 50m</span>
         </div>
       )}
     </div>

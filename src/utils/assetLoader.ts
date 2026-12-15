@@ -381,13 +381,13 @@ export function loadWorldEarthBundle(
       tracker.makeReporter('countries')
     ),
     fetchImageWithProgress(
-      assetUrl('/data/earth/earth_albedo.webp?v=1'),
-      824_000,
+      assetUrl('/data/earth/earth_albedo.webp?v=winter2'),
+      920_000,
       tracker.makeReporter('albedo')
     ),
     fetchImageWithProgress(
-      assetUrl('/data/earth/earth_relief.webp?v=1'),
-      163_000,
+      assetUrl('/data/earth/earth_relief.webp?v=winter2'),
+      166_000,
       tracker.makeReporter('relief')
     ),
   ])

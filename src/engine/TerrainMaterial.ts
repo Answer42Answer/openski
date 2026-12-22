@@ -80,7 +80,10 @@ const surface = /* glsl */ `
   vec4 flow = snowFlow(flowUV,camD,flowQuality);
   #endif
   float run = flow.r;
-  float piste = max(.76*land.r,run);
+  vec4 district = texture2D(uDistrict,uvLand);
+  float apron = district.b;
+  float tread = apron*district.a;
+  float piste = max(max(.76*land.r,run),apron);
   float groomed = smoothstep(.18,.72,piste);
   float powder = 1.-groomed;
   float traffic = length(flow.ba);
@@ -140,7 +143,6 @@ const surface = /* glsl */ `
   // The district layer also packs distant canopy into R (at most
   // 74/255) and crown height into G. Keep its tint without sampling
   // road ruts and packed snow under trees.
-  vec2 district = texture2D(uDistrict,uvLand).rg;
   float outside = (1.-smoothstep(.06,.62,piste))*(1.-smoothstep(.10,.66,land.a));
   float canopy = smoothstep(.008,.026,district.g)*(1.-smoothstep(.291,.36,district.r))*outside;
   float trees = max(land.b*outside*(.16+.84*canopy),canopy*smoothstep(.01,.19,district.r));
@@ -153,6 +155,12 @@ const surface = /* glsl */ `
     relief*=1.-.52*vLoose;
     col*=1.+min(0.,vDeposit.y)*vec3(.178,.142,.089)*vLoose;
   #endif
+  // Ploughed snow follows the DEM. The tiller margin is brighter than the
+  // grey, polished queue and transfer paths. Preserve live steel cuts.
+  relief *= 1.-.84*apron;
+  col *= 1.-apron*vec3(.055,.049,.041)-tread*vec3(.142,.133,.116)*(.69+.61*roll.a);
+  ice=max(ice,.47*tread);
+  road*=1.-.83*apron;
   vec2 packSlope = relief;
   if (nearWeight>0.) {
     // The live cut already contains height, both slopes and polished
@@ -197,6 +205,26 @@ const surface = /* glsl */ `
               (.34+.34*broken+.235*powder)*(1.-.67*crushed-.32*polish);
     relief += cut.yz*(.75+.48*powder+.29*cut.a);
 
+    if(apron>.015){
+      // Red carries paired boot soles, green the single-board scrapes and
+      // twin ski tracks. Two crossing directions break up the repeated pass.
+      vec2 uv=rot*xz/27.+.027*drift.ab;
+      vec4 printWear=textureGrad(uWear,uv,rot*dx/27.,rot*dy/27.)-128./255.;
+      float load=nearWeight*(1.-crushed)*(.48*apron+1.23*tread);
+      float mark=printWear.r+1.15*printWear.g;
+      #ifndef SNOW_MOBILE
+        vec2 second=textureGrad(uWear,xz/36.+.04*roll.ab,dx/36.,dy/36.).rg-128./255.;
+        mark+=.64*second.r+.8*second.g;
+      #endif
+      col*=1.+clamp(mark*load,-.37,.19);
+      relief-=vec2(.882,-.471)*(.34*printWear.a*load);
+      // Parallel finish on the lightly walked margins beyond the run spline.
+      float pitch=max(abs(dot(dx,vec2(.882,-.471))),abs(dot(dy,vec2(.882,-.471))));
+      float comb=nearWeight*apron*(1.-run)*(1.-district.a)*(1.-crushed)*(1.-smoothstep(.009,.027,pitch));
+      float phase=112.1997*rotated.x+.33*roll.a;
+      relief+=vec2(.882,-.471)*.23*comb*sin(phase);
+      col*=1.+.124*comb*cos(phase);
+    }
     if (run>.01 || road>.012) {
       float marks = 0.;
       vec2 tooth = vec2(0.);

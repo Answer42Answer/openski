@@ -8,7 +8,7 @@ export interface Entrance {
   x:number; y:number; z:number; yaw:number;
   width:number; depth:number;
   door:number; landing:number; sill:number; label?:string;
-  type:'terrace'|'rooms'|'porch'|'hall'|'lodge'|'annex'|'village'|'restaurant';
+  type:'terrace'|'rooms'|'porch'|'hall'|'lodge'|'annex'|'village'|'restaurant'|'street';
 }
 
 export function entrance(root:THREE.Group,width:number,depth:number,door:number,
@@ -20,14 +20,14 @@ export function entrance(root:THREE.Group,width:number,depth:number,door:number,
 
 // Sample the perimeter as well as the corners. A central height alone leaves
 // the downhill wall floating on a cross-slope or buries an uphill doorway.
-export function grade(terrain:Pick<TerrainField,'getHeight'>,x:number,z:number,yaw:number,w:number,d:number){
+export function grade(terrain:Pick<TerrainField,'getBaseHeight'>,x:number,z:number,yaw:number,w:number,d:number){
   let low=Infinity,high=-Infinity;
   const c=Math.cos(yaw),s=Math.sin(yaw);
   const cols=Math.max(1,Math.ceil(w/3)),rows=Math.max(1,Math.ceil(d/3));
   for(let j=0;j<=rows;j++)for(let i=0;i<=cols;i++){
     if(j&&j<rows&&i&&i<cols)continue;
     const u=w*(i/cols-.5),v=d*(j/rows-.5);
-    const h=terrain.getHeight(x+c*u+s*v,z+c*v-s*u);
+    const h=terrain.getBaseHeight(x+c*u+s*v,z+c*v-s*u);
     high=Math.max(h,high);
     low=Math.min(h,low);
   }
@@ -94,8 +94,6 @@ export class Threshold {
         return [s*(edge+1.63*v+.11*Math.sin(4*t)),t,windrow*Math.sin(v*Math.PI)*Math.sin(b*Math.PI)-.07];
       },0xe6edf3);
     }
-    surface(Math.ceil(edge*2/step),14,(a,b)=>[(2*a-1)*edge,face+b*(landing-face+7),
-      .035+.013*Math.sin(a*31)-.13*b**15-.12*(a*2-1)**16],0xbcc9d3);
   }
 }
 

@@ -19,7 +19,9 @@ export class PressPose {
   readonly left = new DeckFlex(false);
   readonly right = new DeckFlex(false);
   readonly bindings = new BoardBindings();
-  readonly patch = new THREE.Vector3();
+  /** World-space point under load. Slip is the fraction of the patch's
+   * horizontal velocity perpendicular to the runner. Both values are 0–1. */
+  readonly patch = Object.assign(new THREE.Vector3(),{pressure:0, slip:0});
   readonly duckAngle = THREE.MathUtils.degToRad(12);
   private readonly ik = new BoardLeg(Math.tan(this.duckAngle));
   private readonly suspension = new VerticalTravel();
@@ -87,7 +89,7 @@ export class PressPose {
     }
     // Keep the pivot on the inner end of the pressure patch, just
     // ahead of the loaded mount. A ski also leads its partner here.
-    this.contactZ = (tail ? 1 : -1)*(board ? .405 : .285)*(b?.contactEnd ?? 1);
+    this.contactZ = (tail ? 1 : -1)*(board ? .464 : .312)*(b?.contactEnd ?? 1);
     return this.upperBody;
   }
 
@@ -105,8 +107,18 @@ export class PressPose {
     group.position.z += slip * ((1-c)*p.z + s*p.x);
   }
 
-  contact() {
-    if (this.active) this.loaded.world(this.contactZ, this.patch);
+  contact(inp:AnimInput) {
+    const p=this.patch;
+    const previous=p.pressure, x=p.x, z=p.z;
+    p.pressure=p.slip=0;
+    if(!this.active || inp.airborne || inp.wipedOut || this.hop>0) return;
+    this.loaded.world(this.contactZ,p);
+    p.pressure=this.upperBody;
+    if(previous<=0)return;
+    const dx=p.x-x,dz=p.z-z;
+    const axis=this.loaded.world(this.contactZ+.1,this.a).sub(p);
+    const length=Math.hypot(dx,dz)*Math.hypot(axis.x,axis.z);
+    if(length>1e-6)p.slip=Math.min(1,Math.abs(dx*axis.z-dz*axis.x)/length);
   }
 
   sample(board: boolean) {
@@ -130,12 +142,12 @@ export class PressPose {
     // Set the pelvis before solving the two pinned legs. The heel edge
     // needs less knee travel than the toe side, where the cuffs load up.
     const toe = .5*(Math.hypot(bank,.08)+bank);
-    const height = .94 - .123*flex - .027*toe + .146*(toe-bank);
+    const height = .94 - .123*flex - .017*toe + .197*(toe-bank);
     body.y = THREE.MathUtils.lerp(body.y,height-hip.y,ride);
     body.y = THREE.MathUtils.lerp(body.y,.80-hip.y,w)-.044*this.absorb;
     // The base centre rides above the supporting edge when rolled.
     body.x = THREE.MathUtils.lerp(body.x, (body.y+hip.y-.032)*Math.tan(hipAngle)-hip.x
-      + .145*Math.sin(bank) + ride*(.112*Math.sin(bank)**2-.04*toe), planted*(1-w));
+      + .145*Math.sin(bank) + ride*(.194*Math.sin(bank)**2-.094*toe), planted*(1-w));
     if (tripod) {
       body.x = THREE.MathUtils.lerp(body.x, -.052-hip.x, w);
       body.y = THREE.MathUtils.lerp(body.y, .568-hip.y, w);
@@ -162,7 +174,7 @@ export class PressPose {
     const w = this.upperBody;
     const midZ = (l.z + r.z)*.5;
     const midY = (l.y + r.y)*.5;
-    const stagger = (scissor ? -.182 : tail ? .074 : -.064)*dir;
+    const stagger = (scissor ? -.182 : tail ? .029 : -.032)*dir;
     const level = THREE.MathUtils.smoothstep(w,0,.45);
     this.a.set((-.15-l.x)*w, (midY-l.y)*level+this.left.sole.y-.03, (midZ-l.z+stagger)*w);
     this.b.set((.15-r.x)*w, (midY-r.y)*level+this.right.sole.y-.03, (midZ-r.z-stagger)*w);
@@ -171,12 +183,12 @@ export class PressPose {
     // soles include that translation, so solve only the additional reach.
     this.a.add(shift);
     this.b.add(shift);
-    shift.x -= (scissor ? .138 : .17)*w*dir;
+    shift.x -= (scissor ? .135 : .155)*w*dir;
     const hip = this.joint.setFromMatrixPosition(rig.bones.Hips.matrixWorld)
       .applyMatrix4(this.inverse.copy(rig.stanceGroup.matrixWorld).invert());
     const height = scissor ? .71 : .80 - .085*this.hop;
     shift.y += (midY+height-hip.y)*w - .055*this.absorb;
-    shift.z += (midZ+(scissor ? -.16 : tail ? .26 : -.24)-hip.z)*w;
+    shift.z += (midZ+(scissor ? -.16 : tail ? .24 : -.221)-hip.z)*w;
     this.solve(rig,0);
   }
 

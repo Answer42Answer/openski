@@ -39,10 +39,16 @@ export class EdgeContact {
     if(frame?.surface && contact && !frame.surface.prepared(frame.pos.x,frame.pos.z)){
       group.updateWorldMatrix(true,false);
       contact.load(group.matrixWorld,frame.pos,normal,hop,ski,compact);
-      floor=contact;
+      // A dry piste has no displaced pocket. Settle rotating presses
+      // on the actual groomer triangles instead of the smoothed plane.
+      floor=inp.buttering>0 && ground.cover!.planeClear(frame.pos.x,frame.pos.z,1.5)
+        ? ground : contact;
     }
     const gap=this.clearance(floor,compact)-hop;
-    const slack=group.position.y>.05 ? 0 : .025;
+    // A press pivots off-centre. The support plane can fall away under
+    // either ski during the turn. Follow it down as well as up, leaving
+    // the pop's intentional flight (already subtracted above) intact.
+    const slack=inp.buttering>0 ? .28 : group.position.y>.05 ? 0 : .025;
     return Number.isFinite(gap) ? THREE.MathUtils.clamp(.002-gap,-slack,.28) : 0;
   }
 

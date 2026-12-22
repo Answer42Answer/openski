@@ -8,32 +8,50 @@ export interface DeckSample {
   s: number;
 }
 
-// Integrate a smoothstep tangent through a finite bending zone. Curvature
-// peaks near the loaded binding and vanishes at both ends. Beyond that
-// zone the whole free section follows one tangent, including its binding.
-// uFlex contains direction, start offset, inverse length and tip rocker.
-// uBend contains sin(angle), cos(angle)-1 and the two plate offsets.
+// The integral of a linear change in tangent is quadratic over the
+// flexible span, then linear. Between spans the tangent is constant:
+// each binding gets a rigid transform even on a fully loaded deck.
+const inner = .136, outer = .365, boot = .172;
+const shoulder = .563, shovel = .452;
+
+function ramp(x:number,length:number){
+  const span=Math.min(length,Math.max(0,x));
+  return span*(x-.5*span)/length;
+}
+
 const flexShader = `
   uniform vec4 uFlex, uBend;
   uniform vec2 uRide;
   uniform vec2 uPlateTurn;
   attribute vec2 aRocker;
+  vec2 beamSpan(float x,float len){
+    float t=clamp(x/len,0.,1.);
+    return vec2(t*(x-.5*len*t),t);
+  }
   vec4 deckWarp(float z) {
-    float d = uFlex.x;
-    float u = max(0.,d*z+uFlex.y);
-    float t = min(1.,u*uFlex.z);
-    float run = u*t*t*(1.-.5*t) + .5*max(0.,u-1./uFlex.z);
-    float slope = t*t*(3.-2.*t);
-    vec2 rocker = ((d*z < 0. ? uRide.y : uFlex.w)-1.) * aRocker;
-    float dy = uBend.x*run + uRide.x*z*z + rocker.x;
-    float dz = d*uBend.y*run;
-    return vec4(dy,dz,d*uBend.x*slope+2.*uRide.x*z+rocker.y,1.+uBend.y*slope);
+    float d=uFlex.x, s=d*z, a=abs(z);
+    #ifdef BOARD_BEAM
+      vec2 firstSpan=beamSpan(s+${shoulder},${shoulder-outer});
+      vec2 middle=beamSpan(s+${inner},${2*inner});
+      float h=min(a,${inner}), end=max(0.,a-${outer});
+      vec2 camber=vec2(h*(2.*a-h)+end*end,2.*(h+end));
+    #else
+      vec2 firstSpan=beamSpan(s+${shovel},${shovel-boot});
+      vec2 middle=vec2(0.);
+      float end=max(0.,a-${boot});
+      vec2 camber=vec2(2.*end*end,4.*end);
+    #endif
+    vec2 shift=uFlex.yz*firstSpan.x+uBend.xy*middle.x;
+    vec2 tangent=uFlex.yz*firstSpan.y+uBend.xy*middle.y;
+    vec2 rocker=((s<0.?uRide.y:uFlex.w)-1.)*aRocker;
+    return vec4(shift.x+uRide.x*camber.x+rocker.x,d*shift.y,
+      d*tangent.x+sign(z)*uRide.x*camber.y+rocker.y,1.+tangent.y);
   }
 `;
 
 /** One per runner. All distances in the mesh's binding frame, nose at -Z. */
 export class DeckFlex {
-  private readonly flex = {value: new THREE.Vector4(1, 0, 1, 1)};
+  private readonly flex = {value: new THREE.Vector4(1, 0, 0, 1)};
   private readonly bend = {value: new THREE.Vector4(0,0,0,0)};
   readonly mount = new THREE.Group();
   readonly sole = new THREE.Vector3(0,.03,0);
@@ -52,15 +70,15 @@ export class DeckFlex {
   set(load: number, tailPress: boolean, carve: number, pressure = 1, press = true, vibration = 0) {
     const direction = tailPress ? -1 : 1;
     const free = pressure < 1;
-    const centre = this.board ? .15 : free ? .29 : .16;
-    const length = this.board ? .60 : free ? .51 : .64;
     const angle = load * (press
-      ? this.board ? .535 : (tailPress ? .45 : .50)*(free ? .98 : 1.04)
+      ? this.board ? .514 : free ? .407 : .388
       : (this.board ? .29 : .245)*pressure);
-    // A manufactured shovel relaxes under sustained load. Neither end
-    // should curl back up independently of the beam.
-    this.flex.value.set(direction,centre+length*.5,1/length,1-.985*load);
-    this.bend.value.set(Math.sin(angle),Math.cos(angle)-1,0,0);
+    // Rotate the first plate a little, then take the remaining load
+    // between the feet. On skis the whole boot and tail share one slope.
+    const first = this.board ? angle*.25 : angle;
+    const rise=Math.sin(first),draw=Math.cos(first);
+    this.flex.value.set(direction,rise,draw-1,1-.985*load);
+    this.bend.value.set(Math.sin(angle)-rise,Math.cos(angle)-draw,0,0);
     this.ride.value.set(.019 * carve * (1-THREE.MathUtils.smoothstep(load,0,.5)),
       1-.90*THREE.MathUtils.smoothstep(load,0,.48));
     // Flex only the manufactured rockers (aRocker is zero between
@@ -93,19 +111,25 @@ export class DeckFlex {
   deform(p: THREE.Vector3, rocker = this.rocker(p.z)) {
     const q = this.flex.value, z = p.z;
     const b = this.bend.value;
-    const u = Math.max(0,q.x*z+q.y), t = Math.min(1,u*q.z);
-    const run = u*t*t*(1-.5*t)+.5*Math.max(0,u-1/q.z);
-    p.y += b.x*run + this.ride.value.x*z*z + ((q.x*z < 0 ? this.ride.value.y : q.w)-1)*rocker;
-    p.z += q.x*b.y*run;
+    const s=q.x*z, a=Math.abs(z);
+    const first=this.board ? ramp(s+shoulder,shoulder-outer) : ramp(s+shovel,shovel-boot);
+    const middle=this.board ? ramp(s+inner,2*inner) : 0;
+    const h=Math.min(a,inner);
+    const camber=this.board ? h*(2*a-h)+Math.max(0,a-outer)**2 : 2*Math.max(0,a-boot)**2;
+    p.y += q.y*first+b.x*middle+this.ride.value.x*camber+((s<0 ? this.ride.value.y : q.w)-1)*rocker;
+    p.z += q.x*(q.z*first+b.y*middle);
     return p;
   }
 
   pitch(z: number) {
-    const q = this.flex.value, b = this.bend.value;
-    const t = THREE.MathUtils.clamp((q.x*z+q.y)*q.z,0,1);
-    const slope = t*t*(3-2*t);
-    const dy = q.x*b.x*slope + 2*this.ride.value.x*z + (q.x*z < 0 ? this.ride.value.y : q.w)*this.rocker(z,true);
-    return -Math.atan2(dy,1+b.y*slope);
+    const q=this.flex.value,b=this.bend.value;
+    const s=q.x*z,a=Math.abs(z);
+    const first=THREE.MathUtils.clamp(this.board ? (s+shoulder)/(shoulder-outer) : (s+shovel)/(shovel-boot),0,1);
+    const middle=this.board ? THREE.MathUtils.clamp((s+inner)/(2*inner),0,1) : 0;
+    const camber=this.board ? 2*(Math.min(a,inner)+Math.max(0,a-outer)) : 4*Math.max(0,a-boot);
+    const dy=q.x*(q.y*first+b.x*middle)+Math.sign(z)*this.ride.value.x*camber
+      +(s<0 ? this.ride.value.y : q.w)*this.rocker(z,true);
+    return -Math.atan2(dy,1+q.z*first+b.y*middle);
   }
 
   base(z: number, out: THREE.Vector3) {
@@ -153,7 +177,7 @@ export class DeckFlex {
 
   private patch(material: THREE.Material) {
     const compile = material.onBeforeCompile, key = material.customProgramCacheKey();
-    material.customProgramCacheKey = () => key + '|deckFlex';
+    material.customProgramCacheKey = () => key + (this.board ? '|boardFlex' : '|deckFlex');
     material.onBeforeCompile = (shader, renderer) => {
       compile.call(material,shader,renderer);
       shader.uniforms.uFlex = this.flex;
@@ -161,7 +185,7 @@ export class DeckFlex {
       shader.uniforms.uBend = this.bend;
       shader.uniforms.uPlateTurn = this.plateTurn;
       // Inverse transpose of the yz shear and longitudinal contraction.
-      shader.vertexShader = flexShader + shader.vertexShader
+      shader.vertexShader = (this.board ? '#define BOARD_BEAM\n' : '') + flexShader + shader.vertexShader
         .replace('#include <beginnormal_vertex>', `
           #include <beginnormal_vertex>
           vec4 deckJacobian = deckWarp(position.z);

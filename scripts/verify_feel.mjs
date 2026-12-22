@@ -49,7 +49,9 @@ export function verifyFeel(field,spawn,rider,ChaseCamera) {
           const previous=yaw.at(-1)??0;
           const delta=Math.atan2(-dir.x,-dir.z)-THREE.MathUtils.degToRad(previous);
           yaw.push(previous+radToDeg(Math.atan2(Math.sin(delta),Math.cos(delta))));
-          roll.push(radToDeg(chase.roll));
+          // A level horizon keeps the world Y component of the camera's
+          // right vector at zero, irrespective of pitch and yaw.
+          roll.push(radToDeg(Math.asin(camera.matrixWorld.elements[1])));
           const d=camera.position.distanceTo(p.pos);
           assert.ok(d>=5 && d<=6.1,'follow distance '+d);
         }
@@ -59,8 +61,8 @@ export function verifyFeel(field,spawn,rider,ChaseCamera) {
         const yawAcceleration=p99(derivative(derivative(yaw)));
         assert.ok(speed>=55 && speed<=75,style+' linked speed '+speed);
         assert.ok(p99(rate)<=170 && p99(derivative(rate))<=2300,'body crossover '+[style,hz,p99(rate),p99(derivative(rate))]);
-        assert.ok(yawAcceleration<=150,'yaw acceleration '+yawAcceleration);
-        assert.ok(Math.max(...roll.map(Math.abs))<=1 && p99(derivative(roll))<=4,'bank');
+        assert.ok(yawAcceleration<=135,'yaw acceleration '+yawAcceleration);
+        assert.ok(Math.max(...roll.map(Math.abs))<1e-5 && p99(derivative(roll))<1e-4,'level horizon');
         ref??=p.pos.clone();
         assert.ok(p.pos.distanceTo(ref)<.001);
         if(hz===60)console.log(style+' 9 s linked keys '+(startLeft?'left':'right'), {
@@ -101,6 +103,10 @@ export function verifyDescent(spawn,rider,ChaseCamera,checkBoots) {
         chase.update(scene,camera,'third',dt,2+i*dt,0,0,0,.35);
         if(i<0)continue;
         checkBoots(rider,rider.exposureRig,style==='ski');
+        if(style==='ski')for(const pole of [rider.exposureRig.poleL,rider.exposureRig.poleR]){
+          const tip=pole.localToWorld(new THREE.Vector3(0,-1.18,0));
+          assert.ok(tip.y>=p.terrain.getHeight(tip.x,tip.z),'pole on steep grade');
+        }
         const feet=at('LeftFoot').lerp(at('RightFoot'),.5);
         const v=p.vel, speed=Math.hypot(v.x,v.z);
         steep ||= t.slopeDeg>25 && speed*3.6>70;
@@ -116,7 +122,8 @@ export function verifyDescent(spawn,rider,ChaseCamera,checkBoots) {
         far=Math.max(far,distance);
         low=Math.min(low,clearance);
         high=Math.max(high,clearance);
-        assert.ok(Math.abs(p.render.pos.clone().project(camera).y+.4)<.07,'feet framing');
+        const fraction=.5-.5*p.render.pos.clone().project(camera).y;
+        assert.ok(fraction>.765 && fraction<.86,'feet framing '+fraction);
       }
       const vertical=heights.slice(1,-1).map((v,j)=>Math.abs((heights[j]+heights[j+2]-2*v)*hz*hz));
       assert.ok(Math.max(...vertical)<=40,'steep camera acceleration '+Math.max(...vertical));
@@ -129,7 +136,7 @@ export function verifyDescent(spawn,rider,ChaseCamera,checkBoots) {
     }
     const label=style+' warmed-up '+(startLeft?'left':'right');
     assert.ok(worst<4400 && percentile<3000,label+' joint acceleration '+percentile+' / '+worst);
-    assert.ok(near>=5 && far<=6.1 && low>=1.6 && high<=2.6,label+' camera '+[near,far,low,high]);
+    assert.ok(near>=5 && far<=6.1 && low>=1.0 && high<=2.4,label+' camera '+[near,far,low,high]);
     console.log(label,'joint p99/max',Math.round(percentile),Math.round(worst),
       'distance',near.toFixed(2),far.toFixed(2),'clearance',low.toFixed(2),high.toFixed(2));
   }

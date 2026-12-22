@@ -104,6 +104,34 @@ export async function verifyCarve(load,rider,checkBoots) {
     assert.deepEqual(fov,['54.0','62.9','66.0']);
   }
 
+  // Project the running surface, geometric horizon and geared silhouette
+  // (helmet crown to the nearest tail) through the actual chase lens.
+  for(const style of ['ski','snowboard'])for(const grade of [9,12])for(const speed of [30,60,90]){
+    const p=field(grade,style),chase=new ChaseCamera();
+    const scene={physics:p,terrain:p.terrain,collisions:p.collisions,
+      crowd:{cameraRise:()=>0},skiJumps:{hills:[]}};
+    const camera=new THREE.PerspectiveCamera(55,1.78,.25,36000);
+    rider.setStyle(style);
+    rider.stanceInitialized=false;
+    for(let i=0;i<30;i++){
+      p.vel.z=-speed/3.6;
+      const t=p.step(1/60,{});
+      rider.container.position.copy(p.render.pos);
+      rider.update(p.render.pose(p,p.terrain,{},t,1/60,i/60,0));
+      chase.update(scene,camera,'third',1/60,i/60,0,0,0,.35);
+    }
+    camera.updateMatrixWorld();
+    const point=v=>.5-.5*v.project(camera).y;
+    const eye=camera.position;
+    const gap=eye.y-p.terrain.getHeight(eye.x,eye.z);
+    const horizon=point(eye.clone().add(camera.getWorldDirection(new THREE.Vector3()).setY(0)));
+    const feet=point(p.render.pos.clone());
+    const crown=point(rider.exposureRig.bones.Head.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0,.23,0)));
+    const size=Math.max(...rider.sampleDeck().map(q=>point(new THREE.Vector3().copy(q))))-crown;
+    assert.ok(gap>=1.2 && gap<=1.7 && horizon>=.35 && horizon<=.42 && feet>=.78 && feet<=.84
+      && size>=.30 && size<=.36,'chase framing '+[style,grade,speed,gap,horizon,feet,size]);
+  }
+
   // Use the same input sample at common 30 Hz boundaries and measure the
   // actual rendered camera, including the intermediate 120 Hz states.
   function run(style,hz,motion) {
@@ -267,8 +295,16 @@ export async function verifyCarve(load,rider,checkBoots) {
       }
       if(ski){
         const width=rig.skiR.position.clone().sub(rig.skiL.position);
-        assert.ok(Math.abs(Math.hypot(width.x,width.y)-.30)<.003,'parallel track width');
-        assert.ok(Math.abs(width.z)<.136,'inside ski lead');
+        // Let the feet draw in 12 mm each as the skis come flat.
+        const target=.276+.024*THREE.MathUtils.smoothstep(Math.abs(rider.balance.bank),.06,.52);
+        assert.ok(Math.abs(Math.hypot(width.x,width.y)-target)<.003,'parallel track width');
+        assert.ok(Math.abs(width.z)<.107,'inside ski lead');
+        const axis=s=>new THREE.Vector3(0,0,-1).transformDirection(s.matrixWorld);
+        assert.ok(axis(rig.skiL).angleTo(axis(rig.skiR))<degToRad(3),'parallel tips');
+        for(const pole of [rig.poleL,rig.poleR]){
+          const tip=pole.localToWorld(new THREE.Vector3(0,-1.18,0));
+          assert.ok(tip.y>=p.terrain.getHeight(tip.x,tip.z),'pole below slope');
+        }
         const plant=rider.polePlant;
         if(plant.remaining>.22 && plant.remaining<.286){
           const pole=plant.side>0?rig.poleR:rig.poleL;
@@ -387,6 +423,30 @@ export async function verifyCarve(load,rider,checkBoots) {
   }
   await verifyLips(load,gradeRun(TerrainField,g,trails),gold,rider,ChaseCamera,checkBoots);
   await verifyFloat(load,spawn,gold,rider,ChaseCamera);
+  // Follow the rotating loaded end on the graded DEM, including the point
+  // where both tails pass across the slope. Only a pop may leave the snow.
+  for(const hz of [30,60,120]){
+    const p=spawn('ski');
+    rider.setStyle('ski');
+    rider.stanceInitialized=false;
+    let frames=0,gap=0,clearance=Infinity;
+    for(let i=-hz;i<2*hz;i++){
+      const keys={trick:i>=0&&i<.1*hz};
+      const t=p.step(1/hz,keys);
+      rider.container.position.copy(p.render.pos);
+      rider.update(p.render.pose(p,graded,keys,t,1/hz,i/hz,0));
+      if(!p.buttering)continue;
+      assert.equal(p.butterVariant,0);
+      frames++;
+      gap=Math.max(gap,rider.skiBase.clearance(graded));
+      for(const pole of [rider.exposureRig.poleL,rider.exposureRig.poleR]){
+        const tip=pole.localToWorld(new THREE.Vector3(0,-1.18,0));
+        clearance=Math.min(clearance,tip.y-graded.getHeight(tip.x,tip.z));
+      }
+    }
+    console.log('Ski press',hz,'Hz, rail gap / pole clearance mm',Math.round(1000*gap),Math.round(1000*clearance));
+    assert.ok(frames>.7*hz && gap<.005 && clearance>=0,'press on slope '+[frames,gap,clearance]);
+  }
   verifyDescent(spawn,rider,ChaseCamera,checkBoots);
   verifyFeel(field,spawn,rider,ChaseCamera);
   for(const tuck of [false,true]){

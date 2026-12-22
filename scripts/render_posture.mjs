@@ -26,10 +26,10 @@ try {
     rider.container.updateMatrixWorld(true);
     draw(rider.container.matrixWorld.clone().invert(),rider.exposureRig);
     if(column===2)save(name);
-  });
+  },true);
   writeFileSync(out+'/index.html',`<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>OpenSki · A10 posture</title>
+    <title>OpenSki · Posture and press contact</title>
     <style>
       body{background:#122032;color:#f3f6fb;margin:3vw;font:16px system-ui}
       main{display:grid;gap:2vw;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr))}
@@ -37,7 +37,7 @@ try {
       p{color:#c0d2e5;max-width:76ch}img{width:100%;display:block}
       figcaption{display:flex;padding:.6rem 0}span{width:33.33%;text-align:center}
     </style>
-    <h1>OpenSki · A10 posture</h1>
+    <h1>OpenSki · Posture and press contact</h1>
     <p>Rows show the side, rear and front views. Turns run at 54 km/h and presses at 26 km/h.
     These offline renders use the game skeleton and deck flex with simplified materials and lighting.</p>
     <main>${sheets.join('')}</main></html>`);

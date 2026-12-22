@@ -141,11 +141,11 @@ export class CarveTracks {
     this.mesh.geometry.setDrawRange(0,0);
   }
 
-  public stamp(p: THREE.Vector3, heading: number, style: RideStyle, load: number, edge = 0, left = -.12, right = .12, powderDepth = 0) {
+  public stamp(p: THREE.Vector3, heading: number, style: RideStyle, load: number, edge = 0, left = -.12, right = .12, powderDepth = 0, pressSlip?: number) {
     if (this.style !== style) this.break();
     this.style = style;
     const travel = this.last.distanceToSquared(p);
-    if (this.connected && travel < .04) return;
+    if (this.connected && travel < (pressSlip===undefined ? .04 : .005625)) return;
     const append = this.connected && travel < 25;
     const start = this.cursor * STRIDE;
     const stride = Math.sqrt(travel);
@@ -157,7 +157,11 @@ export class CarveTracks {
     const pow = THREE.MathUtils.clamp(powderDepth, 0, 1);
     const carve = Math.tanh(Math.abs(edge)*3.6);
     // A sideslip scuffs a wider patch than an edge following its own cut.
-    const slip=append? Math.abs((p.x-this.last.x)*rx+(p.z-this.last.z)*rz)/stride : 0;
+    // A press stroke follows the path of the tip. Its heading alone
+    // loses the rotation of the deck across the stroke.
+    const slip=pressSlip===undefined
+      ? (append ? Math.abs((p.x-this.last.x)*rx+(p.z-this.last.z)*rz)/stride : 0)
+      : .13+.19*pressSlip;
     // Use the settled floor even when the contact patch moves relative
     // to the rider in a press. Don't bake a takeoff or a rail into snow.
     const pocket=this.terrain.cover?.contact;

@@ -31,10 +31,15 @@ export function chaseBoom(terrain: Pick<TerrainField,'getHeight'>, pos: Vector3,
   const angle=elevation(terrain,pos,x,z,radius,height,-Math.atan(grade),elevated ? 0 : 2);
   const run=radius*Math.cos(angle);
   eye.set(pos.x+x*run,pos.y+radius*Math.sin(angle),pos.z+z*run);
-  // Hold the feet at a constant angle below the optical axis.
-  const pitch=angle-MathUtils.lerp(.205+.05*width,.253,show)+.055*fall;
-  const span=8*Math.cos(pitch);
-  aim.set(eye.x-x*span,eye.y-8*Math.sin(pitch),eye.z-z*span);
+  // Frame the feet at 81% of the view. On flats and steeps the
+  // horizon and feet compete, so ease the pitch toward the skyline.
+  const lens=Math.tan(MathUtils.degToRad(27+6*width));
+  const foot=angle-Math.atan(.62*lens);
+  const level=Math.atan(.23*lens);
+  const view=foot+.028*Math.tanh((level-foot)/.074);
+  const pitch=MathUtils.lerp(view,angle-.253,show)+.055*fall;
+  const span=16*Math.cos(pitch);
+  aim.set(eye.x-x*span,eye.y-16*Math.sin(pitch),eye.z-z*span);
 }
 
 /** The damped eye can lag the desired arc on a convex roll or a sudden
@@ -44,7 +49,7 @@ export function constrainBoom(terrain: Pick<TerrainField,'getHeight'>, pos: Vect
   const floor=terrain.getHeight(eye.x,eye.z);
   const clearance=eye.y-floor;
   const radius=limit(distance,5,6.1,.08);
-  const height=limit(clearance,1.6,2.6,.18);
+  const height=limit(clearance,1.20,2.32,.16);
   if(radius===distance && height===clearance)return;
   const run=Math.hypot(eye.x-pos.x,eye.z-pos.z);
   if(run<.01)return;

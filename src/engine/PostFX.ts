@@ -3,6 +3,7 @@ import type { WindowNeighbours } from './Architecture';
 import { GuestExposure,type PassingGuest } from './GuestExposure';
 import { RiderExposure, type ExposureRig } from './RiderExposure';
 import type { RiderShadow } from './RiderShadow';
+import { addContactShadows, scaleDepth, sceneUv, SceneViewport } from './SceneViewport';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -13,7 +14,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
  * scene into the single-sample target. OUTPUT.Off still runs the depth
  * and denoising stages. Keep the native debug outputs available. */
 export class SnowOcclusionPass extends GTAOPass {
-  constructor(scene:THREE.Scene,camera:THREE.Camera,width:number,height:number,red=true){
+  constructor(scene:THREE.Scene,camera:THREE.Camera,width:number,height:number,red=true,rect={value:new THREE.Vector4(1,1,1,1)}){
     super(scene,camera,width,height);
     // AO and its Poisson average are scalar. Preserve the same 16-bit
     // precision, including the 1.0 cleared for sky pixels. The resolved
@@ -23,10 +24,14 @@ export class SnowOcclusionPass extends GTAOPass {
       if(red)target.texture.format=THREE.RedFormat;
     }
     this.pdMaterial.defines.SAMPLE_LUMINANCE='a.r';
+    scaleDepth(this.gtaoMaterial,rect);
+    scaleDepth(this.pdMaterial,rect);
+    addContactShadows(this.pdMaterial);
     const m=this.blendMaterial;
+    m.uniforms.uSceneRect=rect;
     m.blending=THREE.NoBlending;
     m.uniforms.tScene={value:null};
-    m.fragmentShader=`
+    m.fragmentShader=sceneUv+`
       uniform sampler2D tScene,tDiffuse;
       uniform float intensity;
       varying vec2 vUv;
@@ -34,7 +39,7 @@ export class SnowOcclusionPass extends GTAOPass {
         float ao=texture2D(tDiffuse,vUv).r;
         // A non-finite texel must not reach the HDR bloom chain or temporal history.
         float safeAo=ao>=0. && ao<=1.?ao:1.;
-        vec4 sc=texture2D(tScene,vUv);
+        vec4 sc=texture2D(tScene,sceneUv(vUv));
         sc.rgb=vec3(
           (sc.r>=0. && sc.r<32.)?sc.r:(sc.r>=32.?32.:0.),
           (sc.g>=0. && sc.g<32.)?sc.g:(sc.g>=32.?32.:0.),
@@ -72,7 +77,6 @@ export class SnowOcclusionPass extends GTAOPass {
  * 1. Hardware WebGL2 4x MSAA HalfFloat RenderTarget (razor-sharp cables, B-nets, poles & spruce boughs!)
  * 2. HDR Selective UnrealBloomPass (sun glints, Altay city windows, night floodlights)
  * 3. Custom GLSL AlpineCinemaPass:
- *    - Screen-space Golden Sunset Anamorphic Halo & Atmospheric Sun-Shafts
  *    - Depth-aware camera shutter with a separate subject mask
  *    - UE5-style Filmic S-Curve Contrast & Cool-Shadow / Warm-Highlight Color Grading + Vignette
  */
@@ -81,9 +85,6 @@ const AlpineCinemaShader = {
     tDiffuse: { value: null },
     tPrevious: { value:null },
     uTemporal: { value:0 },
-    uSunScreenPos: { value: new THREE.Vector2(0.5, 0.7) },
-    uSunVisible: { value: 0.0 },
-    uSunTint: { value: new THREE.Color(0xff9c4d) },
     uSpeedBlur: { value: 0.0 },
     uDepth: {value:null},
     uClipToLast: {value:new THREE.Matrix4()},
@@ -115,13 +116,10 @@ const AlpineCinemaShader = {
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
     }
   `,
-  fragmentShader: `
+  fragmentShader: sceneUv+`
     uniform sampler2D tDiffuse;
     uniform sampler2D tPrevious;
     uniform float uTemporal;
-    uniform vec2 uSunScreenPos;
-    uniform float uSunVisible;
-    uniform vec3 uSunTint;
     uniform float uSpeedBlur;
     uniform sampler2D uDepth;
     uniform mat4 uClipToLast;
@@ -175,7 +173,7 @@ const AlpineCinemaShader = {
       float level=dot(col,luma);
       vec2 slope=vec2(dFdx(level),dFdy(level));
       if(uShutter>.0001) {
-        float depth=texture2D(uDepth,vUv).r;
+        float depth=texture2D(uDepth,sceneUv(vUv)).r;
         // Sky pixels (far plane) need neither depth reprojection, temporal AA nor shutter blur (~35-45% of screen!)
         if(depth<.9999) {
         vec4 clip=vec4(vUv*2.-1.,depth*2.-1.,1.);
@@ -299,7 +297,7 @@ const AlpineCinemaShader = {
           for(int i=-2;i<=2;i++){
             if(i==0)continue;
             vec2 at=clamp(vUv+float(i)*.25*motion,.0001,.9999);
-            float z=texture2D(uDepth,at).r;
+            float z=texture2D(uDepth,sceneUv(at)).r;
             float relativeDepth=(z-depth)/max(1.-depth,.0003);
             float confidence=1.-smoothstep(.07,.42,abs(relativeDepth));
             // A thin moving foreground edge exposes its background
@@ -325,16 +323,6 @@ const AlpineCinemaShader = {
       #include <colorspace_fragment>
       col = gl_FragColor.rgb;
 
-      // 2. Cinema Golden Sunset Anamorphic Streak & Warm Solar Halo (rich sunset glow without washing out snow contours!)
-      if (uSunVisible > 0.01) {
-        vec2 dSun = vUv - uSunScreenPos;
-        vec2 dAspect = vec2(dSun.x * 1.65, dSun.y);
-        float rSun = length(dAspect);
-        float halo = exp(-rSun * 3.8) * 0.115 + exp(-rSun * 14.0) * 0.085;
-        float anamorphic = exp(-abs(dSun.y) * 30.0) * exp(-abs(dSun.x) * 2.5) * 0.095;
-        col += uSunTint * (halo + anamorphic) * uSunVisible;
-      }
-
       // 3. Gentle toe-safe filmic grading (even softer at dusk/sunset so shadows stay luminous & breathable!)
       vec3 sCurve = smoothstep(vec3(0.0), vec3(1.0), col);
       float effContrast = clamp(uContrast * (1.0 - uNightFactor * 0.45), 0.0, 0.5);
@@ -345,7 +333,7 @@ const AlpineCinemaShader = {
       float gLuma = dot(graded, vec3(0.2126, 0.7152, 0.0722));
       graded = mix(vec3(gLuma), graded, uSaturation);
       // Subtle cool alpine shadow tint vs warm sunlit peak highlight tint
-      vec3 shadowTint = mix(vec3(0.97, 0.99, 1.02), vec3(0.95, 0.97, 1.03), uNightFactor);
+      vec3 shadowTint = mix(vec3(.997,1.,1.004), vec3(.971,.984,1.016), uNightFactor);
       vec3 highTint = mix(vec3(1.02, 1.00, 0.98), vec3(0.99, 1.00, 1.02), uNightFactor);
       graded *= mix(shadowTint, highTint, smoothstep(0.18, 0.78, gLuma));
 
@@ -368,7 +356,7 @@ export class AlpinePostFX {
   private renderTarget: THREE.WebGLRenderTarget | null = null;
   private previous:THREE.WebGLRenderTarget|null=null;
   private canReuse=false;
-  private tmpVec = new THREE.Vector3();
+  private viewport?:SceneViewport;
   private bypass: boolean;
   riderShadow?: RiderShadow;
   panes?: WindowNeighbours;
@@ -414,6 +402,9 @@ export class AlpinePostFX {
     });
 
     this.composer = new EffectComposer(renderer, this.renderTarget);
+    // Keep the sampling control on the scene attachment, not the
+    // ping-pong buffer that rotates with temporal history.
+    this.renderTarget = this.composer.renderTarget2;
     // Only the scene needs multisampling. The AO composite writes one colour
     // per resolved pixel and the final pass writes straight to the canvas.
     this.composer.renderTarget1.samples = 0;
@@ -421,8 +412,10 @@ export class AlpinePostFX {
     this.composer.addPass(new RenderPass(scene, camera));
 
     // Ground-Truth Ambient Occlusion: subtle natural contact shadows under skis, lodges & trees (never heavy black halos)
+    this.viewport = new SceneViewport();
+    this.composer.addPass(this.viewport.resolve);
     this.gtaoPass = new SnowOcclusionPass(scene, camera, width, height,
-      renderer.extensions.has('EXT_color_buffer_float'));
+      renderer.extensions.has('EXT_color_buffer_float'),this.viewport.rect);
     // Reuse the resolved MSAA depth from the *same* pose and projection.
     // GTAO reconstructs view normals across the more continuous side of
     // each edge. Transparent spray, halos and tracks do not write depth.
@@ -482,7 +475,14 @@ export class AlpinePostFX {
     this.bloomPass.setSize(Math.max(256,width >> 1),Math.max(256,height >> 1));
 
     this.cinemaPass = new ShaderPass(AlpineCinemaShader);
+    this.cinemaPass.uniforms.uSceneRect=this.viewport.rect;
     this.composer.addPass(this.cinemaPass);
+  }
+
+  /** Called before culling so line coverage and flake sizes use scene pixels. */
+  public setSceneScale(scale:number):number {
+    if(!this.viewport || !this.composer) return this.renderer.domElement.height;
+    return this.viewport.set(this.composer.renderTarget2,scale,!!this.gtaoPass?.enabled);
   }
 
   private applyAoSize(): void {
@@ -498,11 +498,6 @@ export class AlpinePostFX {
   public setAmbientOcclusion(enabled: boolean, intensity = 0.24, resolutionScale = 0.5): void {
     if (!this.gtaoPass) return;
     if(this.gtaoPass.enabled!==enabled)this.canReuse=false;
-    if(!enabled && this.previous){
-      this.previous.dispose();
-      this.previous=null;
-      this.cinemaPass!.uniforms.tPrevious.value=null;
-    }
     this.gtaoPass.enabled = enabled;
     this.gtaoPass.blendIntensity = intensity;
     if (resolutionScale !== this.aoScale) {
@@ -529,9 +524,13 @@ export class AlpinePostFX {
     this.composer.renderTarget1.setSize(effW, effH);
     this.composer.renderTarget2.setSize(effW, effH);
     this.canReuse = false;
-    if (this.previous) {
+    if (effW*effH<=3200000) {
+      if (this.previous) this.previous.setSize(effW,effH);
+      else this.previous=this.composer.renderTarget1.clone();
+      this.renderer.initRenderTarget(this.previous);
+    } else if (this.previous) {
       this.previous.dispose();
-      this.previous = null;
+      this.previous=null;
     }
     if (this.cinemaPass) {
       this.cinemaPass.uniforms.tPrevious.value = null;
@@ -545,25 +544,28 @@ export class AlpinePostFX {
     this.applyAoSize();
   }
 
-  /** Precompile desktop scene shaders into the exact MSAA HalfFloat target used during rendering (eliminates mid-run shader-compile freezes). */
-  public precompile(objects: THREE.Object3D[]): void {
-    if (this.bypass || !this.composer) return;
+  /** compileAsync traverses hidden LODs too. Restore the renderer
+   * immediately after submission while parallel compiles are pending. */
+  public precompile() {
     const prevTarget = this.renderer.getRenderTarget();
     try {
-      this.renderer.setRenderTarget(this.composer.renderTarget2);
-      for (const obj of objects) {
-        this.renderer.compile(obj, this.camera, this.scene);
+      if(this.composer && this.viewport) {
+        const {renderTarget1,renderTarget2}=this.composer;
+        this.renderer.setRenderTarget(renderTarget2);
+        this.renderer.clear();
+        this.viewport.resolve.render(this.renderer,renderTarget1,renderTarget2,0,false);
+        this.renderer.setRenderTarget(renderTarget2);
       }
+      return this.renderer.compileAsync(this.scene,this.camera);
     } finally {
       this.renderer.setRenderTarget(prevTarget);
     }
   }
 
-  public configureMood(strength: number, threshold: number, sunColor: THREE.Color, nightFactor: number): void {
+  public configureMood(strength: number, threshold: number, _sunColor: THREE.Color, nightFactor: number): void {
     if (this.bypass || !this.bloomPass || !this.cinemaPass) return;
     this.bloomPass.strength = strength;
     this.bloomPass.threshold = threshold;
-    this.cinemaPass.uniforms.uSunTint.value.copy(sunColor);
     this.cinemaPass.uniforms.uNightFactor.value = nightFactor;
   }
 
@@ -591,6 +593,10 @@ export class AlpinePostFX {
     if (this.bypass || !this.cinemaPass) return;
     const u=this.cinemaPass.uniforms;
     u.uTime.value = elapsed;
+    if(this.gtaoPass?.enabled){
+      this.gtaoPass.pdMaterial.uniforms.uSunStep.value.set(sunDir.x,sunDir.y,sunDir.z,0)
+        .applyMatrix4(camera.matrixWorldInverse).applyMatrix4(camera.projectionMatrix);
+    }
     const dt=elapsed-this.lastTime;
     const continuous=dt>0 && dt<.08 && this.lastPosition.distanceToSquared(camera.position)<16 &&
       this.lastRotation.angleTo(camera.quaternion)<.12 && Math.abs(camera.fov-this.lastFov)<3;
@@ -642,22 +648,6 @@ export class AlpinePostFX {
     }
     this.priorPoleMask=poleMask;
 
-    // Project distant sun into screen UV space for subtle golden anamorphic flare & sun shafts
-    const camFwd = this.tmpVec.set(0,0,-1).applyQuaternion(camera.quaternion);
-    const facingSun = camFwd.dot(sunDir);
-    if (facingSun > 0.15 && nightFactor < 0.85) {
-      this.tmpVec.copy(camera.position).addScaledVector(sunDir, 10000);
-      this.tmpVec.project(camera);
-      const sx = this.tmpVec.x * 0.5 + 0.5;
-      const sy = this.tmpVec.y * 0.5 + 0.5;
-      this.cinemaPass.uniforms.uSunScreenPos.value.set(sx, sy);
-      const inFrame = 1.0 - THREE.MathUtils.smoothstep(Math.hypot(sx - 0.5, sy - 0.5), 0.45, 1.15);
-      this.cinemaPass.uniforms.uSunVisible.value =
-        THREE.MathUtils.smoothstep(facingSun, 0.15, 0.72) * inFrame * (1.0 - nightFactor * 0.75);
-    } else {
-      this.cinemaPass.uniforms.uSunVisible.value = 0.0;
-    }
-
     // Speed-reactive shutter length (ramps smoothly from 42 km/h -> 96 km/h, center stays sharp!)
     const rawNorm = THREE.MathUtils.clamp((speedKmh - 42) / 52, 0, 1);
     const speedNorm = rawNorm * rawNorm * (3 - 2 * rawNorm);
@@ -665,7 +655,7 @@ export class AlpinePostFX {
     this.cinemaPass.uniforms.uSpeedBlur.value = THREE.MathUtils.lerp(
       this.cinemaPass.uniforms.uSpeedBlur.value,
       targetBlur,
-      0.14
+      1-Math.exp(-9.05*Math.max(0,Math.min(.08,dt)))
     );
   }
 
@@ -679,7 +669,7 @@ export class AlpinePostFX {
     // pass writes the 4x target. The composite writes the single-sample one.
     const resolved=this.composer.renderTarget1;
     const u=this.cinemaPass!.uniforms;
-    const temporal=!!this.gtaoPass?.enabled && resolved.width*resolved.height<=3200000;
+    const temporal=!!this.gtaoPass?.enabled && !!this.previous;
     u.uTemporal.value=temporal&&this.canReuse&&this.previous?1:0;
     u.tPrevious.value=u.uTemporal.value?this.previous!.texture:null;
     if(this.panes){
@@ -691,7 +681,7 @@ export class AlpinePostFX {
     this.composer.render();
     this.panes?.viewProjection.value.multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse);
     if(temporal){
-      this.composer.renderTarget1=this.previous??resolved.clone();
+      this.composer.renderTarget1=this.previous!;
       this.previous=resolved;
     }
     this.canReuse=temporal;

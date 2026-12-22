@@ -161,7 +161,9 @@ const FRAG_SUN = /* glsl */ `
       if (outside(p)) break;
       float h = sampleH(p);
       float rayH = h0 + tanS * d;
-      res = min(res, uSoft * (rayH - h - uBias) / d);
+      // Lift the receiver. Subtracting the bias would put a flat
+      // snowfield into its own shadow at low solar elevations.
+      res = min(res, .5 + uSoft * (rayH + uBias - h) / d);
       if (res <= 0.0) { res = 0.0; break; }
       if (rayH > uMaxH) break;
       d *= SUN_GROWTH;
@@ -192,7 +194,34 @@ const FRAG_SUN = /* glsl */ `
     vec2 xz = uOrigin + vUv * uWorld;
     float h0 = sampleH(xz);
     float vis = sunVisibility(xz, h0) * forestVisibility(xz);
-    gl_FragColor = vec4(vis,vis*cityLight(xz,h0),vis,1.0);
+    // Direct energy available for one diffuse bounce. Include local
+    // grade and canopy. A shadowed neighbour cannot return sunlight.
+    vec2 x = vec2(uTexel,0.);
+    vec2 z = x.yx;
+    vec3 n = normalize(vec3(sampleH(xz-x)-sampleH(xz+x),2.*uTexel,
+                            sampleH(xz-z)-sampleH(xz+z)));
+    float canopy = uForestShadow>0. ? texture2D(uSplat,vUv).b : 0.;
+    float ground = vis*cityLight(xz,h0);
+    float flux = ground*max(0.,dot(n,uSunDir))*(1.-.76*canopy);
+    gl_FragColor = vec4(vis,ground,flux,1.);
+  }
+`;
+
+// Gather on a separate target once per solar change. The blue channel
+// travels with visibility so no extra samples are needed at run time.
+const FRAG_BOUNCE = /* glsl */ `
+  uniform sampler2D uIncident;
+  varying vec2 vUv;
+  void main() {
+    vec2 r = 3.5/vec2(textureSize(uIncident,0));
+    vec2 x = vec2(r.x,0.), y = vec2(0.,r.y);
+    vec2 a = 2.*r, b = vec2(a.x,-a.y);
+    vec2 sun = texture2D(uIncident,vUv).rg;
+    float nearFlux = texture2D(uIncident,vUv+x).b + texture2D(uIncident,vUv-x).b
+                   + texture2D(uIncident,vUv+y).b + texture2D(uIncident,vUv-y).b;
+    float farFlux = texture2D(uIncident,vUv+a).b + texture2D(uIncident,vUv-a).b
+                  + texture2D(uIncident,vUv+b).b + texture2D(uIncident,vUv-b).b;
+    gl_FragColor = vec4(sun,.16*nearFlux+.09*farFlux,1.);
   }
 `;
 
@@ -240,7 +269,11 @@ const FRAG_SKY = /* glsl */ `
     }
     float tpi = (h0 - sumNear / 8.0) / uTpiNear * 0.6 + (h0 - sumFar / 8.0) / uTpiFar * 0.4;
     float expo = clamp(0.5 + tpi * uTpiGain, 0.0, 1.0);
-    float ambient = sky * mix(1.0 - uTpiAmp, 1.0 + uTpiAmp, expo);
+    // Preserve horizon visibility in B. Add local canopy occlusion
+    // only to the ambient channel, retaining open groomer corridors.
+    vec3 land = uForestShadow>0. ? texture2D(uSplat,vUv).rgb : vec3(0.);
+    float canopy = .24*land.b*(1.-land.r);
+    float ambient = sky * mix(1.0 - uTpiAmp, 1.0 + uTpiAmp, expo) * (1.-canopy);
 
     // R = combined ambient factor (0..1.5 range stored as 0..1), G = exposure, B = raw sky visibility
     gl_FragColor = vec4(clamp(ambient / 1.5, 0.0, 1.0), expo, sky, 1.0);
@@ -250,6 +283,8 @@ const FRAG_SKY = /* glsl */ `
 export class TerrainLightBaker {
   private quad: FullScreenQuad;
   private heightTex: THREE.DataTexture | null = null;
+  private incident: THREE.WebGLRenderTarget;
+  private bounceMat: THREE.ShaderMaterial;
   private sunMat: THREE.ShaderMaterial;
   private skyMat: THREE.ShaderMaterial;
   private sunRT: THREE.WebGLRenderTarget;
@@ -292,6 +327,12 @@ export class TerrainLightBaker {
         generateMipmaps: false,
       });
 
+    this.incident = makeRT(this.opts.resolution);
+    this.bounceMat = new THREE.ShaderMaterial({
+      uniforms: {uIncident:{value:this.incident.texture}},
+      vertexShader: VERT, fragmentShader: FRAG_BOUNCE,
+      depthTest:false, depthWrite:false, toneMapped:false,
+    });
     this.sunRT = makeRT(this.opts.resolution);
     this.skyRT = makeRT(Math.min(this.opts.resolution, 512));
 
@@ -405,7 +446,7 @@ export class TerrainLightBaker {
 
   public setSplat(splat: THREE.Texture | null): void {
     this.opts.splat = splat;
-    this.sunMat.uniforms.uSplat.value = splat;
+    this.sunMat.uniforms.uSplat.value = this.skyMat.uniforms.uSplat.value = splat;
     this.skyMat.uniforms.uSplat.value = splat;
   }
 
@@ -416,14 +457,15 @@ export class TerrainLightBaker {
 
   public setForestShadow(strength: number): void {
     this.opts.forestShadow = strength;
-    this.sunMat.uniforms.uForestShadow.value = strength;
+    this.sunMat.uniforms.uForestShadow.value = this.skyMat.uniforms.uForestShadow.value = strength;
   }
 
   /** Bake (or re-bake) the soft direct-sun visibility mask for the given sun direction. */
   public bakeSun(sunDir: THREE.Vector3): THREE.Texture {
     if (!this.src || !this.heightTex) return this.sunRT.texture;
     this.sunMat.uniforms.uSunDir.value.copy(sunDir).normalize();
-    this.renderTo(this.sunRT, this.sunMat);
+    this.renderTo(this.incident, this.sunMat);
+    this.renderTo(this.sunRT, this.bounceMat);
     return this.sunRT.texture;
   }
 
@@ -451,6 +493,8 @@ export class TerrainLightBaker {
 
   public dispose(): void {
     this.heightTex?.dispose();
+    this.incident.dispose();
+    this.bounceMat.dispose();
     this.sunRT.dispose();
     this.skyRT.dispose();
     this.sunMat.dispose();

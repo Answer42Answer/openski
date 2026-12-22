@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { LiveWeatherInfo, RideStyle } from '../types';
 import { getTileableNoiseLUT } from './TerrainField';
+import { terrainLightUniforms } from './TerrainLighting';
 import { looseSnow } from './SnowImprint';
 import { PressSnow } from './PressSnow';
 import { CarveTracks } from './CarveTracks';
@@ -110,6 +111,9 @@ export class SnowVFX {
     this.sprayMat = new THREE.ShaderMaterial({
       uniforms: {
         uSnowTime:{value:0},
+        uSunVis:terrainLightUniforms.uTlSunVis,
+        uBounds:terrainLightUniforms.uTlBounds,
+        uSunStrength:terrainLightUniforms.uTlSunStrength,
         uPreviousView:{value:new THREE.Matrix4()},
         uInterval:{value:0},
         uBufferHeight:{value:720},
@@ -123,6 +127,9 @@ export class SnowVFX {
         attribute vec3 aVelocity;
         attribute float aSize;
         uniform float uSnowTime,uBufferHeight,uInterval;
+        uniform sampler2D uSunVis;
+        uniform vec4 uBounds;
+        uniform float uSunStrength;
         uniform mat4 uPreviousView;
         uniform vec3 uSunDir;
         uniform float uNightFactor;
@@ -186,7 +193,8 @@ export class SnowVFX {
           vec3 eye=wp.xyz-cameraPosition;
           float d2=dot(eye,eye);
           float phase=max(0.,dot(eye,uSunDir))*inversesqrt(max(.00001,d2*dot(uSunDir,uSunDir)));
-          vScatter=phase*phase*phase*(1.-uNightFactor*.85);
+          float sun=mix(1.,textureLod(uSunVis,(wp.xz-uBounds.xy)/uBounds.zw,0.).r,uSunStrength);
+          vScatter=phase*phase*phase*(1.-uNightFactor*.85)*sun;
           vAlpha*=smoothstep(.1225,.42,d2);
           vec4 mvPos = viewMatrix * wp;
           vec3 velocity=aVelocity*vec3(att,1.,att)+vec3(0.,aSlope*att-g*age,0.);
@@ -307,6 +315,11 @@ export class SnowVFX {
       opacity: 0.52,
       depthWrite: false,
     });
+    // A flake crossing the near plane must not become a lens-sized disc.
+    flurryMat.onBeforeCompile = shader => {
+      shader.vertexShader = shader.vertexShader.replace('#include <fog_vertex>',
+        '#include <fog_vertex>\n gl_PointSize = min(gl_PointSize, 12.);');
+    };
     this.flurryMat = flurryMat;
     this.flurryGeo.setDrawRange(0, this.activeFlurryCount);
     this.flurryPoints = new THREE.Points(this.flurryGeo, flurryMat);

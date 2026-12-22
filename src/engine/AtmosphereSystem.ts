@@ -8,7 +8,8 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import type { LiveWeatherInfo, TimeOfDay } from '../types';
 import type { HeightFieldSource } from './TerrainLightBaker';
 import { createNeutralLightTexture } from './TerrainLighting';
-import { getTileableNoiseLUT, wallScan } from './TerrainField';
+import { getTileableNoiseLUT } from './PBRTextures';
+import { wallScan } from './TerrainMaterial';
 import { setEnvironmentTexture } from './EnvReflections';
 
 export interface AtmospherePreset {
@@ -49,8 +50,8 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     sunColor: 0xffdeb8,
     sunIntensity: 3.4,
     // Soft alpine sky + snow bounce fill: keeps shadows luminous blue-grey without over-brightening protagonist or snow
-    hemiSky: 0x84a9dd,
-    hemiGround: 0xbec8d3,
+    hemiSky: 0x9aafcd,
+    hemiGround: 0xd2c4b5,
     hemiIntensity: 1.47,
     fogColor: 0xb8cfe8,
     fogDensity: 0.00008,
@@ -72,16 +73,16 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     sunIntensity: 3.6,
     // Integrate a brighter lower hemisphere over snow. The upper
     // hemisphere stays cool so the sun-facing slopes retain contrast.
-    hemiSky: 0x7da2d2,
+    hemiSky: 0x9db3d2,
     hemiGround: 0xd6e1ee,
-    hemiIntensity: 1.78,
+    hemiIntensity: 1.69,
     fogColor: 0x99bfe6,
-    fogDensity: 0.000046,
+    fogDensity: 0.000039,
     exposure: 0.84,
     nightFactor: 0.0,
     cloudTint: 0xf4f8ff,
     cloudRim: 0xffffff,
-    cloudOpacity: 0.52,
+    cloudOpacity: 0.37,
     envIntensity: 0.18,
   },
   sunset: {
@@ -92,12 +93,12 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     mieCoefficient: 0.0080,
     mieDirectionalG: 0.88,
     sunColor: 0xffa65c,
-    sunIntensity: 3.15,
+    sunIntensity: 3.58,
     // Luminous golden-hour sky + bright snow-bounce fill: soft, airy, low-contrast sunset without gloomy shadows
-    hemiSky: 0xa8b8e2,
-    hemiGround: 0x968ca8,
-    hemiIntensity: 1.78,
-    fogColor: 0xd4a89a,
+    hemiSky: 0xbdbad4,
+    hemiGround: 0xdda37e,
+    hemiIntensity: 1.69,
+    fogColor: 0xedb6a1,
     fogDensity: 0.000052,
     exposure: 0.99,
     nightFactor: 0.22,
@@ -155,7 +156,6 @@ export class AtmosphereSystem {
   public sunColor = new THREE.Color(0xff9b48);
   public fog: THREE.FogExp2;
   private starField: THREE.Points;
-  private sunGlow: THREE.Sprite;
   private sunsetDome: THREE.Mesh;
   private sunsetUniforms: {
     uSunDir: { value: THREE.Vector3 };
@@ -332,10 +332,6 @@ export class AtmosphereSystem {
     this.sunsetDome.userData.noAO = true;
     scene.add(this.sunsetDome);
 
-    this.sunGlow = this.buildSunGlow();
-    this.sunGlow.userData.noAO = true;
-    scene.add(this.sunGlow);
-
     this.cloudUniforms = {
       uTime: { value: 0 },
       uSunDir: { value: new THREE.Vector3(-0.9, 0.08, 0.25).normalize() },
@@ -409,14 +405,14 @@ export class AtmosphereSystem {
           vec3 dayCol = mix(dayHorizon, dayMid, smoothstep(-0.04, 0.10, d.y));
           dayCol = mix(dayCol, dayZenith, smoothstep(0.08, 0.42, d.y));
           float daySunGlow = pow(max(sunDot, 0.0001), 28.0) * 0.55 + pow(max(sunDot, 0.0001), 5.0) * 0.14;
-          float daySunDisc = smoothstep(0.9991, 0.99985, sunDot) * 1.45;
+          float daySunDisc = smoothstep(.999980,.999997,sunDot)*5.8;
           float compass = atan(dHoriz.y,dHoriz.x)-atan(sHoriz.y,sHoriz.x)+.63;
           float up = winterSkyY(d.y);
           vec3 clouds = winterRadiance(vec3(cos(compass),up,sin(compass)));
-          vec3 naturalSky = pow(max(clouds,vec3(.0)),vec3(.4545));
+          vec3 naturalSky = clouds; // sRGB texture already decoded by WebGL
           float haze = 1.-smoothstep(-.04,.25,d.y);
-          dayCol = mix(dayCol,naturalSky,.62);
-          dayCol = mix(dayCol,vec3(.81,.862,.96),haze*.51);
+          dayCol = mix(dayCol,naturalSky,.49);
+          dayCol = mix(dayCol,vec3(.67,.78,.94),haze*.32);
           dayCol += vec3(1.15, 1.06, 0.92) * (daySunGlow + daySunDisc);
 
           // 2) Signature Golden-Tangerine & Rose Sunset Sky ("橘子海夕阳 & 蓝调天穹")
@@ -426,7 +422,7 @@ export class AtmosphereSystem {
 
           vec3 moltenGold = vec3(1.28, 0.56, 0.14);
           vec3 tangerine = vec3(1.06, 0.34, 0.14);
-          vec3 roseMagenta = vec3(0.66, 0.27, 0.46);
+          vec3 roseMagenta = vec3(.69,.39,.39);
           vec3 cobaltBlueHour = vec3(0.10, 0.20, 0.44);
 
           float solarFocus = pow(max(azAlign, 0.0001), 2.0);
@@ -437,7 +433,7 @@ export class AtmosphereSystem {
           skyGrad = mix(skyGrad, cobaltBlueHour, zenithBand);
 
           // Soft molten-gold solar orb + silky radial Mie aureole (zero hard edge or bloom clipping)
-          float sunCore = smoothstep(0.99935, 0.99988, sunDot) * 1.45;
+          float sunCore = smoothstep(.999980,.999997,sunDot)*5.8;
           float sunInnerHalo = pow(max(sunDot, 0.0001), 96.0) * 0.58;
           float sunAureole = pow(max(sunDot, 0.0001), 22.0) * 0.44 + pow(max(sunDot, 0.0001), 5.0) * 0.20;
           vec3 sunsetCol = skyGrad + vec3(1.32, 0.66, 0.22) * (sunCore + sunInnerHalo + sunAureole);
@@ -766,10 +762,11 @@ export class AtmosphereSystem {
 
             float ndl = max(dot(n, sDir), 0.0);
             vec2 oUv = clamp((vWorldPos.xz - uOuterBounds.xy) / uOuterBounds.zw, 0.0, 1.0);
-            float oSun = mix(1.0, texture2D(uOuterSunVis, oUv).r, uOuterLightStrength);
+            vec3 sunlight = texture2D(uOuterSunVis,oUv).rgb;
+            float oSun = mix(1.0,sunlight.r,uOuterLightStrength);
             float oSky = mix(1.0, texture2D(uOuterSkyVis, oUv).r * 1.5, uOuterLightStrength);
-            vec3 shadowAmbient = mix(vec3(0.38, 0.48, 0.68), vec3(0.07, 0.10, 0.19), uNightFactor);
-            shadowAmbient = mix(shadowAmbient, vec3(0.44, 0.42, 0.60), uSunsetStrength * 0.58);
+            vec3 shadowAmbient = mix(vec3(.37,.446,.59), vec3(0.07, 0.10, 0.19), uNightFactor);
+            shadowAmbient = mix(shadowAmbient, vec3(.49,.415,.478), uSunsetStrength * 0.58);
             shadowAmbient *= mix(1.0, clamp(oSky, 0.53, 1.11), 0.88);
             // Snowbanks facing the valley floor receive bounced light.
             // Dark slots receive less of the cool sky than exposed ridges.
@@ -780,9 +777,9 @@ export class AtmosphereSystem {
             shadowAmbient+=vec3(.41,.435,.54)*returnFlux*(1.-.7*cliffMask);
             shadowAmbient+=vec3(.096,.085,.08)*(slope+trough*.4)*(1.-uNightFactor)*(1.-cliffMask);
 
-            vec3 sunTint = mix(uSunColor, vec3(1.0, 0.54, 0.30), uSunsetStrength * 0.55);
+            shadowAmbient += uSunColor*sunlight.b*(.09+.16*slope)*uOuterLightStrength;
             float sunCatch = ndl * (1.0 - uNightFactor * 0.86) * oSun;
-            vec3 lit = albedo * (shadowAmbient + sunTint * sunCatch * (1.18 + uSunsetStrength * 0.55));
+            vec3 lit = albedo * (shadowAmbient + uSunColor * sunCatch * (1.18 + uSunsetStrength * 0.55));
 
             vec3 finalCol=throughAir(lit,vWorldPos,uFogColor,uAirDensity);
             gl_FragColor = vec4(finalCol, 1.0);
@@ -823,15 +820,12 @@ export class AtmosphereSystem {
   public update(elapsed: number, camPos?: THREE.Vector3): void {
     this.cloudUniforms.uTime.value = elapsed;
     if (camPos) {
-      this.sky.position.set(camPos.x, 0, camPos.z);
-      this.sunsetDome.position.set(camPos.x, 0, camPos.z);
-      this.cloudDome.position.set(camPos.x, 0, camPos.z);
-      this.starField.position.set(camPos.x, 0, camPos.z);
-      if (this.sunGlow.visible) {
-        this.sunGlow.position.copy(this.sunDir).multiplyScalar(12000);
-        this.sunGlow.position.x += camPos.x;
-        this.sunGlow.position.z += camPos.z;
-      }
+      // A single sun disc on the dome. Translating in Y too keeps its
+      // direction aligned with the light from base to summit.
+      this.sky.position.copy(camPos);
+      this.sunsetDome.position.copy(camPos);
+      this.cloudDome.position.copy(camPos);
+      this.starField.position.copy(camPos);
     }
   }
 
@@ -955,32 +949,6 @@ export class AtmosphereSystem {
     return new THREE.Points(geo, mat);
   }
 
-  private buildSunGlow(): THREE.Sprite {
-    const size = 256;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d')!;
-    const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
-    grad.addColorStop(0, 'rgba(255, 250, 230, 1.0)');
-    grad.addColorStop(0.12, 'rgba(255, 210, 135, 0.8)');
-    grad.addColorStop(0.38, 'rgba(255, 135, 55, 0.22)');
-    grad.addColorStop(1, 'rgba(255, 100, 30, 0.0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-    const tex = new THREE.CanvasTexture(canvas);
-    const mat = new THREE.SpriteMaterial({
-      map: tex,
-      blending: THREE.AdditiveBlending,
-      transparent: true,
-      depthWrite: false,
-      fog: false,
-    });
-    const sp = new THREE.Sprite(mat);
-    sp.scale.set(2200, 2200, 1);
-    return sp;
-  }
-
   public applyPreset(mode: TimeOfDay): void {
     this.currentPresetMode = mode;
     const p = PRESETS[mode];
@@ -1018,19 +986,11 @@ export class AtmosphereSystem {
       this.sky.visible = false;
       this.scene.background = new THREE.Color(0x060c18);
       (this.starField.material as THREE.PointsMaterial).opacity = 0.92;
-      this.sunGlow.visible = false;
     } else {
       this.sunDir.copy(sunPos);
       this.sky.visible = true;
       this.scene.background = null;
       (this.starField.material as THREE.PointsMaterial).opacity = mode === 'sunset' ? 0.22 : 0.0;
-      this.sunGlow.visible = true;
-      this.sunGlow.position.copy(sunPos).multiplyScalar(12000);
-      const glowScale = mode === 'sunset' ? 1950 : 1800;
-      this.sunGlow.scale.set(glowScale, glowScale, 1);
-      const glowMat = this.sunGlow.material as THREE.SpriteMaterial;
-      glowMat.color.setHex(mode === 'sunset' ? 0xff9244 : 0xffffff);
-      glowMat.opacity = mode === 'sunset' ? 0.42 : 0.76;
     }
 
     const sunsetStr = mode === 'sunset' ? 1.0 : mode === 'morning' ? 0.30 : 0.0;

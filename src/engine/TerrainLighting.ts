@@ -15,8 +15,8 @@ import { alpineAir,alpineSun } from './AlpineAir';
  * Point lights (night floodlights) are intentionally left untouched.
  */
 
-function makeWhiteTexture(): THREE.DataTexture {
-  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+function makeWhiteTexture(bounce = 255): THREE.DataTexture {
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, bounce, 255]), 1, 1, THREE.RGBAFormat);
   tex.needsUpdate = true;
   return tex;
 }
@@ -28,7 +28,7 @@ export function createNeutralLightTexture(): THREE.DataTexture {
 
 export const terrainLightUniforms = {
   /** Soft direct-sun visibility for the inner high-res DEM (R channel). */
-  uTlSunVis: { value: makeWhiteTexture() as THREE.Texture },
+  uTlSunVis: { value: makeWhiteTexture(0) as THREE.Texture },
   uTlHeight: { value: null as THREE.Texture|null },
   /** Sky visibility / terrain ambient occlusion for the inner DEM (R channel). */
   uTlSkyVis: { value: makeWhiteTexture() as THREE.Texture },
@@ -86,6 +86,28 @@ uniform float uTlAoStrength;
 uniform float uTlDebug;
 `;
 
+// A broad, local ground reflection complements the existing visor
+// capture, projected window history and sky probe. Read the sun bake at
+// the reflected footprint, not at the observer. No scene colour feedback.
+const SNOW_REFLECTION = /* glsl */ `
+  #if defined(STANDARD) && NUM_DIR_LIGHTS > 0
+    if (material.roughness<.58 && vViewPosition.z<72.) {
+      vec3 tlRay = inverseTransformDirection(reflect(-geometryViewDir,normal),viewMatrix);
+      float tlCos = saturate(dot(normal,geometryViewDir));
+      float tlFresnel = .036+.36*pow(1.-tlCos,5.);
+      float tlGroundLobe = 1.-smoothstep(-.27,.11,tlRay.y);
+      vec2 tlHit = tlUv + tlRay.xz*(3.5/max(.08,-tlRay.y))/uTlBounds.zw;
+      vec3 tlBed = textureLod(uTlSunVis,tlHit,0.).rgb;
+      float tlReturn = mix(.16,tlBed.g*.21+.62*tlBed.b,uTlSunStrength);
+      vec3 tlRadiance = directionalLights[0].color*tlReturn*RECIPROCAL_PI
+                      + vec3(.16,.19,.23)*tlSkyVis;
+      float tlFocus = (1.-smoothstep(.32,.58,material.roughness))
+                    * (1.-smoothstep(39.,72.,vViewPosition.z));
+      outgoingLight += tlRadiance*(tlFocus*tlFresnel*tlGroundLobe);
+    }
+  #endif
+`;
+
 const FRAG_DEBUG = /* glsl */ `
   if (uTlDebug > 0.5) {
     if (uTlDebug < 1.5) {
@@ -102,14 +124,15 @@ const FRAG_DEBUG = /* glsl */ `
 
 const FRAG_PRE = /* glsl */ `
   vec2 tlUv = clamp((vTlWorldPos.xz - uTlBounds.xy) / uTlBounds.zw, 0.0, 1.0);
-  float tlSunVis = mix(1.0, texture2D(uTlSunVis, tlUv).r, uTlSunStrength);
+  vec3 tlSunSample = texture2D(uTlSunVis, tlUv).rgb;
+  float tlSunVis = mix(1.0, tlSunSample.r, uTlSunStrength);
   // A body can shadow itself while the snow beside it is still sunlit.
   #define TERRAIN_IRRADIANCE
   float tlSnowSun=tlSunVis;
   vec4 tlSkySample = texture2D(uTlSkyVis, tlUv);
   // R = combined ambient factor stored as 0..1 for a 0..1.5 range; keep luminous shadow floor (0.68..1.08) so shaded snow stays airy & soft
   float tlSkyVis = mix(1.0, clamp(tlSkySample.r * 1.5, 0.68, 1.08), uTlAoStrength);
-  float tlExposure = tlSkySample.g;
+  float tlExposure = mix(.5,tlSkySample.g,uTlAoStrength);
 `;
 
 /**
@@ -197,6 +220,7 @@ const groundShadow=/* glsl */`
 export interface TerrainLightPatchOptions {
   /** Apply the sky-visibility (ambient occlusion) term. Default true. */
   ao?: boolean;
+  snow?:boolean;
   receiveCity?:boolean;
   snowDepth?:THREE.DepthTexture;
   shadowFootprint?:boolean;
@@ -217,7 +241,8 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
   const prevCompile = material.onBeforeCompile;
   const prevKey = material.customProgramCacheKey ? material.customProgramCacheKey() : '';
   const useAo = options.ao !== false;
-  const receiver=options.receiveCity?FRAG_PRE.replace('uTlSunVis, tlUv).r','uTlSunVis, tlUv).g'):FRAG_PRE;
+  const glossy = /HelmetShell|GoggleLens|AlpineGlass|WindowGlass/i.test(material.name);
+  const receiver=options.receiveCity?FRAG_PRE.replace('tlSunSample.r','tlSunSample.g'):FRAG_PRE;
 
   material.onBeforeCompile = function (shader, renderer) {
     prevCompile.call(this, shader, renderer);
@@ -239,6 +264,12 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
     if (shader.fragmentShader.includes('#include <lights_fragment_begin>')) {
       let frag = shader.fragmentShader.replace('void main() {', `${FRAG_DECL}\nvoid main() {`);
       let lights=getPatchedLightsBegin();
+      if(options.snow){
+        // Both point lights are stadium lamps. Bypass their distance
+        // attenuation and normalization together on daylight runs.
+        lights=lights.replace('PointLight pointLight;', 'if(uNightFactor>.48){ PointLight pointLight;')
+          .replace('#pragma unroll_loop_end', '#pragma unroll_loop_end\n}');
+      }
       const directional='getShadow( directionalShadowMap[ i ],';
       if(options.snowDepth && lights.includes(directional)){
         shader.uniforms.uSnowDepth={value:options.snowDepth};
@@ -249,7 +280,15 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
       if (useAo) {
         frag = frag.replace(
           '#include <lights_fragment_end>',
-          `#include <lights_fragment_end>
+          `
+  #if NUM_DIR_LIGHTS > 0 && defined(RE_IndirectDiffuse)
+    // Snow returns more light to surfaces facing a bank or the ground.
+    // Keep this independent of the local PCF and rider contact shadow.
+    float tlGround = .5-.5*dot(geometryNormal,viewMatrix[1].xyz);
+    float tlView = .09+.23*tlGround+.24*(1.-tlSkySample.b);
+    irradiance += directionalLights[0].color * (tlSunSample.b*tlView*uTlSunStrength);
+  #endif
+  #include <lights_fragment_end>
   reflectedLight.indirectDiffuse *= tlSkyVis;
   reflectedLight.indirectSpecular *= tlSkyVis;`
         );
@@ -277,12 +316,12 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
     if (shader.fragmentShader.includes('#include <opaque_fragment>')) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
-        `#include <opaque_fragment>\n${FRAG_DEBUG}`
+        `${glossy ? SNOW_REFLECTION : ''}\n#include <opaque_fragment>\n${FRAG_DEBUG}`
       );
     }
   };
 
-  material.customProgramCacheKey = () => `${prevKey}|terrainLight${useAo ? '+ao' : ''}${options.receiveCity?'+city':''}${options.snowDepth?'+depth':''}${options.shadowFootprint?'+footprint':''}`;
+  material.customProgramCacheKey = () => `${prevKey}|terrainLight${glossy?'+reflect':''}${options.snow?'+snow':''}${useAo ? '+ao' : ''}${options.receiveCity?'+city':''}${options.snowDepth?'+depth':''}${options.shadowFootprint?'+footprint':''}`;
   material.needsUpdate = true;
   return material;
 }

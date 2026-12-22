@@ -83,6 +83,9 @@ export function terminalRails(parts:{geo:THREE.BufferGeometry}[],sites:THREE.Mat
   return rails;
 }
 
+// Inferred 54 mm haul rope diameter. Preserve the authored rail radii.
+const cableRadius = .027;
+
 export function haulSteel(height:THREE.IUniform<number>){
   const m=new THREE.MeshStandardMaterial({
     color:0x232b34,roughness:.43,metalness:.72,transparent:true,
@@ -99,7 +102,7 @@ export function haulSteel(height:THREE.IUniform<number>){
         float focal=.5*uBufferHeight*projectionMatrix[1][1];
         // Expand the raster envelope by one pixel on either side.
         // Pass metres so perspective correction preserves the span.
-        float radius=railRadius>0.?railRadius:.058;
+        float radius=railRadius>0.?railRadius:${cableRadius};
         vWire=vec3(ropeSide*(radius+abs(mvPosition.z)/focal),focal,railRadius);
         mvPosition.xyz+=lateral*vWire.x;
         gl_Position=projectionMatrix*mvPosition;`);
@@ -108,7 +111,7 @@ export function haulSteel(height:THREE.IUniform<number>){
         // Exact overlap of the projected diameter with a one-pixel box.
         // An unresolved rope fades continuously between sample centres.
         float density=vWire.y*gl_FragCoord.w;
-        float radius=vWire.z>0.?vWire.z:.058;
+        float radius=vWire.z>0.?vWire.z:${cableRadius};
         vec2 edge=(vWire.x+vec2(-radius,radius))*density;
         if(vWire.z>0.) {
           diffuseColor.rgb=vec3(.066,.089,.102);

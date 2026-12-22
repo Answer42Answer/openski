@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 /**
  * High-Resolution Procedural HTML5 Canvas PBR Texture Suite (WebGL2 Anisotropic 16x)
- * - 1024x1024 Groomed Alpine Corduroy + Wind-Drifted Sastrugi Normal Map
+ * - 512x512 Wind-drift normal map for park features
  * - 1024x1024 Altay City Architectural Facade Albedo & Warm Window Emissive Atlas
  * - High-DPI Trailhead Resort Signboard & Park Gantry Banner Textures
  */
@@ -237,4 +237,109 @@ export function createTrailSignboardTexture(
   tex.anisotropy = 8;
   tex.needsUpdate = true;
   return tex;
+}
+
+let cachedNoiseLUT: THREE.DataTexture | null = null;
+
+/**
+ * Pre-bakes a seamless tileable 256x256 RGBA procedural noise LUT once per session:
+ *  R = smooth periodic value noise (period 16)
+ *  G = 4-octave periodic FBM (periods 8, 16, 32, 64)
+ *  B = billowy Altay powder snow-pillow heightfield (domain-warped + pow 0.78)
+ *  A = ridged granite rock crag (1 - |fbm*2 - 1|)
+ */
+export function getTileableNoiseLUT(): THREE.DataTexture {
+  if (cachedNoiseLUT) return cachedNoiseLUT;
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+
+  const hashPeriodic = (ix: number, iy: number, period: number, seed: number): number => {
+    const x = ((ix % period) + period) % period;
+    const y = ((iy % period) + period) % period;
+    let h = Math.imul(x + seed * 37, 374761393) + Math.imul(y + seed * 101, 668265263);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
+
+  const vnoisePeriodic = (u: number, v: number, period: number, seed: number): number => {
+    const px = u * period;
+    const py = v * period;
+    const ix = Math.floor(px);
+    const iy = Math.floor(py);
+    let fx = px - ix;
+    let fy = py - iy;
+    fx = fx * fx * (3 - 2 * fx);
+    fy = fy * fy * (3 - 2 * fy);
+    const a = hashPeriodic(ix, iy, period, seed);
+    const b = hashPeriodic(ix + 1, iy, period, seed);
+    const c = hashPeriodic(ix, iy + 1, period, seed);
+    const d = hashPeriodic(ix + 1, iy + 1, period, seed);
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const vn = vnoisePeriodic(u, v, 16, 1);
+
+      const fbm =
+        0.5 * vnoisePeriodic(u, v, 8, 3) +
+        0.25 * vnoisePeriodic(u, v, 16, 7) +
+        0.125 * vnoisePeriodic(u, v, 32, 13) +
+        0.0625 * vnoisePeriodic(u, v, 64, 29);
+
+      const m1 = vnoisePeriodic(u, v, 8, 41);
+      const m2 = vnoisePeriodic(u + m1 * 0.14, v - m1 * 0.09, 16, 53);
+      const m3 = vnoisePeriodic(u + m2 * 0.06, v + m2 * 0.06, 32, 67);
+      const pillow = Math.pow(Math.max(0.001, Math.min(1, m1 * 0.56 + m2 * 0.32 + m3 * 0.12)), 0.78);
+
+      const crag = 1.0 - Math.abs(fbm * 2.0 - 1.0);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(vn * 255);
+      data[idx + 1] = Math.round(Math.min(1, fbm * 1.06) * 255);
+      data[idx + 2] = Math.round(pillow * 255);
+      data[idx + 3] = Math.round(Math.max(0, Math.min(1, crag)) * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  cachedNoiseLUT = tex;
+  return tex;
+}
+
+let relief: THREE.DataTexture | undefined;
+
+/** One filtered lookup returns the negative height gradient (RG),
+ * wind-deposited height (B) and independent abrasion field (A). Central
+ * differences wrap across both seams. Mip averaging preserves flat slopes. */
+export function snowRelief() {
+  if (relief) return relief;
+  const { data: source, width: n } = getTileableNoiseLUT().image;
+  const data = new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  const packed = new Uint8ClampedArray(n * n * 4);
+  const h = (x: number, y: number) => data[4 * (((y + n) % n) * n + (x + n) % n) + 2];
+  for (let y = 0; y < n; ++y) {
+    for (let x = 0; x < n; ++x) {
+      const i = (y * n + x) * 4;
+      packed[i] = 128 + 3 * (h(x - 1, y) - h(x + 1, y));
+      packed[i+1] = 128 + 3 * (h(x, y - 1) - h(x, y + 1));
+      packed[i+2] = data[i+2];
+      packed[i+3] = data[i+1];
+    }
+  }
+  relief = new THREE.DataTexture(new Uint8Array(packed.buffer), n, n);
+  relief.wrapS = relief.wrapT = THREE.RepeatWrapping;
+  relief.magFilter = THREE.LinearFilter;
+  relief.minFilter = THREE.LinearMipmapLinearFilter;
+  relief.generateMipmaps = true;
+  relief.needsUpdate = true;
+  return relief;
 }

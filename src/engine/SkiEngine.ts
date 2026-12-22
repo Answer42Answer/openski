@@ -258,9 +258,6 @@ export class SkiEngine {
     const h = container.clientHeight || window.innerHeight;
     this.mobilePerf = isMobilePerformanceTier();
     this.debugPerfDom = typeof window !== 'undefined' && window.location.search.includes('debug=1');
-    this.quality = new QualityController(this.mobilePerf, navigator.hardwareConcurrency,
-      (navigator as Navigator & { deviceMemory?: number }).deviceMemory);
-
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(54, w / h, this.mobilePerf ? 8.0 : 0.25, this.mobilePerf ? 32000 : 36000);
     this.camera.position.copy(this.overviewCamPos);
@@ -270,6 +267,9 @@ export class SkiEngine {
       powerPreference: 'high-performance',
       logarithmicDepthBuffer: false,
     });
+    this.quality = new QualityController(this.mobilePerf, navigator.hardwareConcurrency,
+      (navigator as Navigator & { deviceMemory?: number }).deviceMemory, this.renderer.getContext());
+
     this.renderer.setPixelRatio(this.quality.pixelRatio(w, h, window.devicePixelRatio || 1));
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -564,28 +564,16 @@ export class SkiEngine {
     this.lastOverviewPinSig = '';
     // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
     applyTerrainLightingToObject(this.scene);
-    // Precompile shaders while the loading screen is still up when parallel compilation is supported.
-    // On desktop, compile against the exact MSAA HalfFloat PostFX target so mid-run skiing never freezes 100-300ms on first draw!
-    if (this.renderer.extensions.has('KHR_parallel_shader_compile')) {
-      emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
-      const prevCharVis = this.character.container.visible;
-      this.character.container.visible = true;
-      const targets: THREE.Object3D[] = [
-        this.resortBuilder.group,
-        this.crowd.riders,
-        this.park.group,
-        this.skiJumps.group,
-        this.character.container,
-      ];
-      if (this.mobilePerf) {
-        for (const obj of targets) this.renderer.compile(obj, this.camera, this.scene);
-      } else {
-        this.postFX.precompile(targets);
-      }
-      this.character.container.visible = prevCharVis;
-      await yieldFrame();
-      if (this.disposed) return;
-    }
+    emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
+    await this.postFX.precompile();
+    if (this.disposed) return;
+    // Warm the actual colour, depth, shadow and post-processing draws
+    // before starting the simulation clock.
+    this.prepareView();
+    this.postFX.update(this.camera,this.atmosphere.sunDir,this.atmosphere.nightFactor,0,false,this.elapsed);
+    this.postFX.render();
+    await yieldFrame();
+    if (this.disposed) return;
     emitProgress(100, '雪场实景加载完成', `${shortName} · 准备进入沙盘`);
     this.callbacks.onLoaded(resortData);
     this.clock.start();
@@ -649,6 +637,7 @@ export class SkiEngine {
     this.atmosphere.applyPreset(tod);
     this.rebakeMacroSunLight();
     this.terrain.shaderUniforms.uNightFactor.value = this.atmosphere.nightFactor;
+    this.terrain.shaderUniforms.uSnowUse.value = tod === 'morning' ? .09 : tod === 'noon' ? .54 : .96;
     this.terrain.shaderUniforms.uSunDir.value.copy(this.atmosphere.sunDir);
     this.terrain.shaderUniforms.uSunColor.value.copy(this.atmosphere.sunColor);
     this.resortBuilder.setNightFactor(this.atmosphere.nightFactor);
@@ -1682,6 +1671,7 @@ export class SkiEngine {
   }
 
   private prepareView() {
+    const sceneHeight=this.postFX.setSceneScale(this.quality.sceneScale);
     this.renderer.info.autoReset=false;
     this.renderer.info.reset();
     // Update with this frame's focus rather than last frame's shadow frustum.
@@ -1691,15 +1681,15 @@ export class SkiEngine {
     const lightView=sun.shadow.getFrustum();
     this.resortBuilder.mastShadows?.focus(this.camera.position,this.atmosphere.sunDir,
       sun.shadow.matrix,this.atmosphere.nightFactor);
-    this.character.detail.update(this.camera,this.renderer.domElement.height,this.character.container.position);
+    this.character.detail.update(this.camera,sceneHeight,this.character.container.position);
     this.character.visor?.capture(this.renderer,this.camera,this.character,this.elapsed,
       this.mode==='ski' && !!this.postFX.gtaoPass?.enabled);
-    const frustum = this.resortBuilder.prepareView(this.camera,lightView,this.renderer.domElement.height,sun.shadow.matrix);
-    this.vfx.expose(this.camera,this.renderer.domElement.height,this.elapsed);
+    const frustum = this.resortBuilder.prepareView(this.camera,lightView,sceneHeight,sun.shadow.matrix);
+    this.vfx.expose(this.camera,sceneHeight,this.elapsed);
     this.atmosphere.horizonVisibility?.update(frustum,this.camera.position);
     this.crowd.prepareView(this.camera.position, frustum, this.resortBuilder.detailRange,lightView,
       this.mobilePerf?undefined:this.character.container.position,
-      this.renderer.domElement.height*.5*this.camera.projectionMatrix.elements[5]);
+      sceneHeight*.5*this.camera.projectionMatrix.elements[5]);
   }
 
   private animate = (): void => {
@@ -1731,7 +1721,6 @@ export class SkiEngine {
     }
 
     this.elapsed += dt;
-    this.terrain.shaderUniforms.uSnowSparkleTime.value = this.elapsed;
 
     // 2-phase staggered mobile scheduler for distant static/lift animations;
     // Shadows & NPC crowd run EVERY frame (60Hz) in active ski/lift modes so shadows & NPCs NEVER strobe or flicker!

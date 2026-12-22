@@ -1,38 +1,118 @@
+/// <reference types="vite/client" />
 import * as THREE from 'three';
 
 // Terrain and horizon sample one material field. Only the outer part of
 // the wide survey uses variable spacing. Physics always uses the real DEM.
-export const coverSize=(site:string)=>site==='jiangjunshan'?2048:1360;
-export const coverSites = new Set([
-  'jiangjunshan','silkroad','kunlun','baiyun','jikepulin','koktokay',
-  'nalati','qinggeli','sayram','shennongjia','tianchi',
-  'hl_yabuli','hl_jihua','jl_beidahu','jl_songhuahu','jl_wanfeng',
-  'jl_changbaishan_wanda','jl_changbaishan_luneng','jl_miaoxiangshan','jl_lianhuashan','ln_dongbeiya',
-]);
-export class WinterCover {
-  readonly texture=new THREE.DataTexture(new Uint8Array(1),1,1,THREE.RedFormat);
-  constructor(mobile=false){
-    this.texture.anisotropy=mobile?2:5;
-    this.texture.magFilter=THREE.LinearFilter;
-    this.texture.minFilter=THREE.LinearMipMapLinearFilter;
-    this.texture.generateMipmaps=true;
-    this.texture.needsUpdate=true;
+const DEFAULT_COVER_SIZE = 1360;
+const coverSizes = new Map<string, number>();
+export const coverSites = new Set<string>();
+
+export function registerWinterCoverSite(site: string, size: number): void {
+  if (site && Number.isInteger(size) && size >= 64) {
+    coverSites.add(site);
+    coverSizes.set(site, size);
   }
-  async load(dir:string){
-    const site=dir.split('/').pop()!;
-    const size=coverSize(site);
-    try{
-      const response=await fetch(dir+'/winter_cover.bin'+(site==='jiangjunshan'?'?v=6':''));
-      if(!response.ok)return;
-      let raw=await response.arrayBuffer();
-      if(raw.byteLength!==size*size){
-        const stream=new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'));
-        raw=await new Response(stream).arrayBuffer();
+}
+
+export function registerWinterCoverResorts(
+  resorts: readonly { id: string; winterCoverSize?: number }[]
+): void {
+  for (const r of resorts) {
+    if (typeof r.winterCoverSize === 'number' && r.winterCoverSize >= 64) {
+      registerWinterCoverSite(r.id, r.winterCoverSize);
+    }
+  }
+}
+
+export const coverSize = (site: string): number => coverSizes.get(site) ?? DEFAULT_COVER_SIZE;
+
+function inferSquareByteSize(byteLength: number): number {
+  const side = Math.round(Math.sqrt(byteLength));
+  return side >= 64 && side * side === byteLength ? side : 0;
+}
+
+if (import.meta.env.SSR) {
+  const fsSpecifier = 'node:fs';
+  const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+    existsSync(path: string): boolean;
+    readFileSync(path: string, encoding?: string): string & Uint8Array;
+    readdirSync(path: string): string[];
+  };
+
+  const inspectCoverBinary = (binPath: string): number => {
+    const buf = fs.readFileSync(binPath) as unknown as Uint8Array;
+    if (buf.byteLength >= 18 && buf[0] === 0x1f && buf[1] === 0x8b) {
+      const o = buf.byteLength - 4;
+      const isize =
+        (buf[o] | (buf[o + 1] << 8) | (buf[o + 2] << 16) | (buf[o + 3] << 24)) >>> 0;
+      return inferSquareByteSize(isize);
+    }
+    return inferSquareByteSize(buf.byteLength);
+  };
+
+  for (const atlasPath of ['public/data/china_atlas.json', 'public/data/japan_atlas.json']) {
+    if (!fs.existsSync(atlasPath)) continue;
+    const atlas = JSON.parse(fs.readFileSync(atlasPath, 'utf8') as unknown as string) as {
+      activeResorts?: { id: string; winterCoverSize?: number }[];
+    };
+    for (const r of atlas.activeResorts ?? []) {
+      const binPath = `public/data/resorts/${r.id}/winter_cover.bin`;
+      if (!fs.existsSync(binPath)) continue;
+      const size =
+        typeof r.winterCoverSize === 'number' && r.winterCoverSize >= 64
+          ? r.winterCoverSize
+          : inspectCoverBinary(binPath);
+      registerWinterCoverSite(r.id, size);
+    }
+  }
+
+  if (fs.existsSync('public/data/resorts')) {
+    for (const id of fs.readdirSync('public/data/resorts')) {
+      if (coverSites.has(id)) continue;
+      const binPath = `public/data/resorts/${id}/winter_cover.bin`;
+      if (!fs.existsSync(binPath)) continue;
+      const metaPath = `public/data/resorts/${id}/terrain_meta.json`;
+      let size = 0;
+      if (fs.existsSync(metaPath)) {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8') as unknown as string) as {
+          winterCoverSize?: number;
+        };
+        if (typeof meta.winterCoverSize === 'number') size = meta.winterCoverSize;
       }
-      if(raw.byteLength!==size*size)return;
-      this.texture.image={width:size,height:size,data:new Uint8Array(raw)};
-      this.texture.needsUpdate=true;
-    }catch{
+      if (size < 64) size = inspectCoverBinary(binPath);
+      registerWinterCoverSite(id, size);
+    }
+  }
+}
+
+export class WinterCover {
+  readonly texture = new THREE.DataTexture(new Uint8Array(1), 1, 1, THREE.RedFormat);
+  constructor(mobile = false) {
+    this.texture.anisotropy = mobile ? 2 : 5;
+    this.texture.magFilter = THREE.LinearFilter;
+    this.texture.minFilter = THREE.LinearMipMapLinearFilter;
+    this.texture.generateMipmaps = true;
+    this.texture.needsUpdate = true;
+  }
+  async load(dir: string, expectedSize?: number) {
+    const cleanDir = dir.replace(/\/+$/, '');
+    const site = cleanDir.split('/').pop() ?? '';
+    if (expectedSize === 0) return;
+    try {
+      const response = await fetch(cleanDir + '/winter_cover.bin');
+      if (!response.ok) return;
+      let raw = await response.arrayBuffer();
+      const head = new Uint8Array(raw, 0, Math.min(2, raw.byteLength));
+      if (head.length === 2 && head[0] === 0x1f && head[1] === 0x8b) {
+        const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'));
+        raw = await new Response(stream).arrayBuffer();
+      }
+      const size = inferSquareByteSize(raw.byteLength);
+      if (!size || (expectedSize && expectedSize >= 64 && size !== expectedSize)) return;
+      registerWinterCoverSite(site, size);
+      this.texture.image = { width: size, height: size, data: new Uint8Array(raw) };
+      this.texture.needsUpdate = true;
+    } catch {
       // Retain slope-based snow deposition on older browsers or partial caches.
     }
   }

@@ -107,16 +107,21 @@ function build(h,area) {
   return Buffer.concat([header,flags.subarray(0,Math.ceil(cursor/16)*2),Buffer.from(new Uint16Array(heights).buffer)]);
 }
 
-const allIds = new Set(read('public/data/china_atlas.json').activeResorts.map(r => r.id));
-if (existsSync('public/data/japan_atlas.json')) {
-  for (const r of read('public/data/japan_atlas.json').activeResorts) allIds.add(r.id);
+const resortsDirIdx = process.argv.indexOf('--resorts-dir');
+const resortsBase = (resortsDirIdx < 0 ? 'public/data/resorts' : process.argv[resortsDirIdx + 1]).replace(/\/+$/, '');
+const allIds = new Set();
+if (resortsDirIdx < 0) {
+  for (const r of read('public/data/china_atlas.json').activeResorts) allIds.add(r.id);
+  if (existsSync('public/data/japan_atlas.json')) {
+    for (const r of read('public/data/japan_atlas.json').activeResorts) allIds.add(r.id);
+  }
 }
-if (process.argv[2] && process.argv[2] !== 'all' && existsSync('public/data/resorts/' + process.argv[2] + '/terrain_meta.json')) {
+if (process.argv[2] && process.argv[2] !== 'all' && existsSync(resortsBase + '/' + process.argv[2] + '/terrain_meta.json')) {
   allIds.add(process.argv[2]);
 }
 for(const id of allIds){
   if(process.argv[2]&&process.argv[2]!=='all'&&id!==process.argv[2])continue;
-  const root='public/data/resorts/'+id+'/';
+  const root=resortsBase+'/'+id+'/';
   const meta=read(root+'terrain_meta.json'),area=read(root+'outer_vista_meta.json');
   // A local calibrated grid can retain low valley elevations while excluding
   // void pixels identified in the original Mercator tiles.

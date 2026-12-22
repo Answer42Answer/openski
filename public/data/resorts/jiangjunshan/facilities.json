@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "resortId": "jiangjunshan",
+  "provenance": "sourced",
+  "sources": [
+    {
+      "title": "阿勒泰新闻网 — 阿勒泰将军山国际滑雪度假区开启浪漫夜滑",
+      "url": "http://altxw.com/tj/202612/t20261201_37456684.html",
+      "date": "2026-12-01",
+      "note": "2026-27 雪季夜场开放悠世金光道、凯旋大道，20:00–23:00；B5、B6 魔毯夜间运行。"
+    },
+    {
+      "title": "中国新闻网新疆 — 同题报道",
+      "url": "http://www.xj.chinanews.com.cn/dizhou/2026-12-01/detail-ihfnqrwy4021299.shtml",
+      "date": "2026-12-01",
+      "note": "与上文一致。"
+    }
+  ],
+  "nightSkiing": {
+    "enabled": true,
+    "provenance": "sourced",
+    "hoursNote": "20:00–23:00",
+    "litMagicCarpets": true,
+    "mastSpacingM": 58,
+    "litTrails": [
+      {
+        "trail": "1020463120",
+        "provenance": "sourced",
+        "note": "金光大道（悠世金光道）"
+      },
+      {
+        "trail": "1344750347",
+        "provenance": "inferred",
+        "note": "凯旋大道：夜场开放有来源，对应 OSM「A区凯旋连接道」为推断"
+      }
+    ],
+    "note": "报道只列出金光道与凯旋大道，其余雪道按不开放夜场处理。"
+  },
+  "snowmaking": {
+    "provenance": "inferred",
+    "mode": "groomed",
+    "spacingM": 130,
+    "side": 1,
+    "note": "主压雪道单侧布设造雪枪与给水栓，具体桩位为推断。"
+  },
+  "startArch": {
+    "provenance": "inferred",
+    "enabled": true,
+    "trail": "1020463120"
+  }
+}

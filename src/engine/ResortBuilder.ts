@@ -1,7 +1,10 @@
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { MastDetail, mastRadius, paddedMast } from './PaddedMast';
-import { MastShadows } from './MastShadows';
+import type { MastDetail } from './PaddedMast';
+import type { MastShadows } from './MastShadows';
 import { ForestSystem, preloadBotanicalAtlas } from './ForestSystem';
+import { planResortFacilities, type ResortFacilitiesData, type ResortFacilityPlan } from './FacilityRules';
+import { buildPisteFurniture } from './PisteFurniture';
+import { NightLightingSystem } from './NightLighting';
 import { PisteEdges } from './PisteEdges';
 import { altayWings,cityMasses,fitCity,snowRoof } from './CityBlocks';
 import { bedrock, distantLedge, ledgeMaterial } from './Bedrock';
@@ -18,7 +21,7 @@ import type { TerrainField } from './TerrainField';
 import type { CollisionWorld } from './CollisionWorld';
 import type { TerrainParkSystem } from './TerrainParkSystem';
 import { createSoftDiscTexture } from './AtmosphereSystem';
-import { createAltayCityFacadeTextures, createTrailSignboardTexture } from './PBRTextures';
+import { createAltayCityFacadeTextures } from './PBRTextures';
 import { carpetGeometry } from './CarpetGeometry';
 import { RouteCurve } from './RouteCurve';
 import { fitSupports, spaceStations, stationTurn } from './LiftSupports';
@@ -79,6 +82,10 @@ export class ResortBuilder {
   private loader = new GLTFLoader();
   private jilin: JilinLandmarks | null = null;
   private jjLandmarks: JiangjunshanLandmarks | null = null;
+  private currentResort: ResortData | null = null;
+  private currentFacilities: ResortFacilitiesData | null = null;
+  private facilityPlan: ResortFacilityPlan | null = null;
+  private nightLighting: NightLightingSystem | null = null;
   private mobileStepAcc = 0;
   private mobileFrameToggle = false;
 
@@ -93,7 +100,12 @@ export class ResortBuilder {
     this.group.add(this.nightLightsGroup);
   }
 
-  public async buildAll(resort: ResortData, city: CityData, litByLabel?: string): Promise<void> {
+  public async buildAll(
+    resort: ResortData,
+    city: CityData,
+    litByLabel?: string,
+    facilities?: ResortFacilitiesData | null
+  ): Promise<void> {
     const [
       gondolaGltf,
       chairGltf,
@@ -120,6 +132,8 @@ export class ResortBuilder {
     ]);
 
     resort = {...resort, lifts: spaceStations(resort.lifts)};
+    this.currentResort = resort;
+    this.currentFacilities = facilities ?? null;
     this.tiles = new TerrainTiles(this.terrain.mesh,this.terrain.pisteSurface);
     this.group.add(this.tiles.mesh);
     this.architecture.prepare(baseGltf.scene, summitGltf.scene, chaletGltf.scene, terminalGltf.scene);
@@ -127,7 +141,6 @@ export class ResortBuilder {
       this.jilin = new JilinLandmarks(this.terrain, this.collisions, !!resort.footprints[1363031691]);
       this.group.add(this.jilin.group);
     }
-    this.buildTrailsGuardrailsAndProps(resort.trails, cannonGltf.scene, litByLabel);
     this.buildLifts(resort.lifts, gondolaGltf.scene, chairGltf.scene, pylonGltf.scene, terminalGltf.scene);
     const chaletZones = this.buildLandmarks(
       resort,
@@ -138,6 +151,7 @@ export class ResortBuilder {
       jumpTowerGltf.scene
     );
     this.buildAltayCity(city, resort.trails, resort.landmarks);
+    this.buildTrailsGuardrailsAndProps(resort.trails, cannonGltf.scene, litByLabel);
     this.buildForest(resort.trails, resort.lifts, resort.landmarks, chaletZones, city);
     this.buildSnowMonsters(resort);
     this.buildSignatureResortLandmarks(resort);
@@ -146,262 +160,49 @@ export class ResortBuilder {
     this.buildCannonSnowPlumes();
   }
 
-  /** Procedural high-visibility Alpine B-Net safety fence mesh texture (orange diamond net + dark top tape) */
-  private createSafetyNetTexture(colorHex: string): THREE.CanvasTexture {
-    const c=document.createElement('canvas');
-    c.width=768;c.height=256;
-    const ctx=c.getContext('2d')!;
-    ctx.fillStyle=colorHex;
-    ctx.globalAlpha=.022;
-    ctx.fillRect(0,8,c.width,c.height-8);
-    // Knit the two families of strands through the same distorted knot
-    // grid, so the openings stretch along the tension of the top cord.
-    const knot=(i:number,j:number)=>{
-      const phase=i*Math.PI/24;
-      const tension=Math.sin(j*.182);
-      return [i*16+3.9*Math.sin(3*phase+.25*j)+tension*3.1*Math.sin(11*phase-j),
-        9+14*j+tension*(4.1*Math.sin(phase*6+.43*j)+2.2*Math.cos(phase*13-j*.34))];
-    };
-    ctx.lineJoin='round';
-    ctx.lineCap='round';
-    for(const sign of [1,-1])for(let i=-18;i<68;i+=2){
-      ctx.beginPath();
-      for(let j=0;j<18;j++){
-        const [x,y]=knot(i+sign*j,j);
-        ctx.lineTo(x,y);
-        ctx.globalAlpha=.91;
-        ctx.fillRect(x-2.4,y-2.65,4.8,5.3);
-      }
-      ctx.globalAlpha=sign===1?.92:.76;
-      ctx.strokeStyle=colorHex;
-      ctx.lineWidth=2.53+.32*Math.sin(i*2.61);
-      ctx.stroke();
-    }
-    for(const y of [6,239]){
-      ctx.globalAlpha=1;
-      ctx.fillStyle=colorHex;
-      ctx.fillRect(0,y,768,y===6?12:6);
-      ctx.fillStyle='#792f25';
-      ctx.globalAlpha=.47;
-      ctx.fillRect(0,y+11,768,3);
-      ctx.fillStyle='#ffd598';
-      ctx.fillRect(0,y+1,768,1.7);
-      for(let x=0;x<768;x+=8)ctx.fillRect(x,y+9,4,1.05);
-    }
-
-    // Powder coats the bottom loops. Vary the height of the dusting
-    // across a repeat and preserve the actual alpha of each thread.
-    ctx.globalCompositeOperation='source-atop';
-    for(let i=0;i<768;i++){
-      const phase=i*Math.PI/384;
-      const drift=24+12*Math.cos(phase*2)+6*Math.sin(phase*9)+4*Math.cos(phase*31);
-      const gradient=ctx.createLinearGradient(0,256-drift,0,256);
-      gradient.addColorStop(0,'rgba(226,235,245,0)');
-      gradient.addColorStop(1,'rgba(226,235,245,.95)');
-      ctx.fillStyle=gradient;ctx.globalAlpha=1;
-      ctx.fillRect(i,256-drift,1,drift);
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
-    return tex;
+  private ensureFacilityPlan(trails: TrailData[]): ResortFacilityPlan {
+    if (this.facilityPlan) return this.facilityPlan;
+    const edges =
+      this.terrain.pisteEdges ??
+      new PisteEdges(trails, {
+        terrain: {
+          getHeight: (x, z) => this.terrain.getBaseHeight(x, z),
+          sampleSplat: (x, z) => this.terrain.sampleSplat(x, z),
+          sampleWinterCover: (x, z) => this.terrain.sampleWinterCover(x, z),
+        },
+      });
+    this.terrain.pisteEdges = edges;
+    this.facilityPlan = planResortFacilities({
+      edges,
+      trails,
+      lifts: this.currentResort?.lifts ?? [],
+      landmarks: this.currentResort?.landmarks ?? [],
+      footprints: this.currentResort?.footprints,
+      resortName: this.currentResort?.resort.name,
+      resortEn: this.currentResort?.resort.en,
+      terrain: {
+        getHeight: (x, z) => this.terrain.getBaseHeight(x, z),
+        sampleSplat: (x, z) => this.terrain.sampleSplat(x, z),
+        sampleWinterCover: (x, z) => this.terrain.sampleWinterCover(x, z),
+        baseElev: this.terrain.meta.baseElev,
+        valleyBuildingMaxElev: this.terrain.meta.valleyBuildingMaxElev,
+      },
+      facilities: this.currentFacilities,
+      existingStructures: this.collisions.structures,
+      isNearParkFeature: (x, z, r) => this.park.isNearFeature(x, z, r),
+      liftsAlreadySpaced: true,
+    });
+    return this.facilityPlan;
   }
 
   private buildTrailsGuardrailsAndProps(trails: TrailData[], cannonScene: THREE.Group, litByLabel?: string): void {
-    // 1. Continuous alpine B-net guardrail ribbon materials (Orange for Red/Black steep runs, Alpine Blue for Green/Blue runs)
-    const orangeNetTex = this.createSafetyNetTexture('#e84518');
-    const blueNetTex = this.createSafetyNetTexture('#1e80e0');
-    const orangeNetMat = new THREE.MeshStandardMaterial({
-      map: orangeNetTex,
-      transparent: true,
-      alphaTest: 0.105,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      forceSinglePass: true,
-      roughness: 0.65,
-    });
-    const blueNetMat = new THREE.MeshStandardMaterial({
-      map: blueNetTex,
-      transparent: true,
-      alphaTest: 0.105,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      forceSinglePass: true,
-      roughness: 0.65,
-    });
-
-    // 2. Instanced guardrail fence posts + FIS flexible trail-edge slalom marker poles
-    const postGeo = new THREE.CylinderGeometry(0.065, 0.075, 2.25, 6);
-    postGeo.translate(0, 1.05, 0);
-    const postMat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.15 });
-    const postTransforms: { pos: THREE.Vector3; color: THREE.Color }[] = [];
-
-    const edgeMarkerGeo = new THREE.CylinderGeometry(0.042, 0.048, 1.95, 6);
-    edgeMarkerGeo.translate(0, 0.92, 0);
-    const edgeMarkerTransforms: { pos: THREE.Vector3; color: THREE.Color }[] = [];
-
-    // 3. Instanced Yellow TechnoAlpin Snow Cannons along featured pistes
-    const cannonPrimitives = modelParts(cannonScene);
-    const cannonMatrices: THREE.Matrix4[] = [];
-
-    // 3b. Trailside Alpine Caution / SLOW Signposts along featured pistes
-    const cautionSignMatrices: THREE.Matrix4[] = [];
-
-    // 4. Trailhead Gate Archway materials
-    const archFrames: THREE.BufferGeometry[] = [];
-    const archPillarGeo = new THREE.BoxGeometry(0.45, 5.2, 0.45);
-    const archBeamGeo = new THREE.BoxGeometry(10.5, 0.85, 0.55);
-    const archMat = new THREE.MeshStandardMaterial({ color: 0x161a22, roughness: 0.35, metalness: 0.65 });
-    const archAccentMat = new THREE.MeshStandardMaterial({ color: 0xe63b2e, roughness: 0.3 });
-
-    const dummy = new THREE.Object3D();
-
-    // Batched B-net guardrail geometry builders -> merges ~180 separate fence ribbons into JUST 2 draw calls!
-    const orangeFenceBuf = { pos: [] as number[], uv: [] as number[], idx: [] as number[], vertCount: 0 };
-    const blueFenceBuf = { pos: [] as number[], uv: [] as number[], idx: [] as number[], vertCount: 0 };
-
-    const buildFenceRibbon = (pts: THREE.Vector3[], mat: THREE.MeshStandardMaterial) => {
-      if (pts.length < 3) return; // Keep crisp ~18m+ curve & outer-flank guardrail runs intact while filtering tiny scraps
-      const buf = mat === orangeNetMat ? orangeFenceBuf : blueFenceBuf;
-      let accDist = 0;
-      // The top cord droops between supports. Follow the actual bank along
-      // the buried edge and allow a few cm of lateral deflection under load.
-      const subdivisions = this.mobilePerf ? 3 : 7;
-      const upper=(p:THREE.Vector3)=>p.y+1.67+.139*Math.sin(p.x*.85+p.z*.31);
-      for(let i=1;i<pts.length;i++) {
-        const p=pts[i-1],q=pts[i];
-        const dx=q.x-p.x,dz=q.z-p.z,len=Math.max(.01,Math.hypot(dx,dz));
-        const section=pts[Math.floor((i-1)/2)*2];
-        const drop=.315+.131*Math.sin(section.x*1.43+section.z*.59);
-        const span=i===pts.length-1&&i%2===1?1:2;
-        const right=pts[Math.floor((i-1)/2)*2+span];
-        const topA=upper(section),topB=upper(right);
-        for(let j=(i===1?0:1);j<=subdivisions;j++){
-          const f=j/subdivisions,t=((i-1)%2+f)/span;
-          const bow=4*t*(1-t);
-          const x=p.x+dx*f,z=p.z+dz*f;
-          const drift=bow*(.123+.042*Math.sin(x*.93+z*.52));
-          const y=this.terrain.getBaseHeight(x,z);
-          const height=THREE.MathUtils.clamp(topA+(topB-topA)*t-drop*bow+
-            bow*.026*Math.sin(x*1.14+z*.42),y+1.084,y+1.97);
-          const upperX=THREE.MathUtils.clamp(section.x+(right.x-section.x)*t,x-.12,x+.12);
-          const upperZ=THREE.MathUtils.clamp(section.z+(right.z-section.z)*t,z-.12,z+.12);
-          const toe=bow*(.063+.042*Math.cos(2.6*x+.81*z)+.026*Math.sin(z*4.34-x));
-          const edge=y-.016+toe;
-          const u=(accDist+len*f)/6.124;
-          const a=buf.vertCount;
-          buf.pos.push(x,edge,z,upperX+dz*drift/len,height,upperZ-dx*drift/len);
-          buf.uv.push(u,0,u+.022*bow,1);
-          if(j)buf.idx.push(a-2,a,a-1,a-1,a,a+1);
-          buf.vertCount+=2;
-        }
-        accDist+=len;
-      }
-
-      // Register soft elastic B-net guardrail segments into spatial CollisionWorld
-      for (let i = 0; i < pts.length - 1; i++) {
-        this.collisions.addFenceSegment(pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z);
-      }
-    };
-
-    // Dense 6m spatial corridor index covering ALL trails (including snow_park & backcountry!)
-    // Tracks exact curve distance `distM` so tight S-bend switchbacks (like Silk Road Maimaiti) keep realistic
-    // side guardrails along BOTH flanks without EVER cutting across the skiable lane or boxing the skier in!
-    const corrCell = 48;
-    type CorrPt = { trailId: string; x: number; z: number; r2: number; distM: number };
-    const corrGrid = new Map<string, CorrPt[]>();
-    for (const tr of trails) {
-      if (tr.points.length < 2) continue;
-      const tCurve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
-      const steps = Math.max(10, Math.floor(tr.length / 6.0));
-      // Tight skiable center-lane clearance so dense multi-trail resorts (e.g. Niseko/Hakuba 55 runs)
-      // keep realistic outer-edge guardrails instead of erasing fences 25m away from neighboring trails!
-      const r = Math.min(18, Math.max(10.5, tr.width * 0.36));
-      const r2 = r * r;
-      for (let s = 0; s <= steps; s++) {
-        const frac = s / steps;
-        const pt = tCurve.getPointAt(frac);
-        const cx = Math.floor(pt.x / corrCell);
-        const cz = Math.floor(pt.z / corrCell);
-        const key = `${cx},${cz}`;
-        let list = corrGrid.get(key);
-        if (!list) {
-          list = [];
-          corrGrid.set(key, list);
-        }
-        list.push({ trailId: tr.id, x: pt.x, z: pt.z, r2, distM: frac * tr.length });
-      }
-    }
-
-    // Helper 1: Detect when a trail folds tightly back onto itself on THIS side (interior of a switchback/S-bend)
-    // -> Suppress ONLY interior dividing fences between adjacent switchback legs, while keeping 100% of the
-    // real outer-flank B-net guardrails curving cleanly along both outer sides of the S-bend!
-    const isInteriorSwitchbackFold = (
-      selfId: string,
-      selfDistM: number,
-      px: number,
-      pz: number,
-      sx: number,
-      sz: number,
-      baseHalfW: number
-    ): boolean => {
-      const cx = Math.floor(px / corrCell);
-      const cz = Math.floor(pz / corrCell);
-      const maxFoldDist = baseHalfW * 2.15;
-      for (let ox = -1; ox <= 1; ox++) {
-        for (let oz = -1; oz <= 1; oz++) {
-          const list = corrGrid.get(`${cx + ox},${cz + oz}`);
-          if (!list) continue;
-          for (let k = 0; k < list.length; k++) {
-            const c = list[k];
-            if (c.trailId !== selfId) continue;
-            if (Math.abs(c.distM - selfDistM) < 26.0) continue;
-            const vx = c.x - px;
-            const vz = c.z - pz;
-            // Only suppress if the other fold lies strictly on THIS side of the trail
-            if (vx * sx + vz * sz <= 0) continue;
-            if (Math.hypot(vx, vz) < maxFoldDist) return true;
-          }
-        }
-      }
-      return false;
-    };
-
-    // Helper 2: Ensure NO fence point EVER intrudes into ANY trail's skiable centerline
-    const crossesOtherTrail = (selfId: string, fx: number, fz: number, radiusScale = 1.0): boolean => {
-      const cx = Math.floor(fx / corrCell);
-      const cz = Math.floor(fz / corrCell);
-      const selfClear2 = 7.0 * 7.0;
-      const scale2 = radiusScale * radiusScale;
-      for (let ox = -1; ox <= 1; ox++) {
-        for (let oz = -1; oz <= 1; oz++) {
-          const list = corrGrid.get(`${cx + ox},${cz + oz}`);
-          if (!list) continue;
-          for (let k = 0; k < list.length; k++) {
-            const c = list[k];
-            const dx = c.x - fx;
-            const dz = c.z - fz;
-            const d2 = dx * dx + dz * dz;
-            if (c.trailId === selfId) {
-              if (d2 < selfClear2) return true;
-            } else {
-              if (d2 < c.r2 * scale2) return true;
-            }
-          }
-        }
-      }
-      return false;
-    };
-
+    // 1. Overview 3D trail line ribbons & raycast hit meshes (visible only in overview mode)
     for (const trail of trails) {
       if (trail.points.length < 2) continue;
       const info = DIFFICULTY_INFO[trail.difficulty] ?? DIFFICULTY_INFO.intermediate;
       const pts = trail.points.map((p) => new THREE.Vector3(p[0], p[1] + 2.5, p[2]));
       const curve = new THREE.CatmullRomCurve3(pts);
 
-      // Overview 3D trail line ribbon
       const segs = Math.min(180, Math.max(24, Math.floor(trail.length / 18)));
       const tubeRadius = trail.featured ? 2.8 : 1.7;
       const tubeGeo = new THREE.TubeGeometry(curve, segs, tubeRadius, 6, false);
@@ -416,362 +217,23 @@ export class ResortBuilder {
       this.trailRibbonGroup.add(tubeMesh);
       this.trailMaterials.set(trail.id, tubeMat);
       this.trailHitMeshes.push({ mesh: tubeMesh, trail });
-
-      // Build REAL continuous alpine safety guardrails & B-net fencing along groomed downhill, park & competition ski-jump runs!
-      const isJiangjunshan = trails.some((t) => t.name === '金光大道' || t.name === '将军山跳台 K95');
-      if (
-        trail.grooming !== 'backcountry' &&
-        (trail.pisteType === 'downhill' || trail.pisteType === 'snow_park' || trail.pisteType === 'ski_jump') &&
-        trail.length > 140
-      ) {
-        const halfW = Math.min(26, Math.max(15, trail.width * 0.48));
-        // Real 720yun VR survey: Jiangjunshan mountain runs (>965m) use continuous orange-red B-netting; lower base runs use alpine blue!
-        const isSteep = isJiangjunshan
-          ? trail.startElevation > 965
-          : trail.difficulty === 'advanced' || trail.difficulty === 'expert';
-        const netMat = isSteep ? orangeNetMat : blueNetMat;
-        const postColor = new THREE.Color(isSteep ? 0xe84518 : 0x1e80e0);
-        const poleDark = new THREE.Color(0x1f252e);
-
-        // Place iconic starting gate archway WITH high-DPI readable Canvas signboard cleanly downhill ahead of spawn!
-        const hasAnyFeatured = trails.some((t) => t.featured);
-        if ((trail.featured || (!hasAnyFeatured && trail === trails[0])) && trail.points.length >= 5) {
-          // Find first clean downhill segment matching SkiPhysics.spawnOnTrail(), then place arch ~18m directly ahead!
-          let spawnIdx = Math.min(trail.points.length - 3, Math.max(0, Math.floor(0.02 * (trail.points.length - 1))));
-          while (
-            spawnIdx < trail.points.length - 5 &&
-            (trail.points[spawnIdx + 1][1] >= trail.points[spawnIdx][1] - 0.12 ||
-              (trail.name === '1号道' && spawnIdx < 6))
-          ) {
-            spawnIdx++;
-          }
-          const sp0 = trail.points[spawnIdx];
-          const sp1 = trail.points[Math.min(trail.points.length - 1, spawnIdx + 1)];
-          const sdx = sp1[0] - sp0[0];
-          const sdz = sp1[2] - sp0[2];
-          const sLen = Math.max(0.01, Math.hypot(sdx, sdz));
-          const ax = sp0[0] + (sdx / sLen) * 18.0;
-          const az = sp0[2] + (sdz / sLen) * 18.0;
-
-          const gate = new THREE.Group();
-          const gy = this.terrain.getBaseHeight(ax, az);
-          gate.position.set(ax, gy - 0.25, az);
-          gate.rotation.y = Math.atan2(sdx, sdz);
-
-          const leftP = new THREE.Mesh(archPillarGeo, archMat);
-          leftP.position.set(-5.6, 2.5, 0);
-          leftP.castShadow = true;
-          const rightP = new THREE.Mesh(archPillarGeo, archMat);
-          rightP.position.set(5.6, 2.5, 0);
-          rightP.castShadow = true;
-          const beam = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.85, 0.55), archMat);
-          beam.position.set(0, 5.0, 0);
-          beam.castShadow = true;
-          const accent = new THREE.Mesh(new THREE.BoxGeometry(11.9, 0.22, 0.6), archAccentMat);
-          accent.position.set(0, 4.55, 0);
-
-          // Crisp high-DPI HTML5 Canvas trailhead signage mounted on BOTH faces of the arch!
-          const signTex = createTrailSignboardTexture(
-            trail.name,
-            trail.en,
-            info.color,
-            `${trail.length}M · MAX ${trail.maxSlope}°`,
-            litByLabel
-          );
-          const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.42, metalness: 0.1 });
-          const signBack = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 2.3), signMat);
-          signBack.position.set(0, 5.2, -0.32);
-          signBack.rotation.y = Math.PI;
-          const signFront = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 2.3), signMat);
-          signFront.position.set(0, 5.2, 0.32);
-
-          gate.add(leftP,rightP,beam,accent,signFront,signBack);
-          gate.updateMatrixWorld(true);
-          for (const piece of [leftP,rightP,beam,accent]) {
-            const geo = piece.geometry.clone().applyMatrix4(piece.matrixWorld);
-            const rgb = new Float32Array(geo.attributes.position.count*3);
-            for (let i=0;i<rgb.length;i+=3) piece.material.color.toArray(rgb,i);
-            geo.setAttribute('color',new THREE.BufferAttribute(rgb,3));
-            archFrames.push(geo);
-            if (piece === leftP || piece === rightP) {
-              const m = piece.matrixWorld.elements;
-              this.collisions.addCircle(m[12],m[14],.3,'pylon');
-            }
-            gate.remove(piece);
-          }
-          this.group.add(gate);
-        }
-
-        // Sample points densely every 6.5m along both left and right flanks so fences hug terrain & S-bends cleanly!
-        const fenceSteps = Math.max(16, Math.floor(trail.length / 6.5));
-        for (const sideDir of [-1, 1]) {
-          let currentSegment: THREE.Vector3[] = [];
-          let currentPosts: { pos: THREE.Vector3; color: THREE.Color }[] = [];
-          let segmentHasDropoff = false;
-
-          const flushFenceRun = () => {
-            if (currentSegment.length >= 3) {
-              buildFenceRibbon(currentSegment, isSteep || segmentHasDropoff ? orangeNetMat : netMat);
-              if(currentSegment.length%2===0){
-                const last=currentSegment[currentSegment.length-1].clone();
-                last.y-=.15;
-                currentPosts.push({pos:last,color:poleDark});
-              }
-              for (let p = 0; p < currentPosts.length; p++) {
-                postTransforms.push(currentPosts[p]);
-              }
-            }
-            currentSegment = [];
-            currentPosts = [];
-            segmentHasDropoff = false;
-          };
-
-          for (let s = 1; s < fenceSteps; s++) {
-            const t = s / fenceSteps;
-            const pt = curve.getPointAt(t);
-            const tan = curve.getTangentAt(t);
-            const side = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-
-            const sx = side.x * sideDir;
-            const sz = side.z * sideDir;
-            const fx = pt.x + sx * halfW;
-            const fz = pt.z + sz * halfW;
-            const fy = this.terrain.getBaseHeight(fx, fz);
-
-            // Always emit iconic FIS Trail-Edge Marker Poles (left=Orange-Red, right=Alpine Blue) every ~20m
-            // along groomed piste shoulders even across wide open junctions, provided the pole stays clear of center lanes!
-            if (s % 3 === 1) {
-              const mx = pt.x + sx * Math.max(4.5, halfW - 1.2);
-              const mz = pt.z + sz * Math.max(4.5, halfW - 1.2);
-              if (!crossesOtherTrail(trail.id, mx, mz, 0.72) && !this.park.isNearFeature(mx, mz, 9.5)) {
-                const my = this.terrain.getBaseHeight(mx, mz);
-                edgeMarkerTransforms.push({
-                  pos: new THREE.Vector3(mx, my, mz),
-                  color: new THREE.Color(sideDir < 0 ? 0xe63b2e : 0x1e80e0),
-                });
-              }
-            }
-
-            // Suppress ONLY interior dividing fences between tightly folded switchback legs; keep outer flanks 100% intact!
-            if (isInteriorSwitchbackFold(trail.id, t * trail.length, pt.x, pt.z, sx, sz, halfW)) {
-              flushFenceRun();
-              continue;
-            }
-
-            // Prevent sudden hairpin chord jumps across the inside apex of sharp 150° switchbacks!
-            const prevPt = currentSegment.length > 0 ? currentSegment[currentSegment.length - 1] : null;
-            const chordTooLong = prevPt ? Math.hypot(fx - prevPt.x, fz - prevPt.z) > 15.5 : false;
-            const midCross = prevPt
-              ? crossesOtherTrail(trail.id, (prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5) ||
-                crossesOtherTrail(trail.id, prevPt.x * 0.75 + fx * 0.25, prevPt.z * 0.75 + fz * 0.25) ||
-                crossesOtherTrail(trail.id, prevPt.x * 0.25 + fx * 0.75, prevPt.z * 0.25 + fz * 0.75) ||
-                this.park.isNearFeature((prevPt.x + fx) * 0.5, (prevPt.z + fz) * 0.5, 11.0)
-              : false;
-            const openJunction =
-              crossesOtherTrail(trail.id, fx, fz) ||
-              this.park.isNearFeature(fx, fz, 11.0) ||
-              midCross;
-
-            if (openJunction) {
-              flushFenceRun();
-              continue;
-            }
-            if (chordTooLong) {
-              flushFenceRun();
-            }
-
-            // Detect steep downhill drop-off right outside this trail flank (>11° cross-slope) -> highlight with Orange B-Net!
-            const outY = this.terrain.getBaseHeight(fx + sx * 6.0, fz + sz * 6.0);
-            if (fy - outY > 1.25) {
-              segmentHasDropoff = true;
-            }
-
-            currentSegment.push(new THREE.Vector3(fx, fy, fz));
-
-            // Guardrail support poles every ~13m (only emitted when fence segment passes minimum length check!)
-            if (currentSegment.length % 2 === 1) {
-              currentPosts.push({
-                pos: new THREE.Vector3(fx, fy - 0.15, fz),
-                color: s % 6 === 0 ? postColor : poleDark,
-              });
-            }
-
-            // Place yellow TechnoAlpin snow cannons every ~160m along one flank of featured pistes
-            if (trail.featured && sideDir === 1 && s % 24 === 6) {
-              const cx = pt.x + side.x * (halfW + 3.8);
-              const cz = pt.z + side.z * (halfW + 3.8);
-              const cy = this.terrain.getBaseHeight(cx, cz);
-              dummy.position.set(cx, cy, cz);
-              dummy.rotation.set(0, Math.atan2(-side.x, -side.z), 0);
-              dummy.scale.setScalar(1.0);
-              dummy.updateMatrix();
-              cannonMatrices.push(dummy.matrix.clone());
-              this.collisions.addCircle(cx, cz, 1.0, 'cannon');
-              this.snowCannonEmitters.push(new THREE.Vector3(cx, cy + 3.8, cz));
-            }
-
-            // Place crisp alpine SLOW / CAUTION signposts every ~230m on the opposite flank of featured trails
-            if (trail.featured && sideDir === -1 && s % 34 === 14) {
-              const sgx = pt.x - side.x * (halfW + 2.2);
-              const sgz = pt.z - side.z * (halfW + 2.2);
-              if (!crossesOtherTrail(trail.id, sgx, sgz)) {
-                const sgy = this.terrain.getBaseHeight(sgx, sgz);
-                dummy.position.set(sgx, sgy, sgz);
-                // Face uphill towards incoming skiers!
-                dummy.rotation.set(0, Math.atan2(-tan.x, -tan.z), 0);
-                dummy.scale.setScalar(1.0);
-                dummy.updateMatrix();
-                cautionSignMatrices.push(dummy.matrix.clone());
-              }
-            }
-          }
-          flushFenceRun();
-        }
-      }
     }
 
-    if (archFrames.length) {
-      const frame = new THREE.Mesh(mergeGeometries(archFrames),
-        new THREE.MeshStandardMaterial({vertexColors:true,roughness:.46,metalness:.37}));
-      frame.castShadow = frame.receiveShadow = true;
-      this.staticBatches.push(new StaticVisibility(frame,160));
-      this.group.add(frame);
-    }
-    // Emit the 2 globally merged B-net guardrail meshes (orange steep runs + alpine blue runs)
-    for (const [buf, mat] of [
-      [orangeFenceBuf, orangeNetMat],
-      [blueFenceBuf, blueNetMat],
-    ] as const) {
-      if (buf.vertCount === 0) continue;
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(buf.pos, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uv, 2));
-      geo.setIndex(buf.idx);
-      geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.castShadow = !this.mobilePerf;
-      // At low mip levels an averaged open net is only partly opaque.
-      // Using its colour cut-off for the depth pass made the whole panel
-      // block direct light. Only knots, net bands and resolved yarn cast.
-      if(!this.mobilePerf)mesh.customDepthMaterial=new THREE.MeshDepthMaterial({
-        depthPacking:THREE.RGBADepthPacking, map:mat.map, alphaTest:.64,side:THREE.DoubleSide,
-      });
-      mesh.receiveShadow = !this.mobilePerf;
-      mesh.userData.noAO = true;
-      this.staticBatches.push(new StaticVisibility(mesh,126,this.mobilePerf?615:910));
-      this.group.add(mesh);
-    }
-
-    if (postTransforms.length > 0) {
-      const inst = new THREE.InstancedMesh(postGeo, postMat, postTransforms.length);
-      inst.castShadow=inst.receiveShadow=true;
-      postTransforms.forEach((p, i) => {
-        dummy.position.copy(p.pos);
-        dummy.rotation.set(.013*Math.sin(i*36.9),0,.021*Math.cos(i*7.01));
-        dummy.scale.set(1, .968+.061*Math.sin(p.pos.x*.85+p.pos.z*.31), 1);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-        inst.setColorAt(i, p.color);
-      });
-      inst.instanceMatrix.needsUpdate = true;
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-      this.staticBatches.push(new StaticVisibility(inst,96,this.mobilePerf?385:570));
-      this.group.add(inst);
-    }
-
-    if (edgeMarkerTransforms.length > 0) {
-      const mInst = new THREE.InstancedMesh(edgeMarkerGeo, postMat, edgeMarkerTransforms.length);
-      edgeMarkerTransforms.forEach((p, i) => {
-        dummy.position.copy(p.pos);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        mInst.setMatrixAt(i, dummy.matrix);
-        mInst.setColorAt(i, p.color);
-      });
-      mInst.instanceMatrix.needsUpdate = true;
-      if (mInst.instanceColor) mInst.instanceColor.needsUpdate = true;
-      this.staticBatches.push(new StaticVisibility(mInst,96,this.mobilePerf?285:450));
-      this.group.add(mInst);
-    }
-
-    if (cautionSignMatrices.length > 0) {
-      // High-DPI alpine safety signboard ("SLOW · 减速慢行") on twin steel posts (2 draw calls total)
-      const signCanvas = document.createElement('canvas');
-      signCanvas.width = 512;
-      signCanvas.height = 384;
-      const sctx = signCanvas.getContext('2d')!;
-      sctx.fillStyle = '#facc15';
-      sctx.fillRect(0, 0, 512, 384);
-      sctx.strokeStyle = '#111827';
-      sctx.lineWidth = 18;
-      sctx.strokeRect(14, 14, 484, 356);
-      // Red alpine caution triangle
-      sctx.beginPath();
-      sctx.moveTo(256, 42);
-      sctx.lineTo(318, 142);
-      sctx.lineTo(194, 142);
-      sctx.closePath();
-      sctx.fillStyle = '#dc2626';
-      sctx.fill();
-      sctx.fillStyle = '#ffffff';
-      sctx.font = 'bold 62px system-ui';
-      sctx.textAlign = 'center';
-      sctx.fillText('!', 256, 130);
-      // Bold SLOW + Chinese bilingual safety text
-      sctx.fillStyle = '#111827';
-      sctx.font = '900 76px system-ui';
-      sctx.fillText('SLOW', 256, 232);
-      sctx.font = 'bold 46px system-ui, "PingFang SC", sans-serif';
-      sctx.fillText('减速慢行 · 注意道口', 256, 306);
-      const signTex = new THREE.CanvasTexture(signCanvas);
-      signTex.colorSpace = THREE.SRGBColorSpace;
-      signTex.anisotropy = 4;
-
-      const boardGeo = new THREE.BoxGeometry(1.55, 1.15, 0.08);
-      boardGeo.translate(0, 2.35, 0);
-      const boardMats = [
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
-        new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.42 }),
-        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 }),
-      ];
-      const boardInst = new THREE.InstancedMesh(boardGeo, boardMats, cautionSignMatrices.length);
-      boardInst.castShadow = !this.mobilePerf;
-      const polePairGeo = mergeGeometries([
-        new THREE.CylinderGeometry(0.055, 0.06, 2.85, 6).translate(-0.52, 1.38, 0),
-        new THREE.CylinderGeometry(0.055, 0.06, 2.85, 6).translate(0.52, 1.38, 0),
-      ]);
-      const poleInst = new THREE.InstancedMesh(
-        polePairGeo,
-        new THREE.MeshStandardMaterial({ color: 0x222936, roughness: 0.45, metalness: 0.4 }),
-        cautionSignMatrices.length
-      );
-      cautionSignMatrices.forEach((m, i) => {
-        boardInst.setMatrixAt(i, m);
-        poleInst.setMatrixAt(i, m);
-      });
-      boardInst.instanceMatrix.needsUpdate = true;
-      poleInst.instanceMatrix.needsUpdate = true;
-      this.staticBatches.push(
-        new StaticVisibility(boardInst, 84, this.mobilePerf ? 260 : 420),
-        new StaticVisibility(poleInst, 84, this.mobilePerf ? 260 : 420)
-      );
-      this.group.add(boardInst, poleInst);
-    }
-
-    if (cannonMatrices.length > 0) {
-      for (const prim of cannonPrimitives) {
-        const inst = new THREE.InstancedMesh(prim.geo, prim.mat, cannonMatrices.length);
-        inst.castShadow = !this.mobilePerf;
-        cannonMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
-        inst.instanceMatrix.needsUpdate = true;
-        this.staticBatches.push(new StaticVisibility(inst,108,this.mobilePerf?580:1120));
-        this.group.add(inst);
-      }
-    }
+    // 2. Evidence-based alpine B-nets, polycarbonate poles, European-banded edge markers, discs,
+    //    tower crash pads, queue lanes, merge slow banners, map boards, snow guns/hydrants, and <= 1 start arch
+    const plan = this.ensureFacilityPlan(trails);
+    buildPisteFurniture(plan, {
+      group: this.group,
+      staticBatches: this.staticBatches,
+      terrain: this.terrain,
+      collisions: this.collisions,
+      snowCannonEmitters: this.snowCannonEmitters,
+      cannonScene,
+      trails,
+      lifts: this.currentResort?.lifts ?? [],
+      litByLabel,
+      mobilePerf: this.mobilePerf,
+    });
   }
 
   public highlightTrail(selectedId: string | null, visible: boolean): void {
@@ -1780,7 +1242,7 @@ export class ResortBuilder {
         ? { data: wcImg.data, width: wcImg.width, height: wcImg.height }
         : null;
 
-    const pisteEdges = new PisteEdges(trails);
+    const pisteEdges = this.terrain.pisteEdges ?? new PisteEdges(trails);
     this.forestSystem = new ForestSystem(
       {
         terrain: {
@@ -2043,154 +1505,29 @@ export class ResortBuilder {
 
   private nightConeMat: THREE.MeshBasicMaterial | null = null;
   private nightHeadMat: THREE.MeshStandardMaterial | null = null;
+  mastShadows?: MastShadows;
+  private mastDetail?: MastDetail;
 
-  private createLightConeTexture(): THREE.CanvasTexture {
-    const c = document.createElement('canvas');
-    c.width = 64;
-    c.height = 256;
-    const ctx = c.getContext('2d')!;
-    const g = ctx.createLinearGradient(0, 0, 0, 256);
-    g.addColorStop(0.0, 'rgba(255, 248, 224, 0.46)');
-    g.addColorStop(0.28, 'rgba(255, 236, 195, 0.20)');
-    g.addColorStop(0.75, 'rgba(255, 224, 170, 0.05)');
-    g.addColorStop(1.0, 'rgba(255, 215, 160, 0.0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 64, 256);
-    const tex = new THREE.CanvasTexture(c);
-    tex.needsUpdate = true;
-    return tex;
+  private buildNightFloodlights(trails: TrailData[]): void {
+    const plan = this.ensureFacilityPlan(trails);
+    const lighting = new NightLightingSystem(
+      this.group,
+      this.nightLightsGroup,
+      this.staticBatches,
+      this.terrain,
+      this.collisions,
+      plan.floodlights,
+      this.mobilePerf
+    );
+    this.nightLighting = lighting;
+    this.mastDetail = lighting.mastDetail;
+    this.mastShadows = lighting.mastShadows;
+    this.nightConeMat = lighting.nightConeMat;
+    this.nightHeadMat = lighting.nightHeadMat;
   }
 
-  mastShadows?:MastShadows;
-  private mastDetail?:MastDetail;
-  private buildNightFloodlights(trails: TrailData[]): void {
-    // Jiangjunshan night skiing illuminates all primary groomed pistes & terrain parks!
-    const {geometry:poleGeo,material:standMat}=paddedMast();
-    const poleMat = new THREE.MeshStandardMaterial({color:0x2b3646,roughness:.48,metalness:.72});
-
-    // Twin-bar stadium LED floodlight crossbar tilted toward the piste
-    const headGeo = mergeGeometries([
-      new THREE.BoxGeometry(2.27,.095,.13).translate(0,-.34,0),
-      new THREE.BoxGeometry(.21,.51,.22).translate(0,-.38,-.12),
-      ...[-1,1].flatMap(side=>[
-        new THREE.BoxGeometry(.96,.60,.39).translate(side*.52,0,.05),
-        new THREE.BoxGeometry(1.02,.064,.58).translate(side*.52,.316,.114),
-        new THREE.BoxGeometry(.13,.52,.12).translate(side*1.041,-.106,0),
-        new THREE.BoxGeometry(.49,.34,.20).translate(side*.52,0,-.214),
-        new THREE.CylinderGeometry(.078,.078,.27,6,1,true).rotateZ(Math.PI*.5).translate(side*1.006,0,.014)
-      ])
-    ]);
-    // The housing remains visible during daylight. Only the inset faces emit at night.
-    const face = new THREE.BoxGeometry(.84, .48, .045);
-    face.translate(0,0,.285);
-    const headMat = new THREE.MeshStandardMaterial({ color: 0xd6e1e7, emissive: 0xfff3d7, emissiveIntensity: 0 });
-    this.nightHeadMat = headMat;
-
-    // Subtle volumetric stadium light beam cone aimed down onto the ski run (1 instanced draw call!)
-    const coneGeo = new THREE.ConeGeometry(9.5, 19.0, 12, 1, true);
-    coneGeo.translate(0, -9.5, 0);
-    const coneMat = new THREE.MeshBasicMaterial({
-      color: 0xfff0cc,
-      map: this.createLightConeTexture(),
-      transparent: true,
-      opacity: 0.0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.nightConeMat = coneMat;
-
-    const poleTransforms: THREE.Matrix4[] = [];
-    const headTransforms: THREE.Matrix4[] = [];
-    const coneTransforms: THREE.Matrix4[] = [];
-    const bulbPositions: number[] = [];
-    const dummy = new THREE.Object3D();
-
-    for (const tr of trails) {
-      if (tr.grooming === 'backcountry' || tr.points.length < 4) continue;
-      if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park') continue;
-      if (!tr.featured && tr.pisteType !== 'snow_park' && tr.length < 700) continue;
-
-      const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
-      const spacing = tr.featured || tr.pisteType === 'snow_park' ? 54 : 78;
-      const count = Math.max(3, Math.floor(tr.length / spacing));
-      const offset = Math.min(27, Math.max(15, tr.width * 0.50));
-
-      for (let s = 1; s < count; s++) {
-        const t = s / count;
-        const pt = curve.getPointAt(t);
-        const tan = curve.getTangentAt(t);
-        const fLen = Math.max(0.01, Math.hypot(tan.x, tan.z));
-        const fx = tan.x / fLen;
-        const fz = tan.z / fLen;
-        const rx = -fz;
-        const rz = fx;
-        const sideDir = s % 2 === 0 ? 1 : -1;
-
-        const px = pt.x + rx * offset * sideDir;
-        const pz = pt.z + rz * offset * sideDir;
-        if (this.park.isNearFeature(px, pz, 8.0)) continue;
-        if (this.jilin && this.collisions.structures.some(b => b.owner.startsWith('jilin-') &&
-            b.contains(px,pz,b.owner==='jilin-lookout'?22:4))) continue;
-
-        if (this.collisions.inBuilding(px,pz,1.3)) continue;
-        const py = this.terrain.getBaseHeight(px,pz);
-        this.collisions.addCircle(px,pz,mastRadius,'pylon');
-        // Face inward toward the center of the ski piste
-        const inwardYaw = Math.atan2(-rx * sideDir, -rz * sideDir);
-
-        dummy.position.set(px, py - 0.3, pz);
-        dummy.rotation.set(0, inwardYaw, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        poleTransforms.push(dummy.matrix.clone());
-
-        dummy.position.set(px, py + 14.3, pz);
-        dummy.rotation.set(.68, inwardYaw, 0, 'YXZ');
-        dummy.updateMatrix();
-        headTransforms.push(dummy.matrix.clone());
-
-        // Angled volumetric light cone casting down onto the groomed snow corridor
-        dummy.position.set(px, py + 14.1, pz);
-        dummy.rotation.set(-.76, inwardYaw, 0, 'YXZ');
-        dummy.updateMatrix();
-        coneTransforms.push(dummy.matrix.clone());
-
-        bulbPositions.push(px, py + 14.3, pz);
-      }
-    }
-
-    if (poleTransforms.length > 0) {
-      this.mastDetail=new MastDetail(this.group,poleTransforms,headTransforms,poleGeo,standMat,headGeo,poleMat);
-      const lamps = new THREE.InstancedMesh(face, headMat, headTransforms.length * 2);
-      const matrix = new THREE.Matrix4();
-      const cInst = new THREE.InstancedMesh(coneGeo, coneMat, coneTransforms.length);
-      for (let i = 0; i < poleTransforms.length; i++) {
-        lamps.setMatrixAt(i*2, matrix.makeTranslation(-.52,0,0).premultiply(headTransforms[i]));
-        lamps.setMatrixAt(i*2+1, matrix.makeTranslation(.52,0,0).premultiply(headTransforms[i]));
-        cInst.setMatrixAt(i, coneTransforms[i]);
-      }
-      cInst.instanceMatrix.needsUpdate = true;
-      this.mastShadows=new MastShadows(this.terrain,bulbPositions);
-      this.group.add(lamps,this.mastShadows.mesh);
-      this.staticBatches.push(new StaticVisibility(lamps,120));
-      this.nightLightsGroup.add(cInst);
-
-      const haloTex = createSoftDiscTexture('#fffdf5', 'rgba(255,232,175,0.42)');
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(bulbPositions, 3));
-      const mat = new THREE.PointsMaterial({
-        color: 0xfff5db,
-        map: haloTex,
-        size: 11.5,
-        sizeAttenuation: true,
-        transparent: true,
-        opacity: 0.88,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      this.nightLightsGroup.add(new THREE.Points(geo, mat));
-    }
+  public getNightIllumination(x: number, z: number): number {
+    return this.nightLighting ? this.nightLighting.illuminationAt(x, z) : 0.08;
   }
 
   public setNightFactor(nightFactor: number): void {

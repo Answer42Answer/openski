@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "resortId": "jl_songhuahu",
+  "provenance": "sourced",
+  "sources": [
+    {
+      "title": "中国吉林网 — 白天竞速，傍晚追光！这个雪道有两副“面孔”",
+      "url": "https://news.cnjiwang.com/jwyc/202612/4108756.html",
+      "date": "2026-12-17",
+      "note": "2.8 公里追光道夜场贯通；日落大道西扩段从山顶向西。"
+    },
+    {
+      "title": "66ski — 松花湖滑雪攻略",
+      "url": "https://66ski.com/pages/guides/songhuahuguide.html",
+      "date": "2026-11-14",
+      "note": "夜场开放魔毯、B 索、A10，18:00–21:00。"
+    },
+    {
+      "title": "一站阅读 — 松花湖&北大壶",
+      "url": "https://www.a-site.cn/article/489995.html",
+      "date": "2016-10-02",
+      "note": "此前所有雪道均有橘色围网，2016 年起部分区域改为林间野趣。"
+    }
+  ],
+  "nightSkiing": {
+    "enabled": true,
+    "provenance": "sourced",
+    "hoursNote": "18:00–21:00",
+    "litMagicCarpets": true,
+    "mastSpacingM": 58,
+    "litTrails": [
+      {
+        "trail": "896035834",
+        "provenance": "sourced",
+        "note": "B1 雪道（B索夜场主雪道）"
+      },
+      {
+        "trail": "896035835",
+        "provenance": "sourced",
+        "note": "A10 雪道（夜场开放初中级雪道，下接 B1）"
+      },
+      {
+        "trail": "1567009030",
+        "provenance": "sourced",
+        "note": "魔毯雪道（基地魔毯教学夜场区）"
+      },
+      {
+        "trail": "1344952003",
+        "provenance": "inferred",
+        "note": "2.8 km 追光道上段：对应 OSM D8日落大道 (way 1344952003)，OSM 线段映射为推断"
+      },
+      {
+        "trail": "1566806888",
+        "provenance": "inferred",
+        "note": "2.8 km 追光道中段：对应 D8 至 H1 西扩连接路 (way 1566806888)，OSM 线段映射为推断"
+      },
+      {
+        "trail": "1564657040",
+        "provenance": "inferred",
+        "note": "2.8 km 追光道下段：对应西扩 H1 主雪道 (way 1564657040)，OSM 线段映射为推断"
+      }
+    ],
+    "note": "其余高山雪道（A1上中段、A2–A9、C区、D1–D6、F区、G区等）均无夜场照明。"
+  },
+  "snowmaking": {
+    "provenance": "inferred",
+    "mode": "groomed",
+    "spacingM": 135,
+    "side": 1,
+    "note": "松花湖机压主雪道配备人工造雪管线，雪枪与取水栓具体桩位按单侧服务边推断。"
+  },
+  "startArch": {
+    "provenance": "inferred",
+    "enabled": true,
+    "trail": "896035836"
+  }
+}

@@ -4,6 +4,7 @@ import { FallMotion } from './FallMotion';
 import { RideFrame } from './RideFrame';
 import * as THREE from 'three';
 import { ButterTrick } from './ButterTrick';
+import { samplePisteSide } from './PisteEdges';
 import { surfaceLoad } from './EdgeContact';
 import type { RideStyle, SkiTelemetry, StanceMode, TechniqueMode, TrailData, TrickBanner } from '../types';
 import type { TerrainField } from './TerrainField';
@@ -494,8 +495,12 @@ export class SkiPhysics {
       while (centerDiff < -Math.PI) centerDiff += Math.PI * 2;
 
       const straightFactor = THREE.MathUtils.clamp(1.0 - Math.abs(centerDiff) * 2.6, 0, 1);
-      const baseWeaveAmp = this.activeTrail.name.includes('PARK') ? 1.5 : Math.min(7.5, this.activeTrail.width * 0.18);
-      const weave = Math.sin(this.cruisePhase) * baseWeaveAmp * straightFactor;
+      const rawPhase = Math.sin(this.cruisePhase);
+      const cruiseSide = (rawPhase < 0 ? -1 : 1) as -1 | 1;
+      const cruiseFrac = this.activeTrail.points.length > 1 ? this.cruiseIndex / (this.activeTrail.points.length - 1) : 0.5;
+      const cruiseEdge = samplePisteSide(this.terrain.pisteEdges, this.activeTrail, cruiseFrac, cruiseSide);
+      const baseWeaveAmp = this.activeTrail.name.includes('PARK') ? 1.5 : Math.min(7.5, Math.max(2.2, cruiseEdge * 0.38));
+      const weave = rawPhase * baseWeaveAmp * straightFactor;
       const tx = target[0] + sideX * weave;
       const tz = target[2] + sideZ * weave;
 
@@ -1153,8 +1158,13 @@ export class SkiPhysics {
           nearestTrail.pisteType === 'ski_jump' ||
           nearestTrail.pisteType === 'halfpipe')
     );
+    const edgeClearance = this.terrain.pisteEdges?.clearance(this.pos.x, this.pos.z);
     const onGroomedTrailCorridor = Boolean(
-      nearestTrail && nearestTrail.grooming !== 'backcountry' && bestDist < Math.max(24, nearestTrail.width * 0.65)
+      nearestTrail &&
+        nearestTrail.grooming !== 'backcountry' &&
+        (edgeClearance !== undefined && Number.isFinite(edgeClearance)
+          ? edgeClearance < 5.5
+          : bestDist < Math.max(24, nearestTrail.width * 0.65))
     );
     const inBackcountry =
       !inPark &&

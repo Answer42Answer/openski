@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "resortId": "jp_niseko",
+  "provenance": "sourced",
+  "sources": [
+    {
+      "title": "Japow DB — Niseko United Night Skiing 2026-27",
+      "url": "https://www.japowdb.com/en/resorts/niseko-united/night/",
+      "note": "按各雪场官方页面整理的夜场雪道清单与时间。"
+    },
+    {
+      "title": "Hanazono Niseko — Night Skiing 2026-27",
+      "url": "https://hanazononiseko.com/en/blog/night-skiing-2026-27",
+      "date": "2026-12-15",
+      "note": "Hanazono 夜场至 20:00。"
+    },
+    {
+      "title": "Niseko Annupuri — Tickets & Passes",
+      "url": "https://annupuri.info/en/lift-tickets/",
+      "note": "Annupuri 夜场 16:30–19:30。"
+    }
+  ],
+  "nightSkiing": {
+    "enabled": true,
+    "provenance": "sourced",
+    "hoursNote": "Hirafu/Village 16:00–19:00；Hanazono 16:00–20:00；Annupuri 16:30–19:30",
+    "litMagicCarpets": false,
+    "mastSpacingM": 62,
+    "litTrails": [
+      {
+        "trail": "tr_213542145",
+        "provenance": "sourced",
+        "note": "Hirafu Family"
+      },
+      {
+        "trail": "tr_213556357",
+        "provenance": "sourced",
+        "note": "Hirafu Alpen"
+      },
+      {
+        "trail": "tr_213556374",
+        "provenance": "sourced",
+        "note": "Hirafu Kokutai"
+      },
+      {
+        "trail": "tr_213556368",
+        "provenance": "sourced",
+        "note": "Hirafu Furiko"
+      },
+      {
+        "trail": "tr_213556360",
+        "provenance": "sourced",
+        "note": "Hirafu Boyo"
+      },
+      {
+        "trail": "tr_213556370",
+        "provenance": "sourced",
+        "note": "Hirafu Green"
+      },
+      {
+        "trail": "tr_213556377",
+        "provenance": "sourced",
+        "note": "Hirafu Ni-kabe"
+      },
+      {
+        "trail": "tr_1109178094",
+        "provenance": "sourced",
+        "note": "Hanazono Juicy Fruit"
+      },
+      {
+        "trail": "tr_1109178098",
+        "provenance": "sourced",
+        "note": "Hanazono Colly's Folly"
+      },
+      {
+        "trail": "tr_506403445",
+        "provenance": "sourced",
+        "note": "Village Banzai"
+      },
+      {
+        "trail": "tr_1231378321",
+        "provenance": "sourced",
+        "note": "Village Ageimo"
+      },
+      {
+        "trail": "tr_457906881",
+        "provenance": "sourced",
+        "note": "Annupuri Junior"
+      },
+      {
+        "trail": "tr_457906891",
+        "provenance": "sourced",
+        "note": "Annupuri Family"
+      },
+      {
+        "trail": "tr_457906889",
+        "provenance": "sourced",
+        "note": "Annupuri Paradise"
+      },
+      {
+        "trail": "tr_213556385",
+        "range": [
+          0.32,
+          1.0
+        ],
+        "provenance": "inferred",
+        "note": "Hirafu Super：夜场开放有来源，亮灯起点为推断"
+      },
+      {
+        "trail": "tr_457906875",
+        "provenance": "inferred",
+        "note": "Annupuri Dynamic：同名雪道有两条，对应关系为推断"
+      }
+    ],
+    "note": "Kogen、Sennoki、Next Stage 等夜场雪道在本地雪道数据中没有同名线路，暂未点亮。"
+  },
+  "snowmaking": {
+    "provenance": "inferred",
+    "mode": "listed",
+    "runs": [
+      "tr_213542145",
+      "tr_1109178094",
+      "tr_506403445"
+    ],
+    "maxElevationM": 520,
+    "spacingM": 175,
+    "side": 1,
+    "note": "Niseko relies predominantly on natural snowfall; limited base-area snowmaking along lower Hirafu/Hanazono/Village beginner slopes is inferred."
+  },
+  "startArch": {
+    "provenance": "inferred",
+    "enabled": false
+  }
+}

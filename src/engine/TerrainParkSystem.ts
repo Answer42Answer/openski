@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { samplePisteSide } from './PisteEdges';
 import { RampBatch } from './RampBatch';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { TrailData } from '../types';
@@ -194,8 +195,12 @@ export class TerrainParkSystem {
             });
           }
         } else {
-          // Keep rails & boxes safely inside run width (never clipping into B-net fences!)
-          const safeOffset = Math.min(4.2, tr.width * 0.14);
+          // Keep rails & boxes safely inside varying PisteEdges width (never clipping into edges or B-net fences!)
+          const minHalf = Math.min(
+            samplePisteSide(this.terrain.pisteEdges, tr, t, -1),
+            samplePisteSide(this.terrain.pisteEdges, tr, t, 1)
+          );
+          const safeOffset = Math.min(4.2, Math.max(1.8, minHalf * 0.30));
           this.addRailOrBox(pt.x - rx * safeOffset, pt.z - rz * safeOffset, fx, fz, 'rail', railGltf.scene, `rail_${tr.id}_${idx}`);
           this.addRailOrBox(pt.x + rx * safeOffset, pt.z + rz * safeOffset, fx, fz, 'box', boxGltf.scene, `box_${tr.id}_${idx}`);
         }
@@ -253,8 +258,10 @@ export class TerrainParkSystem {
           const fz = tan.z / fLen;
           const rx = -fz;
           const rz = fx;
-          // Tuck cleanly along the right outer edge (still safely inside B-net fences!) so center 75% stays pure wide corduroy!
-          const sideOffset = Math.min(11.5, tr.width * 0.27) * (seqIdx === 0 ? 1 : -1);
+          // Tuck cleanly inside the local PisteEdges margin so center stays pure wide corduroy!
+          const sideSign = (seqIdx === 0 ? 1 : -1) as -1 | 1;
+          const localEdge = samplePisteSide(this.terrain.pisteEdges, tr, t, sideSign);
+          const sideOffset = Math.min(11.5, Math.max(3.8, localEdge - 6.2)) * sideSign;
           this.createSmoothSnowKicker({
             id: `roller_${tr.id}_${seqIdx}_${b}`,
             name: `${tr.name} 侧边波浪雪包`,

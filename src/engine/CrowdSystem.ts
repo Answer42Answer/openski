@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { samplePisteSide } from './PisteEdges';
 import { snowBounce, terrainLightUniforms } from './TerrainLighting';
 import {RouteCurve} from './RouteCurve';
 import {GuestRoute, GuestSpacing} from './GuestSpacing';
@@ -659,14 +660,24 @@ export class CrowdSystem {
         const speed = isBeginner ? 6.2 + Math.random() * 3.8 : 10.2 + Math.random() * 9.0;
         const col = guestOutfit(i,isBoard,1);
 
+        const edgeSamples = this.terrain.pisteEdges?.samples(trail.id);
+        let minWidth = trail.width;
+        if (edgeSamples && edgeSamples.length > 0) {
+          minWidth = Infinity;
+          for (let s = 0; s < edgeSamples.length; s++) {
+            const w = edgeSamples[s].left + edgeSamples[s].right;
+            if (w < minWidth) minWidth = w;
+          }
+        }
+
         list.push({
           route:new GuestRoute(),
           curve,
           trailLen: Math.max(100, trail.length),
-          trailWidth: trail.width,
+          trailWidth: minWidth,
           t: i<4 ? .012+Math.random()*.033 : .04+Math.random()*.92,
           speed,
-          weaveAmp: Math.min(speed*.48, trail.width * (.09 + Math.random() * .15)),
+          weaveAmp: Math.min(speed*.48, minWidth * (.10 + Math.random() * .16)),
           weaveFreq: .76 + Math.random() * .57,
           edgeLoad: 0,
           phase: Math.random() * Math.PI * 2,
@@ -713,8 +724,9 @@ export class CrowdSystem {
         const sideX = -tan.z;
         const sideZ = tan.x;
         const sLen = Math.max(0.01, Math.hypot(sideX, sideZ));
-        const lr = k % 2 === 0 ? 1 : -1;
-        const lat = (9.5 + Math.random() * 5.0) * lr;
+        const lr = (k % 2 === 0 ? 1 : -1) as -1 | 1;
+        const edgeHalf = samplePisteSide(this.terrain.pisteEdges, tr, 0.015 + k * 0.012, lr);
+        const lat = Math.max(5.5, edgeHalf - 2.2 - Math.random() * 2.4) * lr;
         prepSpots.push({
           x: pt.x + (sideX / sLen) * lat,
           z: pt.z + (sideZ / sLen) * lat,

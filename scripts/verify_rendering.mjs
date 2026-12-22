@@ -651,6 +651,258 @@ try {
   }
   eaves.material.dispose();
   snowMat.dispose();
+  {
+    // B1 headless verification: varying PisteEdges, pure FacilityRules, PisteFurniture, NightLighting, draw-call budget <= 20, terrain-light patching & exact collision
+    const { PisteEdges, samplePisteHalfWidths } = await load('PisteEdges');
+    const { planResortFacilities, planNightFloodlights } = await load('FacilityRules');
+    const { buildPisteFurniture } = await load('PisteFurniture');
+    const { NightLightingSystem } = await load('NightLighting');
+    const { CollisionWorld } = await load('CollisionWorld');
+
+    assert.equal(PisteEdges.STEP, 8);
+
+    // 1. Wide, gentle, tree-lined beginner run must receive zero B-netting
+    const gentleBeginnerTrail = {
+      id: 'gentle_green',
+      name: '新手林间道',
+      en: 'Beginner Meadow',
+      difficulty: 'novice',
+      pisteType: 'downhill',
+      grooming: 'classic',
+      width: 34,
+      length: 520,
+      verticalDrop: 38,
+      maxGrade: 9,
+      points: Array.from({ length: 27 }, (_, k) => [0, 76 - k * 1.4, k * 20]),
+    };
+    const gentleTerrain = {
+      baseElev: 500,
+      getHeight: (_x, z) => 76 - z * 0.07,
+      getBaseHeight: (_x, z) => 76 - z * 0.07,
+      getNormal: () => new THREE.Vector3(0, 1, 0),
+      sampleSplat: (x) => (Math.abs(x) > 20 ? [0, 0, 0.75, 0] : [0.85, 0, 0.02, 0]),
+    };
+    const gentleEdges = new PisteEdges([gentleBeginnerTrail], { terrain: gentleTerrain });
+    const gentlePlan = planResortFacilities({
+      edges: gentleEdges,
+      trails: [gentleBeginnerTrail],
+      lifts: [],
+      terrain: gentleTerrain,
+      facilities: null,
+    });
+    assert.equal(gentlePlan.nets.length, 0, 'wide gentle tree-lined beginner run should have no B-net');
+    assert.equal(gentlePlan.floodlights.length, 0, 'default night lighting without facilities.json must be 0');
+    assert.equal(gentlePlan.nightProvenance, 'inferred');
+
+    // 2. Real resort verification on jl_songhuahu and jp_niseko
+    const mock2d = {
+      fillRect() {},
+      strokeRect() {},
+      fillText() {},
+      measureText: (s) => ({ width: String(s).length * 10 }),
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      closePath() {},
+      arc() {},
+      fill() {},
+      stroke() {},
+      save() {},
+      restore() {},
+      setLineDash() {},
+      createLinearGradient: () => ({ addColorStop() {} }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+      getImageData: () => ({ data: new Uint8ClampedArray(16) }),
+      putImageData() {},
+    };
+    globalThis.document = {
+      createElement: () => ({
+        width: 256,
+        height: 256,
+        getContext: () => mock2d,
+      }),
+    };
+    try {
+      for (const id of ['jl_songhuahu', 'jp_niseko', 'jiangjunshan']) {
+        const rd = JSON.parse(readFileSync(`public/data/resorts/${id}/resort_data.json`, 'utf8'));
+        const city = JSON.parse(readFileSync(`public/data/resorts/${id}/city_data.json`, 'utf8'));
+        const fac = JSON.parse(readFileSync(`public/data/resorts/${id}/facilities.json`, 'utf8'));
+        const meta = JSON.parse(readFileSync(`public/data/resorts/${id}/terrain_meta.json`, 'utf8'));
+        const hmBuf = readFileSync(`public/data/resorts/${id}/heightmap.bin`);
+        const u16 = new Uint16Array(hmBuf.buffer, hmBuf.byteOffset, hmBuf.byteLength / 2);
+        const gs = meta.gridSize, ws = meta.worldSize, half = ws * 0.5, span = meta.maxElev - meta.minElev;
+        const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+        const getH = (x, z) => {
+          const u = clamp(((x + half) / ws) * (gs - 1), 0, gs - 1.001);
+          const v = clamp(((z + half) / ws) * (gs - 1), 0, gs - 1.001);
+          const x0 = Math.floor(u), y0 = Math.floor(v), dx = u - x0, dy = v - y0;
+          const hAt = (ix, iy) => meta.minElev + (u16[iy * gs + ix] / 65535) * span - meta.baseElev;
+          return (
+            hAt(x0, y0) * (1 - dx) * (1 - dy) +
+            hAt(x0 + 1, y0) * dx * (1 - dy) +
+            hAt(x0, y0 + 1) * (1 - dx) * dy +
+            hAt(x0 + 1, y0 + 1) * dx * dy
+          );
+        };
+        const terrain = {
+          baseElev: meta.baseElev,
+          valleyBuildingMaxElev: meta.valleyBuildingMaxElev,
+          getHeight: getH,
+          getBaseHeight: getH,
+          getNormal: (x, z) => {
+            const e = 2;
+            const gx = getH(x - e, z) - getH(x + e, z);
+            const gz = getH(x, z - e) - getH(x, z + e);
+            return new THREE.Vector3(gx, 2 * e, gz).normalize();
+          },
+        };
+
+        // Frozen 1-arg constructor must still work alongside terrain-aware constructor
+        const fallbackEdges = new PisteEdges(rd.trails.slice(0, 2));
+        assert.ok(fallbackEdges.samples(rd.trails[0].id).length >= 1);
+
+        const edges = new PisteEdges(rd.trails, { terrain });
+        for (const tr of rd.trails) {
+          if (tr.grooming === 'backcountry' || tr.pisteType !== 'downhill' || tr.length < 700) continue;
+          const samples = edges.samples(tr.id);
+          let minW = Infinity, maxW = 0;
+          for (const s of samples) {
+            minW = Math.min(minW, s.left + s.right);
+            maxW = Math.max(maxW, s.left + s.right);
+            assert.ok(edges.clearance(s.x, s.z) < -3.5, 'centreline must have negative clearance');
+          }
+          assert.ok(maxW / minW >= 1.18, `${id} ${tr.name} must vary visibly in width`);
+          const midHw = samplePisteHalfWidths(edges, tr, 0.5);
+          assert.ok(midHw.left > 4 && midHw.right > 4);
+        }
+
+        // Unconfigured default must produce 0 floodlights + 'inferred'
+        const unlitCheck = planNightFloodlights({ edges, trails: rd.trails, lifts: rd.lifts, terrain, facilities: null });
+        assert.equal(unlitCheck.masts.length, 0);
+        assert.equal(unlitCheck.provenance, 'inferred');
+
+        const plan = planResortFacilities({
+          edges,
+          trails: rd.trails,
+          lifts: rd.lifts,
+          landmarks: rd.landmarks,
+          footprints: rd.footprints,
+          cityBuildings: city.buildings,
+          resortName: rd.resort.name,
+          resortEn: rd.resort.en,
+          terrain,
+          facilities: fac,
+        });
+
+        const edgePct = (100 * plan.totalNetLengthM) / Math.max(1, plan.totalRunEdgeLengthM);
+        if (id === 'jl_songhuahu' || id === 'jp_niseko') {
+          assert.ok(edgePct <= 25.0, `${id} B-net edge coverage ${edgePct.toFixed(1)}% exceeds 25%`);
+        }
+        assert.ok(plan.floodlights.length > 0 && plan.nightProvenance === 'sourced');
+
+        for (const net of plan.nets) {
+          assert.ok(['dropoff', 'outside-bend', 'tower', 'building', 'merge', 'queue'].includes(net.reason));
+          assert.ok(net.length >= 39.5, 'B-net run must be >= 40 m');
+          for (let si = 0; si < net.sections.length; si++) {
+            const sec = net.sections[si];
+            if (net.sections.length > 1) assert.ok(sec.length >= 13.5 && sec.length <= 22.5);
+            if (si > 0) {
+              const overlap = net.sections[si - 1].endDist - sec.startDist;
+              assert.ok(Math.abs(overlap - 0.5) < 0.05, 'B-net sections must overlap ~0.5 m');
+            }
+            for (const pt of sec.points) {
+              assert.ok(edges.clearance(pt.x, pt.z) >= 0, 'net inside run');
+              assert.ok(edges.clearance(pt.poleX, pt.poleZ) >= 0, 'net pole inside run');
+              assert.ok((pt.poleX - pt.x) * pt.hx + (pt.poleZ - pt.z) * pt.hz > 0.04, 'pole must stand on hazard side');
+            }
+          }
+        }
+        for (const ep of plan.edgePoles) assert.ok(edges.clearance(ep.x, ep.z) >= 0);
+        for (const lm of plan.floodlights) assert.ok(edges.clearance(lm.x, lm.z) >= 0);
+
+        // Headless build of PisteFurniture + NightLightingSystem on jl_songhuahu (desktop & mobilePerf)
+        if (id === 'jl_songhuahu') {
+          const cannonGroup = new THREE.Group();
+          cannonGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.2, 0.8), new THREE.MeshStandardMaterial({ color: 0xd97706 })));
+
+          for (const mobilePerf of [false, true]) {
+            const group = new THREE.Group();
+            const nightLightsGroup = new THREE.Group();
+            group.add(nightLightsGroup);
+            const collisions = new CollisionWorld();
+            const staticBatches = [];
+            const emitters = [];
+            const furnDrawCalls = buildPisteFurniture(plan, {
+              group,
+              terrain,
+              collisions,
+              staticBatches,
+              snowCannonEmitters: emitters,
+              cannonScene: cannonGroup,
+              trails: rd.trails,
+              lifts: rd.lifts,
+              mobilePerf,
+              litByLabel: rd.resort.litBy,
+            });
+            const night = new NightLightingSystem(
+              group,
+              nightLightsGroup,
+              staticBatches,
+              terrain,
+              collisions,
+              plan.floodlights,
+              mobilePerf
+            );
+
+            let totalRenderables = 0;
+            group.traverse((obj) => {
+              if (obj.isMesh || obj.isPoints) {
+                totalRenderables++;
+                const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                for (const mat of mats) {
+                  if (mat.isMeshStandardMaterial) {
+                    assert.equal(mat.userData.__tlPatched, true, `unpatched lit material on ${obj.name || obj.uuid}`);
+                  }
+                }
+              }
+            });
+            assert.ok(furnDrawCalls > 0 && furnDrawCalls <= 12);
+            assert.ok(totalRenderables <= 20, `total B1 draw calls ${totalRenderables} exceeds budget 20`);
+            assert.ok(collisions.fenceSegments.length > 50, 'B-net collision segments missing');
+
+            // Verify collision matches drawn floodlight mast, snow gun, map board and B-net
+            const m0 = plan.floodlights[0];
+            assert.equal(collisions.isBlocked(m0.x, m0.z, 0.55), true);
+            const np0 = plan.nets[0].sections[0].points[0];
+            const testPos = new THREE.Vector3(np0.x + 0.05, np0.y, np0.z);
+            const testVel = new THREE.Vector3(-np0.hx * 4, 0, -np0.hz * 4);
+            assert.equal(collisions.resolve(testPos, testVel, 0.55, 0).hitFence, true);
+            if (plan.snowGuns.length > 0) {
+              assert.equal(collisions.isBlocked(plan.snowGuns[0].x, plan.snowGuns[0].z, 0.55), true);
+            }
+            if (plan.mapBoards.length > 0) {
+              assert.equal(collisions.inBuilding(plan.mapBoards[0].x, plan.mapBoards[0].z, 0.2), true);
+            }
+
+            // Verify unlit vs lit spatial illumination factor
+            const unlitNight = new NightLightingSystem(
+              new THREE.Group(),
+              new THREE.Group(),
+              [],
+              terrain,
+              new CollisionWorld(),
+              [],
+              mobilePerf
+            );
+            assert.equal(unlitNight.illuminationAt(m0.x, m0.z), 0.08);
+            assert.ok(night.illuminationAt(m0.x, m0.z) > 0.9);
+          }
+        }
+      }
+    } finally {
+      delete globalThis.document;
+    }
+  }
   const { ridgeMesh,stitchHorizon,ridgeLightGrid } = await load('RidgeMesh');
   const { activeResorts }=JSON.parse(readFileSync('public/data/china_atlas.json'));
   const {crowdTrail}=await load('CrowdSystem');

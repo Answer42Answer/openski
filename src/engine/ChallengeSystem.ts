@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { samplePisteSide } from './PisteEdges';
 import type { TrailData } from '../types';
 import type { TerrainField } from './TerrainField';
 
@@ -259,9 +260,11 @@ export class ChallengeSystem {
       const rx = -fz;
       const rz = fx;
 
-      // Slalom alternating weave inside safe trail corridor
+      // Slalom alternating weave inside safe PisteEdges corridor
+      const weaveSide = (i % 2 === 0 ? 1 : -1) as -1 | 1;
+      const edgeHalf = samplePisteSide(this.terrain.pisteEdges, trail, t, weaveSide);
       const weave =
-        def.mode === 'time' && !isFinish ? (i % 2 === 0 ? 1 : -1) * Math.min(7.5, trail.width * 0.20) : 0;
+        def.mode === 'time' && !isFinish ? weaveSide * Math.min(7.5, Math.max(2.2, edgeHalf * 0.42)) : 0;
       const gx = pt.x + rx * weave;
       const gz = pt.z + rz * weave;
       const gy = this.terrain.getHeight(gx, gz);

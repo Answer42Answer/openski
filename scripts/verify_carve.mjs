@@ -10,7 +10,7 @@ const {degToRad,radToDeg} = THREE.MathUtils;
 
 // TerrainField's separable DEM filter and desktop grid. Exercise the real
 // grader and piste flow mask offline, without image layers or scene props.
-function gradeRun(TerrainField,raw,trails) {
+export function gradeRun(TerrainField,raw,trails) {
   const g=Object.create(TerrainField.prototype);
   g.meta=raw.meta;
   const {gridSize:n,worldSize}=g.meta;

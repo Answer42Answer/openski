@@ -76,8 +76,10 @@ export class CarveTracks {
   private readonly tint = new TrackAttribute(new Float32Array(SEGMENTS*STRIDE*4), 4);
   private readonly position = new TrackAttribute(new Float32Array(SEGMENTS*STRIDE*3), 3);
   private readonly normal = new TrackAttribute(new Float32Array(SEGMENTS*STRIDE*3), 3);
-  // Undisturbed normal XZ and loose layer fraction, six bytes per vertex.
-  private readonly bed = new TrackAttribute(new Int16Array(SEGMENTS*STRIDE*3), 3, true);
+  // Undisturbed normal XZ, loose layer fraction and padding. Metal needs a
+  // 4-byte aligned stride: at six bytes ANGLE converts the whole buffer
+  // after every append, which cost over 1 ms per frame on an M1 Max.
+  private readonly bed = new TrackAttribute(new Int16Array(SEGMENTS*STRIDE*4), 4, true);
   private readonly lastBed = new THREE.Vector3();
   private cursor = 0;
   private count = 0;

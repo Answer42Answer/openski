@@ -1416,7 +1416,8 @@ export class ResortBuilder {
       this.nightConeMat.opacity = stadiumOn * 0.22;
     }
     if (this.nightHeadMat) {
-      this.nightHeadMat.emissiveIntensity = 3.2 * stadiumOn;
+      // The reflectors are already visible at dusk, before full piste illumination.
+      this.nightHeadMat.emissiveIntensity = 1.45 * THREE.MathUtils.smoothstep(nightFactor, .15, .22) + 1.75 * stadiumOn;
     }
     this.nightLightsGroup.traverse((c) => {
       if ((c as THREE.Points).isPoints) {

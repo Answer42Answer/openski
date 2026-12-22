@@ -66,19 +66,27 @@ export function snowBounce(shader:THREE.WebGLProgramParametersWithUniforms){
     #if NUM_DIR_LIGHTS > 0 && defined(TERRAIN_IRRADIANCE)
       vec3 upAxis=viewMatrix[1].xyz;
       float incidence=max(0.,dot(directionalLights[0].direction,upAxis));
+      // As the sun sets, the ground reflects mainly the cool sky.
+      #define KIT_SNOW_RETURN
+      float kitReturn=mix(1.,incidence,uAlpineSun.w);
       float lowerHemisphere=clamp(.5-.5*dot(normal,upAxis),0.,1.);
       vec3 snowFlux=directionalLights[0].color*incidence*tlSnowSun*vec3(.73,.78,.83);
       float lowAngle=1.-saturate(dot(normal,geometryViewDir));
       float mirrorY=dot(reflect(-geometryViewDir,normal),upAxis);
       float returnLobe=mix(1.-smoothstep(-.76,.76,mirrorY),lowerHemisphere,.44);
       irradiance+=snowFlux*lowerHemisphere*.77;
-      reflectedLight.indirectSpecular+=snowFlux*returnLobe*RECIPROCAL_PI
+      reflectedLight.indirectSpecular+=snowFlux*kitReturn*returnLobe*RECIPROCAL_PI
         *(.54+.36*lowAngle*lowAngle)*material.specularColor;
-      // Cloth fibres catch a broad strip of warm sky on the sunward
-      // silhouette. The solar disc itself still obeys both shadow maps.
-      float facingSky=saturate(.24+.83*dot(normal,directionalLights[0].direction));
-      reflectedLight.indirectSpecular+=vec3(1.68,.688,.19)*lowAngle*lowAngle
-        *facingSky*uAlpineSun.w*tlSkyVis*(.55+.45*tlSnowSun);
+      // The horizon lights the dyed fabric through its diffuse BRDF.
+      // Use the surface before weave/crease perturbations to confine
+      // the fibre reflection to the sunward contour, even on guests.
+      float faceSun=smoothstep(.015,.76,dot(nonPerturbedNormal,directionalLights[0].direction));
+      float contour=1.-smoothstep(.015,.35,abs(dot(nonPerturbedNormal,geometryViewDir)));
+      float dusk=uAlpineSun.w*faceSun;
+      float sunlit=saturate(directLight.color.r/max(.001,directionalLights[0].color.r));
+      irradiance+=vec3(.91,.39,.13)*dusk*(.16+.84*sunlit);
+      reflectedLight.indirectSpecular+=min(material.specularColor,vec3(.05))
+        *vec3(2.15,.91,.32)*contour*dusk*sunlit;
     #endif
     #include <lights_fragment_end>`);
 }
@@ -107,6 +115,9 @@ const SNOW_REFLECTION = /* glsl */ `
       vec2 tlHit = tlUv + tlRay.xz*(3.5/max(.08,-tlRay.y))/uTlBounds.zw;
       vec3 tlBed = textureLod(uTlSunVis,tlHit,0.).rgb;
       float tlReturn = mix(.16,tlBed.g*.21+.62*tlBed.b,uTlSunStrength);
+      #ifdef KIT_SNOW_RETURN
+        tlReturn*=kitReturn;
+      #endif
       vec3 tlRadiance = directionalLights[0].color*tlReturn*RECIPROCAL_PI
                       + vec3(.16,.19,.23)*tlSkyVis;
       float tlFocus = (1.-smoothstep(.32,.58,material.roughness))
@@ -343,6 +354,9 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
     // Most of the lower hemisphere is already in the hemi probe.
     // Keep the directional return small on an open horizontal receiver.
     float tlView = .054+.17*tlGround+.16*(1.-tlSkySample.b);
+    #ifdef KIT_SNOW_RETURN
+      tlView*=kitReturn;
+    #endif
     irradiance += directionalLights[0].color * (tlSunSample.b*tlView*uTlSunStrength);
   #endif
   #include <lights_fragment_end>

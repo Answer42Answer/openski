@@ -1,6 +1,6 @@
 import { slumpedCut } from './PowderContact';
 import * as THREE from 'three';
-import { cutOffset, cutWidth, skidSpread } from './TrackContact';
+import { cutOffset, cutPressure, cutWidth, skidSpread } from './TrackContact';
 
 /** Local yield of wind-packed snow. One bed, sampled by the blade, its
  * wake, and the residual cut. Vary per metre, never per animation frame. */
@@ -66,18 +66,20 @@ export class SnowImprint{
     // Fully weighted edges compress even wind-packed patches. Off-piste deep
     // powder yields much wider and deeper even when gliding flat!
     const packed=(powder-.5)*(1-.92*load);
-    const spread=cutWidth(ski,edge,shear,pow)*(1+(.1+.72*pow)*packed);
+    const contact=cutPressure(edge,load,shear);
+    const soft=pow>.32 || rideHeight>.025;
+    const spread=cutWidth(ski,edge,shear,pow,contact)*(1+(.1+.72*pow)*packed);
     const radius=spread*S;
     for(let i=0;i<(ski?2:1);i++){
       const across=(ski?(i?right:left):0)+cutOffset(ski,edge);
       const u=(x+rx*across)*S-.5,v=(z+rz*across)*S-.5;
-      const weight=Math.min(1,((.30+load*.58+Math.abs(bite)*.37+(ski?(i?-1:1)*bite*.32:0))*(1+.85*packed)+.42*pow));
+      const force=Math.min(1,((.30+load*.58+Math.abs(bite)*.37+(ski?(i?-1:1)*bite*.32:0))*(1+.85*packed)+.42*pow));
+      const weight=soft ? force : force*THREE.MathUtils.smoothstep(contact,0,.56);
       if(join){
         const wx=this.ends[i*2],wz=this.ends[i*2+1];
         const ax=u-wx,az=v-wz;
         const last=this.previousPressure[i],base=this.previousRadius;
         // A freshly engaged bank can precede the delayed spray signal.
-        const soft=pow>.32 || rideHeight>.025;
         const dy=rideHeight-this.previousHeight;
         const r=soft ? .77*S : Math.max(radius,base)*(1.62+.45*pow)+2.2+3.4*Math.abs(bite);
         const lengthSq=Math.max(.00001,ax*ax+az*az);
@@ -113,8 +115,10 @@ export class SnowImprint{
           const id=(j&mask)*n+(k&mask);
           const stored=(128-(a[id]&255))/121;
           if(zeta>0?stored>=zeta:stored>0||stored<=zeta)continue;
-          const wall=Math.max(0,1-q*q)*(.11+.29*Math.abs(bite)*(1-shear));
-          const g=(wall+ridge*(1.1-q))*pressure/Math.max(.17,distance);
+          // The fine transverse shading lives on the strip. A second
+          // steep wall on this coarse grid catches the sun twice.
+          const wall=Math.max(0,1-q*q)*.047;
+          const g=(wall+.34*ridge*(1.1-q))*pressure/Math.max(.17,distance);
           const shade=128-Math.round(THREE.MathUtils.clamp(zeta,-1,1)*121);
           const steel=Math.round(255*depth*pressure*(.28+.58*shear+.32*rail));
           a[id]=shade|((128+Math.round(THREE.MathUtils.clamp(g*ex,-1,1)*119))<<8)|((128+Math.round(THREE.MathUtils.clamp(g*ez,-1,1)*119))<<16)|(steel<<24);

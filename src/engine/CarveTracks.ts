@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { getTileableNoiseLUT } from './TerrainField';
+import { shadeTrack } from './TrackShading';
 import type { TerrainField } from './TerrainField';
-import { cutOffset, cutWidth, skidSpread } from './TrackContact';
+import { cutOffset, cutPressure, cutWidth, skidSpread } from './TrackContact';
 import { PowderTracks } from './PowderLayer';
 import { looseSnow } from './SnowImprint';
 import type { RideStyle } from '../types';
@@ -22,12 +22,12 @@ const PROFILE = [
 // profile on the snow, leaving the DEM and the loaded steel position intact.
 const CUT = [
   [-1.42, 0, -.24, 1, 0],
-  [-1.08, 1,   0, 1, .87],
-  [-.78, .12, .63, .97, .98],
+  [-1.08, 1,   0, 1, .54],
+  [-.78, .12, .63, .97, .90],
   [-.24, 0, .19, .91, .98],
   [ .24, 0,-.19, .91, .98],
-  [ .78, .12,-.63, .97, .98],
-  [1.08, 1,    0, 1, .87],
+  [ .78, .12,-.63, .97, .90],
+  [1.08, 1,    0, 1, .54],
   [1.42, 0,  .24, 1, 0],
 ];
 const SEGMENTS = 384;
@@ -43,6 +43,28 @@ function variation(seed:number){
 }
 const RIM_X=[1,.16,-.83,-.31,.14],RIM_Z=[.12,-.92,-.28,1,-.23];
 
+// The renderer clears updateRanges after upload. Coalesce any extra
+// simulation steps before that draw, with a second span for ring wrap.
+class TrackAttribute extends THREE.BufferAttribute {
+  private readonly spans=[{start:0,count:0},{start:0,count:0}];
+  mark(start:number){
+    const ranges=this.updateRanges;
+    const first=start*this.itemSize, end=first+STRIDE*this.itemSize;
+    if(!ranges.length || (ranges.length===1 && first<ranges[0].start)){
+      const span=this.spans[ranges.length];
+      span.start=first;
+      span.count=end-first;
+      ranges.push(span);
+    }else{
+      const span=ranges[ranges.length-1];
+      const last=Math.max(span.start+span.count,end);
+      span.start=Math.min(first,span.start);
+      span.count=last-span.start;
+    }
+    this.needsUpdate=true;
+  }
+}
+
 /** One independent strip per sample. No degenerate connectors between jumps,
  * teleports or equipment changes. Only the appended segment goes to the GPU. */
 export class CarveTracks {
@@ -51,8 +73,12 @@ export class CarveTracks {
   private readonly slope = new THREE.Vector3();
   private readonly edge = new Float32Array(ROW*6);
   private readonly pigment = new Float32Array(ROW*3);
-  private readonly position = new THREE.BufferAttribute(new Float32Array(SEGMENTS*STRIDE*3), 3);
-  private readonly normal = new THREE.BufferAttribute(new Float32Array(SEGMENTS*STRIDE*3), 3);
+  private readonly tint = new TrackAttribute(new Float32Array(SEGMENTS*STRIDE*4), 4);
+  private readonly position = new TrackAttribute(new Float32Array(SEGMENTS*STRIDE*3), 3);
+  private readonly normal = new TrackAttribute(new Float32Array(SEGMENTS*STRIDE*3), 3);
+  // Undisturbed normal XZ and loose layer fraction, six bytes per vertex.
+  private readonly bed = new TrackAttribute(new Int16Array(SEGMENTS*STRIDE*3), 3, true);
+  private readonly lastBed = new THREE.Vector3();
   private cursor = 0;
   private count = 0;
   private connected = false;
@@ -64,7 +90,7 @@ export class CarveTracks {
 
   constructor(private terrain: TerrainField) {
     const geo = new THREE.BufferGeometry();
-    const color = new Float32Array(SEGMENTS*STRIDE*4);
+    const color = this.tint.array;
     const indices: number[] = [];
     for (let i = 0; i < SEGMENTS*STRIDE; i++) {
       const slot=i%STRIDE;
@@ -84,7 +110,8 @@ export class CarveTracks {
     geo.setIndex(indices);
     geo.setAttribute('position', this.position.setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('normal', this.normal.setUsage(THREE.DynamicDrawUsage));
-    geo.setAttribute('color', new THREE.BufferAttribute(color,4).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('cutBed', this.bed.setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('color', this.tint.setUsage(THREE.DynamicDrawUsage));
     geo.setDrawRange(0,0);
     this.powder=new PowderTracks(terrain,geo);
     this.mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
@@ -93,43 +120,10 @@ export class CarveTracks {
     }));
     (this.mesh.material as THREE.MeshStandardMaterial).onBeforeCompile = shader => {
       this.powder.patch(shader);
-      shader.uniforms.uSnowBits={value:getTileableNoiseLUT()};
-      shader.fragmentShader = 'uniform sampler2D uSnowBits;\n'+shader.fragmentShader.replace('#include <color_fragment>', `
-        #include <color_fragment>
-        // Alpha above one is reserved for separate, loose chips.
-        // Red in the strip carries polish. Keep the contact continuous
-        // even where a straight cut passes through broken snow.
-        bool chip=vColor.a>1.;
-        float polish=chip?0.:vColor.r;
-        vec2 grain=texture2D(uSnowBits,vTlWorldPos.xz*1.93).rg;
-        if(chip){
-          diffuseColor.a=.95*smoothstep(1.01,1.64,vColor.a+.39*(grain.g-.5));
-        }else{
-          diffuseColor.rgb=vec3(.84,.897,.96)*vColor.g*(.963+.074*grain.r);
-        }
-        diffuseColor.a*=1.-smoothstep(32.,96.,length(vViewPosition));
-      `).replace('#include <roughnessmap_fragment>',`
-        #include <roughnessmap_fragment>
-        roughnessFactor=mix(roughnessFactor,.49,polish);
-      `).replace('#include <normal_fragment_begin>',`
-        #include <normal_fragment_begin>
-        // Riding switch reverses the winding. Keep both walls skyward.
-        normal*=faceDirection;
-      `).replace('#include <lights_fragment_end>',`
-        #if NUM_DIR_LIGHTS > 0
-          // Directional sky return still distinguishes the two walls
-          // under a ridge. Use the same sky axis as the snow receiver.
-          float wall=dot(normal,directionalLights[0].direction);
-          irradiance*=clamp(1.+.57*wall,.66,1.38);
-          irradiance+=vec3(.24,.29,.38);
-        #endif
-        #include <lights_fragment_end>
-      `).replace('#include <opaque_fragment>',`
-        // Narrow triangles may nearly graze the camera at a high edge
-        // angle. Reject non-finite samples before alpha compositing.
-        if(!all(greaterThanEqual(outgoingLight,vec3(0.))))discard;
-        #include <opaque_fragment>`);
+      shadeTrack(shader);
     };
+    // Modulate the receiver before airborne particles blend over it.
+    this.mesh.renderOrder = -1;
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
     this.mesh.userData.noAO = true;
@@ -155,7 +149,7 @@ export class CarveTracks {
     const stride = Math.sqrt(travel);
     const ramp = this.runLength;
     this.runLength = append ? ramp+stride : 0;
-    const tint = this.mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const tint = this.tint;
     const rx = Math.cos(heading), rz = -Math.sin(heading);
     const ski = style === 'ski';
     const pow = THREE.MathUtils.clamp(powderDepth, 0, 1);
@@ -193,9 +187,10 @@ export class CarveTracks {
     this.terrain.imprint?.stamp(p.x,p.z,rx,rz,ski,left,right,edge,slip,load,append,pow,floor,side);
     const yieldFactor=looseSnow(p.x,p.z);
     const scrape = .39*Math.sin(p.x*13.7 + p.z*21.3) + 1.22*(yieldFactor-.5);
-    const width = cutWidth(ski,edge,shear,pow)*(1+.06*scrape);
+    const contact=cutPressure(edge,load,shear);
+    const width = cutWidth(ski,edge,shear,pow,contact)*(1+(.16-.1*pow)*scrape);
     const groove = cutOffset(ski,edge);
-    const bite=Math.min(1,.19+.45*load+.57*carve);
+    const bite=contact*(.76+.3*yieldFactor+.14*scrape);
     const startFade=THREE.MathUtils.smoothstep(this.runLength,0,.44);
     const centre = this.terrain.getHeight(p.x,p.z);
     const followsSnow = Math.abs(centre - p.y) < .25;
@@ -214,7 +209,7 @@ export class CarveTracks {
       const x=p.x+rx*offset+ux*across,z=p.z+rz*offset+uz*across;
       const bed = followsSnow ? this.terrain.getHeight(x,z) :
         p.y - (n.x*(x-p.x)+n.z*(z-p.z))/Math.max(.25,n.y);
-      const lip=(.0015+outside*(.009*bite+.019*shear))*(1+.21*swell+.29*scrape);
+      const lip=(.0015*bite+outside*(.011*bite+.019*shear))*(1+.33*swell+.42*scrape);
       const bank=section[1]*(1+.36*load+.14*scrape+.4*outside)*.76;
       const height=bed+THREE.MathUtils.lerp(.003+cut[1]*lip,bank,pow);
       const tilt=THREE.MathUtils.lerp(cut[2]*bite*(1+.13*pressure)*(1-.84*shear),
@@ -222,10 +217,12 @@ export class CarveTracks {
       const a=start+j,b=a+ROW,k=j*6,c=j*3;
       const polish=(.13+.82*shear)*(1-pow);
       const light=THREE.MathUtils.lerp(cut[3]+.03*shear,section[3],pow);
-      const alpha=THREE.MathUtils.lerp(cut[4],section[4],pow)*startFade;
+      const alpha=THREE.MathUtils.lerp(cut[4]*Math.min(1,bite*1.21),section[4],pow)*startFade;
       if (append) {
         tint.setXYZW(a,this.pigment[c],this.pigment[c+1],1,this.pigment[c+2]);
         tint.setXYZW(b,polish,light,1,alpha);
+        this.bed.setXYZ(a,this.lastBed.x,this.lastBed.y,this.lastBed.z);
+        this.bed.setXYZ(b,n.x,n.z,pow);
         this.position.setXYZ(a,this.edge[k],this.edge[k+1],this.edge[k+2]);
         this.normal.setXYZ(a,this.edge[k+3],this.edge[k+4],this.edge[k+5]);
       }
@@ -243,13 +240,14 @@ export class CarveTracks {
         this.normal.setXYZ(b,this.edge[k+3],this.edge[k+4],this.edge[k+5]);
       }
     }
+    this.lastBed.set(n.x,n.z,pow);
     // Soft, low-profile tumbled snow crumbs along the cut (rounded, never sharp pointed pyramids!)
     if(append){
       const side=shear>.5 ? downhill : edge<0?1:-1;
       const outer=ski?(side<0?left:right):0;
       const bed=outer+groove;
       const bite=Math.min(1,load*.45+slip*1.41+carve*.69+.35*pow);
-      const weight=THREE.MathUtils.smoothstep(bite,.08,.80);
+      const weight=THREE.MathUtils.smoothstep(bite,.08,.80)*THREE.MathUtils.lerp(contact,1,pow);
       const base=Math.imul(Math.floor(p.x*53),2654435761)^Math.imul(Math.floor(p.z*53),1597334677);
       for(let m=0;m<LUMPS;m++){
         const seed=base+11*m;
@@ -261,13 +259,17 @@ export class CarveTracks {
         const x=THREE.MathUtils.lerp(this.last.x,p.x,t)+rx*bed+ux*offset;
         const z=THREE.MathUtils.lerp(this.last.z,p.z,t)+rz*bed+uz*offset;
         const h=this.terrain.getHeight(x,z);
-        const radius=weight*(.012+.042*pack*pack)*(.54+.32*yieldFactor+.36*variation(seed+5))*(1+.28*pow);
+        // Retain occasional large clumps while biasing most of the
+        // crumbled groomer lip towards fine grains.
+        const size=THREE.MathUtils.lerp(.006+.048*pack*pack*pack,.012+.042*pack*pack,pow);
+        const radius=weight*size*(.54+.32*yieldFactor+.36*variation(seed+5))*(1+.28*pow);
         for(let j=0;j<5;j++){
           const k=start+ROW*2+5*m+j;
           const sx=RIM_X[j]*cx-RIM_Z[j]*cz,sz=RIM_Z[j]*cx+RIM_X[j]*cz;
           const dx=sx*rx-sz*rz*(1+.45*scatter),dz=sx*rz+sz*rx*(1+.45*scatter);
           const depth=j===4 ? .34+(.17+.23*bite)*variation(seed+6) : -.04;
           const dh=depth-(n.x*dx+n.z*dz)/Math.max(.25,n.y);
+          this.bed.setXYZ(k,n.x,n.z,pow);
           this.position.setXYZ(k,x+dx*radius,h+dh*radius,z+dz*radius);
           this.normal.setXYZ(k,n.x+.38*dx,n.y,n.z+.38*dz);
         }
@@ -277,11 +279,10 @@ export class CarveTracks {
     this.connected = true;
     if (!append) return;
     this.powder.sync(this.position,start,STRIDE);
-    tint.addUpdateRange(start*4,STRIDE*4);
-    tint.needsUpdate=true;
-    this.position.addUpdateRange(start*3,STRIDE*3);
-    this.normal.addUpdateRange(start*3,STRIDE*3);
-    this.position.needsUpdate = this.normal.needsUpdate = true;
+    tint.mark(start);
+    this.position.mark(start);
+    this.normal.mark(start);
+    this.bed.mark(start);
     this.cursor = (this.cursor+1)%SEGMENTS;
     this.count = Math.min(SEGMENTS,this.count+1);
     this.mesh.geometry.setDrawRange(0,this.count*INDICES);

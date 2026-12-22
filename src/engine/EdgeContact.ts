@@ -1,19 +1,20 @@
 import * as THREE from 'three';
 import type { TerrainField } from './TerrainField';
+import type { DeckFlex } from './DeckFlex';
 
 type Surface = Pick<TerrainField,'getHeight'>;
 
 /** Contact samples in the actual binding frame, including the rise at the
  * ends. Keep the lowest vertex of each rail at each longitudinal station. */
 export class EdgeContact {
-  private readonly rails:{part:THREE.Mesh,points:Float32Array}[]=[];
+  private readonly rails:{part:THREE.Mesh,points:Float32Array,flex?:DeckFlex}[]=[];
   private readonly world=new THREE.Vector3();
-  add(part:THREE.Mesh) {
+  add(part:THREE.Mesh, flex?:DeckFlex) {
     const pos=part.geometry.attributes.position;
     const points=new Map<number,THREE.Vector3>();
     for(let i=0;i<pos.count;i++){
       const y=pos.getY(i), x=pos.getX(i), z=pos.getZ(i);
-      if(y>.044)continue;
+      if (flex ? Math.abs(y-part.geometry.attributes.aRocker.getX(i))>.00001 : y>.044)continue;
       const key=Math.round(z*10000)*2+(x>0?1:0);
       const last=points.get(key);
       if(!last || y<last.y || (last.y===y&&Math.abs(x)>Math.abs(last.x)))
@@ -22,16 +23,21 @@ export class EdgeContact {
     const flat=new Float32Array(points.size*3);
     let k=0;
     for(const p of points.values()){p.toArray(flat,k);k+=3;}
-    this.rails.push({part,points:flat});
+    this.rails.push({part,points:flat,flex});
   }
 
-  clearance(ground:Surface) {
+  clearance(ground:Surface, compact=false) {
     let min=Infinity;
     const p=this.world;
-    for(const {part,points} of this.rails){
+    for(let j=0;j<this.rails.length;j++){
+      const {part,points,flex}=this.rails[j];
       part.updateWorldMatrix(true,false);
       for(let i=0;i<points.length;i+=3){
-        p.fromArray(points,i).applyMatrix4(part.matrixWorld);
+        // Mobile samples both edges at alternate stations.
+        if(compact && (i%12)>=6 && i+6<points.length)continue;
+        p.fromArray(points,i);
+        flex?.deform(p, p.y);
+        p.applyMatrix4(part.matrixWorld);
         min=Math.min(min,p.y-ground.getHeight(p.x,p.z));
       }
     }

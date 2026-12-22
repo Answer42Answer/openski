@@ -1,4 +1,5 @@
 // Exercise the same TypeScript as the client without requiring a GPU or extra test dependencies.
+import {verifyButter} from './verify_butter.mjs';
 import {slopeCoordinate} from './ridge_material.mjs';
 import {gunzipSync} from 'node:zlib';
 import assert from 'node:assert/strict';
@@ -16,6 +17,7 @@ const server = await createServer({
 });
 try {
   const load = name => server.ssrLoadModule('/src/engine/' + name + '.ts');
+  await verifyButter(load);
   {
     // The headless test exercises the real footprint/mesh builder, without rasterising canvas materials.
     const {JilinLandmarks}=await load('JilinLandmarks');

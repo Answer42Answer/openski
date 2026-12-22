@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { LiveWeatherInfo, RideStyle } from '../types';
 import { getTileableNoiseLUT } from './TerrainField';
 import { looseSnow } from './SnowImprint';
+import { PressSnow } from './PressSnow';
 import { CarveTracks } from './CarveTracks';
 import type { TerrainField } from './TerrainField';
 import { createSoftDiscTexture } from './AtmosphereSystem';
@@ -79,6 +80,7 @@ export class SnowVFX {
   private uploadStart=0;
 
   private tracks: CarveTracks;
+  private readonly press = new PressSnow(this.spawnParticle.bind(this));
   private readonly right = new THREE.Vector3();
   private readonly emission = new THREE.Vector3();
   private readonly bedNormal = new THREE.Vector3();
@@ -368,10 +370,11 @@ export class SnowVFX {
     this.spray.addUpdateRange(0,this.spray.array.length);
     this.spray.needsUpdate=true;
     this.sprayGeo.setDrawRange(0,0);
+    this.press.end(this.tracks);
     this.tracks.clear();
   }
 
-  public breakTrack() { this.wake=0; this.tracks.break(); }
+  public breakTrack() { this.wake=0; this.press.end(this.tracks); this.tracks.break(); }
 
   public setTint(colorHex: number, sunDir?: THREE.Vector3, sunColor?: THREE.Color, nightFactor?: number): void {
     this.sprayMat.uniforms.uColor.value.setHex(colorHex);
@@ -458,14 +461,19 @@ export class SnowVFX {
     style: RideStyle,
     skiModeActive: boolean,
     grinding = false, leftSki = -.12, rightSki = .12,
-    powderDepth = 0
+    powderDepth = 0, pressContact?: THREE.Vector3
   ): void {
     const safeDt = Math.min(dt, 0.05);
 
     this.snowTime+=safeDt;
     this.sprayMat.uniforms.uSnowTime.value=this.snowTime;
     const start=this.uploadStart;
-    if (skiModeActive && (!airborne || grinding)) {
+    if (!pressContact || airborne) this.press.end(this.tracks);
+    if (pressContact && !airborne) {
+      const grains = this.budget.take(safeDt,56*Math.hypot(riderVel.x,riderVel.z),this.mobilePerf);
+      this.press.stamp(this.terrain,this.tracks,pressContact,grains,safeDt);
+      this.wake = 0;
+    } else if (skiModeActive && (!airborne || grinding)) {
       const speed = Math.hypot(riderVel.x, riderVel.z);
       const pow = grinding ? 0 : THREE.MathUtils.clamp(powderDepth, 0, 1);
       const intensity = Math.abs(edgeAngle) * 1.35 + braking * 2.8 + landingImpact * 3.4 + (grinding ? 2.0 : 0);

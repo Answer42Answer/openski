@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ButterTrick } from './ButterTrick';
 import { surfaceLoad } from './EdgeContact';
 import type { RideStyle, SkiTelemetry, StanceMode, TechniqueMode, TrailData, TrickBanner } from '../types';
 import type { TerrainField } from './TerrainField';
@@ -18,7 +19,7 @@ export interface ControlInput {
   flipFwd?: boolean;  // Z: Dedicated single-key Frontflip in air!
   flipBack?: boolean; // X: Dedicated single-key Backflip in air!
   jump: boolean;      // Space: Charge Ollie -> Release to jump!
-  trick: boolean;     // Q / C: Ground Butter Press/360 Spin on snow, 4 Pro Grabs in air!
+  trick: boolean;     // Q / C: Ground press / 180–540 on snow, 4 Pro Grabs in air!
 }
 
 export class SkiPhysics {
@@ -41,11 +42,13 @@ export class SkiPhysics {
   public grabbing = false;
   public grabVariant: 0 | 1 | 2 | 3 = 0;
   public grinding = false;
-  public buttering = 0;
-  public butterSpinYaw = 0;
-  public butterVariant: 0 | 1 | 2 | 3 = 0;
-  public butterProgress = 0;
-  public butterDir: 1 | -1 = 1;
+  readonly butter = new ButterTrick();
+  public butterChainCount = 0;
+  get buttering() { return this.butter.load; }
+  get butterSpinYaw() { return this.butter.yaw; }
+  get butterVariant() { return this.butter.variant; }
+  get butterProgress() { return this.butter.progress; }
+  get butterDir() { return this.butter.dir; }
   public ollieCharge = 0;
   public wipedOut = false;
   public wipeoutTime = 0;
@@ -60,12 +63,6 @@ export class SkiPhysics {
   private airGrabTime = 0;
   private poleElapsed = 0;
   private grindTime = 0;
-  private butterSpinActive = false;
-  private butterSpinDir: 1 | -1 = 1;
-  private butterEntryTag = '顺势平花';
-  private lastNeutralButterDir: 1 | -1 = -1;
-  private butterChainCount = 0;
-  private butterCooldown = 0;
 
   // Scoring & Banner Feed
   private totalScore = 0;
@@ -244,9 +241,7 @@ export class SkiPhysics {
       this.landingImpact = 0;
       this.grinding = false;
       this.activeRail = null;
-      this.buttering = 0;
-      this.butterSpinYaw = 0;
-      this.butterSpinActive = false;
+      this.butter.reset();
       this.ollieCharge = 0;
       this.wipedOut = false;
       this.wipeoutTime = 0;
@@ -315,10 +310,7 @@ export class SkiPhysics {
     this.landingImpact = 0;
     this.grinding = false;
     this.activeRail = null;
-    this.buttering = 0;
-    this.butterSpinYaw = 0;
-    this.butterProgress = 0;
-    this.butterSpinActive = false;
+    this.butter.reset();
     this.ollieCharge = 0;
     this.wipedOut = false;
     this.wipeoutTime = 0;
@@ -357,10 +349,7 @@ export class SkiPhysics {
     this.landingImpact = 0;
     this.grinding = false;
     this.activeRail = null;
-    this.buttering = 0;
-    this.butterSpinYaw = 0;
-    this.butterProgress = 0;
-    this.butterSpinActive = false;
+    this.butter.reset();
     this.ollieCharge = 0;
     this.wipedOut = false;
     this.wipeoutTime = 0;
@@ -398,7 +387,7 @@ export class SkiPhysics {
     this.lastSlopeChangeRate=0;
     this.landingImpact = Math.max(0, this.landingImpact - safeDt * 3.8);
     this.railCooldown = Math.max(0, this.railCooldown - safeDt);
-    this.butterCooldown = Math.max(0, this.butterCooldown - safeDt);
+    if (this.wipedOut && this.butter.active) this.butter.reset();
 
     if (this.bannerTimer > 0) {
       this.bannerTimer -= safeDt;
@@ -595,128 +584,29 @@ export class SkiPhysics {
       return this.buildTelemetry(0, false, false, !onPiste);
     }
 
-    // 2. GROUND BUTTERING (平花 — 4 Distinct Discipline-Specific Styles for Snowboard vs Ski!)
-    // - Snowboard (单板): 0=NOSE PRESS 360°, 1=TAIL WHEELIE 360°, 2=TRIPOD HAND-DRAG 360°, 3=NOLLIE POP 360°
-    // - Ski (双板):       0=NOSE BUTTER 360°, 1=TAIL WHEELIE 360°, 2=ONE-FOOT SCISSOR 360°, 3=POLE-PLANT POP 360°
-    // Spin direction adapts dynamically to steering (A/D or joystick), active carve edge, and stance.
-    if (!this.airborne) {
-      const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
-      if ((input.trick || (isFreestyle && this.butterSpinActive)) && horizSpeed > 5.0) {
-        if (!this.butterSpinActive && this.butterCooldown <= 0 && (isFreestyle || input.trick)) {
-          const goofyActive = (this.preferredStance === 'goofy') !== this.ridingSwitch;
-          const stanceSign: 1 | -1 = goofyActive ? -1 : 1; // +1 Regular, -1 Goofy
-          let dir: 1 | -1;
-          let entryTag: string;
-
-          if (Math.abs(steer) > 0.12) {
-            dir = steer > 0 ? 1 : -1;
-            if (isSki) {
-              entryTag = dir > 0 ? '左倾切入' : '右倾切入';
-            } else {
-              const isToeside = this.edgeAngle * stanceSign > 0.06 || -steer * stanceSign > 0.12;
-              entryTag = isToeside ? '前刃顺势切入' : '后刃顺势切入';
-            }
-          } else if (Math.abs(this.edgeAngle) > 0.08) {
-            dir = this.edgeAngle < 0 ? 1 : -1;
-            if (isSki) {
-              entryTag = dir > 0 ? '左弯顺势' : '右弯顺势';
-            } else {
-              const isToeside = this.edgeAngle * stanceSign > 0;
-              entryTag = isToeside ? '前刃压板切入' : '后刃压板切入';
-            }
-          } else {
-            if (isSki) {
-              dir = this.lastNeutralButterDir === 1 ? -1 : 1;
-              this.lastNeutralButterDir = dir;
-            } else {
-              dir = this.butterChainCount % 2 === 0 ? stanceSign : stanceSign === 1 ? -1 : 1;
-              this.lastNeutralButterDir = dir;
-            }
-            entryTag = '直滑顺势平花';
-          }
-
-          // Context-aware style selection (weight-forward -> Nose Press / Pop, weight-back -> Tail Wheelie, else cycle all 4!)
-          let variant: 0 | 1 | 2 | 3;
-          if (braking > 0.25) {
-            variant = 1; // Tail Press Wheelie
-          } else if (tucking) {
-            variant = (this.butterChainCount % 2 === 0 ? 0 : 3) as 0 | 1 | 2 | 3; // Nose Press or Nollie/Pole Pop
-          } else {
-            variant = (this.butterChainCount % 4) as 0 | 1 | 2 | 3;
-          }
-
-          this.butterSpinActive = true;
-          this.butterSpinDir = dir;
-          this.butterDir = dir;
-          this.butterVariant = variant;
-          this.butterEntryTag = entryTag;
-          this.butterProgress = 0;
-          this.butterSpinYaw = 0;
-        }
-      }
-
-      if (this.butterSpinActive) {
-        // Variant 2 (Tripod / Scissor) holds slightly longer for expressive silhouette; Pop & Nose Press feel snappy!
-        const baseDur = this.butterVariant === 2 ? 1.08 : this.butterVariant === 3 ? 0.96 : 1.00;
-        const dur = isFreestyle ? baseDur * 0.88 : baseDur;
-        this.butterProgress = Math.min(1, this.butterProgress + safeDt / dur);
-        const p = this.butterProgress;
-
-        // Expressive C2 steez spin curve: subtle -8° anticipation wind-up -> fluid 360° whip with stylish 180° apex hang -> stomp!
-        const windup = p < 0.14 ? -Math.sin((p / 0.14) * Math.PI) * 0.14 : 0;
-        const spinT = THREE.MathUtils.clamp((p - 0.08) / 0.86, 0, 1);
-        const eased = spinT * spinT * spinT * (spinT * (spinT * 6 - 15) + 10);
-        const apexHold = eased - Math.sin(eased * Math.PI * 2) * 0.055;
-        this.butterSpinYaw = this.butterSpinDir * (windup + apexHold * Math.PI * 2);
-
-        // Smooth bell envelope so press pitch rises organically & settles cleanly on stomp
-        this.buttering = Math.sin(Math.pow(p, 0.82) * Math.PI);
-
-        if (this.butterProgress >= 1) {
-          this.butterSpinYaw = 0;
-          this.butterProgress = 0;
-          this.buttering = 0;
-          this.butterSpinActive = false;
-          this.butterCooldown = 0.45;
-          this.butterChainCount += 1;
-          const goofyActive = (this.preferredStance === 'goofy') !== this.ridingSwitch;
-          const stanceSign: 1 | -1 = goofyActive ? -1 : 1;
-          const isFrontside = this.butterSpinDir * stanceSign > 0;
-          const fsBs = isFrontside ? 'FS' : 'BS';
-          const lr = this.butterSpinDir > 0 ? '左转' : '右转';
-          let title: string;
-          let pts = 680;
-          if (isSki) {
-            if (this.butterVariant === 0) title = `双板压板头 ${lr} NOSE BUTTER 360°`;
-            else if (this.butterVariant === 1) title = `双板翘板头 ${lr} TAIL WHEELIE 360°`;
-            else if (this.butterVariant === 2) {
-              title = `双板单脚剪刀 ${lr} SCISSOR BUTTER 360°`;
-              pts = 760;
-            } else {
-              title = `双板点杖弹跳 ${lr} POLE-POP 360°`;
-              pts = 780;
-            }
-          } else {
-            if (this.butterVariant === 0) title = `单板板头压板 ${fsBs} NOSE PRESS 360°`;
-            else if (this.butterVariant === 1) title = `单板翘头轮滑 ${fsBs} TAIL WHEELIE 360°`;
-            else if (this.butterVariant === 2) {
-              title = `单板三点摸雪 ${fsBs} TRIPOD 360°`;
-              pts = 780;
-            } else {
-              title = `单板点板弹跳 ${fsBs} NOLLIE POP 360°`;
-              pts = 760;
-            }
-          }
-          this.awardTrick(title, `${this.butterEntryTag} · GROUND FREESTYLE`, pts);
-        }
-      } else {
-        this.buttering = THREE.MathUtils.lerp(this.buttering, 0.0, safeDt * 10);
-      }
+    // 2. Ground presses consume the direction and fore/aft controls.
+    // Do not simultaneously steer, hockey-stop or pole-push during the skid.
+    const butter = this.butter;
+    if (this.airborne) {
+      if (butter.active) butter.reset();
     } else {
-      this.buttering = 0;
-      this.butterSpinYaw = 0;
-      this.butterProgress = 0;
-      this.butterSpinActive = false;
+      if (input.trick && !butter.active) {
+        const goofy = (this.preferredStance === 'goofy') !== this.ridingSwitch;
+        const grade = -normal.x * Math.sin(this.headingRad) - normal.z * Math.cos(this.headingRad);
+        butter.start(isSki, this.butterChainCount, goofy, steer, this.edgeAngle,
+          braking, tucking, Math.hypot(this.vel.x, this.vel.z), grade, isFreestyle);
+      }
+      if (butter.active) {
+        braking = steer = 0;
+        tucking = false;
+      }
+      if (butter.step(safeDt, input.trick)) {
+        if (butter.turns % 2) this.ridingSwitch = !this.ridingSwitch;
+        this.butterChainCount++;
+        this.awardTrick(butter.title(), `${butter.entry} · GROUND FREESTYLE`, butter.points());
+      }
+      this.vel.x *= butter.glide;
+      this.vel.z *= butter.glide;
     }
 
     // 3. STEERING, CARVING & AERIAL FLIP/SPIN ROTATIONS
@@ -1036,7 +926,7 @@ export class SkiPhysics {
     // Integrate motion
     const prevX = this.pos.x;
     const prevZ = this.pos.z;
-    const airH = this.airborne ? Math.max(0,this.pos.y-groundH) : 0;
+    const airH = this.airborne ? Math.max(0,this.pos.y-groundH) : butter.hop;
     const colRes = this.collisions.move(this.pos,this.vel,safeDt,.55,airH);
     if (colRes.hitSolid && colRes.impactSpeed > 17.5 && !this.autoCruise) {
       // High-speed direct tree/pylon crash -> Steep wipeout!
@@ -1204,7 +1094,10 @@ export class SkiPhysics {
         this.airTime = 0;
       }
     } else {
-      this.pos.y = newGroundH;
+      // A short, snow-relative pop stays in the ground trick controller.
+      // It has collision clearance but cannot also trigger an aerial grab.
+      this.airHeight = butter.hop;
+      this.pos.y = newGroundH + butter.hop;
       // Rhythmic Pure-Alpine S-Turn Carving Flow System ("完美换刃 PERFECT CARVE ×N")!
       if (!this.grinding && !this.wipedOut && onPiste && horizSpeed > 11.8 && braking < 0.08 && Math.abs(this.edgeAngle) > 0.46) {
         const sign = this.edgeAngle > 0 ? 1 : -1;
@@ -1302,21 +1195,8 @@ export class SkiPhysics {
       if (this.grabbing) tags.push(this.getGrabName());
       liveTrickText = tags.length > 0 ? tags.join(' + ') : `AIR ${this.airTime.toFixed(1)}S`;
       liveTrickPoints = Math.round(this.airTime * 300 + this.airTotalSpinDeg * 2 + this.airTotalFlipDeg * 3.2 + this.airGrabTime * 500);
-    } else if (this.buttering > 0.25) {
-      const goofyNow = (this.preferredStance === 'goofy') !== this.ridingSwitch;
-      const fsBs = this.butterSpinDir * (goofyNow ? -1 : 1) > 0 ? 'FS' : 'BS';
-      if (this.style === 'ski') {
-        const skiNames = ['NOSE BUTTER 压板头', 'TAIL WHEELIE 翘板头', 'SCISSOR 单脚剪刀腿', 'POLE-POP 点杖弹跳'] as const;
-        liveTrickText = skiNames[this.butterVariant];
-      } else {
-        const boardNames = [
-          `${fsBs} NOSE PRESS 压板头`,
-          `${fsBs} TAIL WHEELIE 翘板头`,
-          `${fsBs} TRIPOD 三点摸雪`,
-          `${fsBs} NOLLIE POP 点板弹跳`,
-        ] as const;
-        liveTrickText = boardNames[this.butterVariant];
-      }
+    } else if (this.butter.active) {
+      liveTrickText = this.butter.label;
       liveTrickPoints = this.butterVariant >= 2 ? 420 : 360;
     }
 
@@ -1330,10 +1210,10 @@ export class SkiPhysics {
       verticalDroppedM: Math.max(0, Math.round(this.startElevationM - elevM)),
       distanceM: Math.round(this.totalDistanceM),
       edgeAngleDeg: Math.round(Math.abs(this.edgeAngle) * 52),
-      airborne: this.airborne,
+      airborne: this.airborne || this.butter.hop > 0,
       airTimeSec: Math.round(this.airTime * 10) / 10,
       grinding: this.grinding,
-      buttering: this.buttering > 0.35,
+      buttering: this.butter.active,
       wipedOut: this.wipedOut,
       inBackcountry,
       inPark,

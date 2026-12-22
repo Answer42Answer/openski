@@ -332,7 +332,7 @@ export class SkiEngine {
       this.postFX.panes=this.resortBuilder.windowReflections;
       this.postFX.panes.useHistory=true;
     }
-    this.character = new SkiCharacterRig();
+    this.character = new SkiCharacterRig(this.mobilePerf);
     this.physics = new SkiPhysics(this.terrain, this.park, this.collisions);
     this.physics.preferredStance = this.currentStance;
     this.vfx = new SnowVFX(this.terrain, this.mobilePerf);
@@ -2187,7 +2187,7 @@ export class SkiEngine {
         braking: telemetry.brakingIntensity,
         ollieCharge: this.physics.ollieCharge,
         technique: this.physics.technique,
-        airborne: telemetry.airborne,
+        airborne: this.physics.airborne,
         airHeight: this.physics.airHeight,
         airTime: telemetry.airTimeSec,
         airFlipPitch: this.physics.airFlipPitch,
@@ -2195,6 +2195,7 @@ export class SkiEngine {
         grabbing: this.physics.grabbing,
         grabVariant: this.physics.grabVariant,
         grinding: this.physics.grinding,
+        butter: this.physics.butter,
         buttering: this.physics.buttering,
         butterSpinYaw: this.physics.butterSpinYaw,
         butterVariant: this.physics.butterVariant,
@@ -2240,7 +2241,7 @@ export class SkiEngine {
 
       // Surface-aware spray: groomed corduroy throws crisp directional edge fans,
       // while thick off-piste powder erupts towering billowing bow-wave & tail clouds!
-      const extraSpray = (telemetry.buttering ? 0.75 : 0) + (telemetry.wipedOut ? 1.8 : 0);
+      const extraSpray = telemetry.wipedOut ? 1.8 : 0;
       this.vfx.update(
         dt,
         this.camera.position,
@@ -2254,7 +2255,8 @@ export class SkiEngine {
         this.physics.style,
         true,
         telemetry.grinding, this.character.contact.left, this.character.contact.right,
-        this.physics.powderDepth
+        this.physics.powderDepth,
+        telemetry.buttering && !telemetry.wipedOut ? this.character.press.patch : undefined
       );
       this.feedback.step(dt,telemetry,this.physics.landingImpact,this.character.contact.edge);
       if (this.prevAirborneAudio && !telemetry.airborne) {

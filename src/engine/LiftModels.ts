@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { liftProxy, type Part } from './SceneDetail';
+import { LiftRiders } from './LiftRiders';
 import { getOutfitPreset } from './WardrobeSystem';
 import type { OutfitId, RideStyle, StanceMode } from '../types';
-import { amber, dark, deck, dress, legs, LiftKit, passenger, rubber, steel, zinc } from './LiftKit';
+import { amber, dark, dress, LiftKit, rubber, steel, zinc } from './LiftKit';
 
 export function detailTower():Part {
   const k=new LiftKit(true);
@@ -64,14 +65,14 @@ function weathering(mobile:boolean) {
   c.width=c.height=size;
   const ctx=c.getContext('2d')!;
   ctx.scale(size,size);
-  ctx.fillStyle='#161616';
+  ctx.fillStyle='#0a0a0a';
   ctx.fillRect(0,0,1,1);
   let seed=48;
   const rand=()=>((seed=Math.imul(1664525,seed)+1013904223)>>>0)/4294967296;
   for(let j=0;j<4;j++){
     ctx.translate(1,0); ctx.rotate(Math.PI/2);
     const g=ctx.createLinearGradient(0,0,0,.09);
-    g.addColorStop(0,'#ecececaa');g.addColorStop(.32,'#f1f1f12a');g.addColorStop(1,'#ffffff00');
+    g.addColorStop(0,'#ececec7b');g.addColorStop(.32,'#f1f1f12a');g.addColorStop(1,'#ffffff00');
     ctx.fillStyle=g;ctx.fillRect(0,0,1,.09);
     ctx.fillStyle='#ffffff40';
     for(let i=0;i<(mobile?460:2150);i++){
@@ -79,7 +80,7 @@ function weathering(mobile:boolean) {
       ctx.fillRect(x,y,.001+rand()*.004,.001+rand()*.009);
     }
   }
-  ctx.strokeStyle='#ffffff45';
+  ctx.strokeStyle='#ffffff32';
   ctx.lineWidth=mobile ? .002:.00085;
   for(let i=0;i<85;i++){
     const x=rand(),y=rand(),d=.004+.087*rand()**3;
@@ -141,9 +142,15 @@ function cabinWindows(k:LiftKit,mat:THREE.Material) {
 
 function saloon(k:LiftKit) {
   // Floor, headliner and eight opposing bucket cushions inside the existing Omega shell.
-  k.box(steel,0,-5.485,0,2.55,.06,2.95);
+  k.box(0x737c81,0,-5.485,0,2.37,.06,2.82);
+  for(const s of [-1,1]){
+    k.box(zinc,s*1.107,-5.44,0,.139,.032,1.53);
+    k.box(amber,s*1.052,-5.421,0,.032,.006,1.51);
+    k.box(steel,0,-5.354,s*.83,2.22,.207,.104);
+    k.rod(zinc,-1.09,-5.131,s*.829,1.09,-5.131,s*.829,.022);
+  }
   k.box(0xb7c1c4,0,-2.94,0,2.38,.083,2.77);
-  for(let i=-7;i<=7;i++)k.box(dark,i*.143,-5.451,0,.027,.014,1.54);
+  for(let i=-7;i<=7;i++)k.box(0x3b4245,i*.143,-5.451,0,.031,.014,1.54);
   for(const s of [-1,1]){
     for(const side of [-1,1]){
       k.box(0x273440,s*1.163,-4.935,side*1.274,.46,1.018,.086,0,s*side*.74);
@@ -153,9 +160,9 @@ function saloon(k:LiftKit) {
     k.box(steel,0,-5.209,s*1.088,2.25,.302,.53);
     for(let j=0;j<4;j++){
       const x=(j-1.5)*.556;
-      k.box(dark,x,-4.988,s*1.073,.542,.15,.545);
+      k.box(0x344350,x,-4.988,s*1.073,.542,.15,.545);
       k.rod(dark,x-.27,-4.997,s*.815,x+.27,-4.997,s*.815,.071);
-      k.box(0x263442,x,-4.702,s*1.312,.54,.42,.155,s*.08);
+      k.box(0x45566a,x,-4.702,s*1.312,.54,.42,.155,s*.08);
       k.rod(0x983726,x-.266,-4.511,s*1.317,x+.266,-4.511,s*1.317,.046);
     }
     // A second basket sits outside the forward door jamb. The aft pair belongs to the GLB.
@@ -189,8 +196,7 @@ function saloon(k:LiftKit) {
       k.rod(amber,s*1.015,-3.266,j*.535,s*1.015,-3.266,j*.674,.022);
     }
   }
-  passenger(k,-.829,-4.906,-1.099,true);
-  passenger(k,.827,-4.906,1.099);
+
 }
 
 function frame(k:LiftKit,seats:number) {
@@ -249,21 +255,49 @@ export class LiftModels {
   private hanger!:THREE.Mesh;
   private bubble!:THREE.Group;
   private trim!:THREE.Mesh;
-  private torso!:THREE.Mesh;
-  private boots!:THREE.Mesh;
-  private skis!:THREE.Mesh;
-  private board!:THREE.Mesh;
+  private riders?:LiftRiders;
   private outfit?:OutfitId;
   private frost?:THREE.Texture;
 
-  warm(renderer:THREE.WebGLRenderer){ if(this.frost)renderer.initTexture(this.frost); }
+  warm(renderer:THREE.WebGLRenderer,outfit:OutfitId){
+    if(this.frost)renderer.initTexture(this.frost);
+    // compileAsync covers hidden shaders, but uploads geometry on first draw.
+    // Stage the fixed buffers with a one-pixel, unlit pass before the clock starts.
+    this.show(true,8,false,true,'ski','regular',outfit);
+    this.root.visible=false;
+    const previous=renderer.getRenderTarget();
+    const target=new THREE.WebGLRenderTarget(1,1,{depthBuffer:false});
+    const stage=new THREE.Scene(),camera=new THREE.OrthographicCamera(-6,6,6,-6,.1,25);
+    const upload=new THREE.MeshBasicMaterial({colorWrite:false,depthTest:false,depthWrite:false});
+    camera.position.z=10;
+    this.root.traverse(node=>{
+      if(node instanceof THREE.Mesh)stage.add(new THREE.Mesh(node.geometry,upload));
+    });
+    try{
+      renderer.setRenderTarget(target);
+      renderer.render(stage,camera);
+    }finally{
+      renderer.setRenderTarget(previous);
+      target.dispose();
+      upload.dispose();
+    }
+  }
 
   build(parts:Part[],mobile:boolean) {
     this.root.visible=false;
     this.root.add(this.cabin,this.chair,this.own);
     for(const part of parts) {
       if((part.mat as THREE.Material).name==='LiftWindowGlass')continue;
-      const shell=new THREE.Mesh(part.geo,part.mat);
+      // TransitEnamel is a closed display model. Its lower shell is capped
+      // across the entire cabin at the window sill. Open only this copy.
+      const g=part.geo.clone(),p=g.attributes.position,index=g.index!;
+      const keep:number[]=[];
+      const sill=(i:number)=>Math.abs(p.getY(i)+4.392)<.001;
+      for(let i=0;i<index.count;i+=3){
+        const a=index.getX(i),b=index.getX(i+1),c=index.getX(i+2);
+        if(!sill(a)||!sill(b)||!sill(c))keep.push(a,b,c);
+      }
+      const shell=new THREE.Mesh(g.setIndex(keep),part.mat);
       shell.castShadow=shell.receiveShadow=true;
       this.cabin.add(shell);
     }
@@ -293,23 +327,17 @@ export class LiftModels {
     hood.color.set(0xfca450);
     hood.opacity=.78;
     this.bubble=shield(new LiftKit(mobile),hood);
-    const neighbour=new LiftKit(mobile);
-    passenger(neighbour,-.27,-3.648,.048);
-    for(const s of [-1,1])neighbour.box(0x478eac,-.27+s*.125,-4.218,-.574,.104,.023,1.654);
-    this.chair.add(this.bubble,neighbour.mesh('Seat mate'));
-    const coat=new LiftKit(mobile);
-    passenger(coat,0,0,0,false,true);
-    this.torso=coat.mesh('Jacket');
-    this.boots=legs(true,mobile);
-    this.skis=legs(false,mobile);
-    this.board=deck(mobile);
-    this.own.add(this.torso,this.skis,this.boots,this.board);
+    this.chair.add(this.bubble);
+  }
+
+  populate(rider:THREE.Object3D,mobile:boolean,fabric?:THREE.Texture){
+    this.riders=new LiftRiders(rider,mobile,this.cabin,this.chair,this.own,fabric);
   }
 
   show(cabin:boolean,seats:number,bubble:boolean,inside:boolean,style:RideStyle,stance:StanceMode,outfit:OutfitId,drop=0) {
     if(this.outfit!==outfit){
       const p=getOutfitPreset(outfit);
-      dress(this.trim,p);dress(this.torso,p);dress(this.boots,p);dress(this.skis,p);dress(this.board,p);
+      dress(this.trim,p);
       this.outfit=outfit;
     }
     this.root.visible=true;
@@ -317,17 +345,11 @@ export class LiftModels {
     this.chair.visible=this.hanger.visible=!cabin;
     this.chair.position.y=-drop;
     this.hanger.scale.y=1+drop/2.242;
-    this.torso.visible=!inside;
+    this.riders?.show(cabin,inside,style,stance,outfit);
     this.bubble.visible=bubble;
     const bench=seats<=4?0:seats<=6?1:2;
     for(let i=0;i<this.frames.length;i++)this.frames[i].visible=i===bench;
     this.bubble.scale.x=this.frames[bench].scale.x;
-    this.own.position.set(cabin ? .278:.27,cabin?-4.906:-3.648-drop,cabin?1.099:.048);
-    this.boots.visible=cabin||style==='snowboard';
-    this.skis.visible=!this.boots.visible;
-    this.board.visible=!cabin&&style==='snowboard';
-    const side=stance==='regular'?-1:1;
-    this.board.rotation.set(.105,side*.36,0);
-    this.board.position.set(side*.036,-.586,-.883);
+    this.own.position.set(cabin ? .278:.27,cabin?-4.913:-3.65-drop,cabin?1.075:.048);
   }
 }

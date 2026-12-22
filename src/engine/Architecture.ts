@@ -328,7 +328,7 @@ function glazing(mat: THREE.MeshStandardMaterial, night: THREE.IUniform<number>,
       totalEmissiveRadiance += (1.-uWindowNight)*openPane*landscape*vec3(.58,.72,.84)*
          (.41+lit*.52+.6*grazing);
       totalEmissiveRadiance += vec3(1.,.55,.23) * interior * openPane *
-        mix(.037+.078*bay, 1.45, uWindowNight) * mix(.07,1.,smoothstep(.31,.67,lit))*(1.62-1.19*orientation);
+        mix(.164+.153*bay, 1.45, uWindowNight) * mix(.07,1.,smoothstep(.31,.67,lit))*(1.62-1.19*orientation);
       `).replace('#include <opaque_fragment>',`
         // The field view already supplies the reflected snow. Attenuate
         // the global IBL here instead of adding the same horizon twice.
@@ -485,5 +485,13 @@ export function foundation(
 export function terminalFloor(
   terrain: Parameters<typeof foundation>[0], x: number, z: number, yaw: number, scale: number
 ) {
-  return foundation(terrain, x, z, yaw, 5.2 * scale, 10.3 * scale, -.14);
+  // Cover the full platform, including the side galleries beyond the
+  // cable guides. Rope controls and terminal trim use the same elevation.
+  const c=Math.cos(yaw),s=Math.sin(yaw);
+  let floor=foundation(terrain,x,z,yaw,5.2*scale,10.3*scale,-.14);
+  for(let i=-4;i<=4;i++)for(let j=-6;j<=6;j++){
+    const u=i*1.675*scale,t=j*1.7*scale;
+    floor=Math.max(floor,terrain.getBaseHeight(x+c*u+s*t,z+c*t-s*u)-.11*scale);
+  }
+  return floor;
 }

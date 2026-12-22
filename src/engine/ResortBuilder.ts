@@ -32,8 +32,9 @@ import { Footprint } from './Footprint';
 import { TerrainTiles } from './TerrainTiles';
 import { PowderLayer } from './PowderLayer';
 import { InstanceDetail, liftProxy, modelParts } from './SceneDetail';
-import { foundation, ResortArchitecture, terminalFloor } from './Architecture';
+import { ResortArchitecture, terminalFloor } from './Architecture';
 import { JilinLandmarks } from './JilinLandmarks';
+import { Forecourts } from './Forecourts';
 import { ResortCentres } from './ResortCentres';
 import { JiangjunshanLandmarks } from './JiangjunshanLandmarks';
 import { assetUrl } from '../utils/assetUrl';
@@ -76,6 +77,7 @@ export class ResortBuilder {
   private readonly architecture = new ResortArchitecture();
   get windowReflections(){ return this.architecture.reflections; }
   readonly rideModels = new LiftModels();
+  readonly courts:Forecourts;
   private cityMaterial: THREE.MeshStandardMaterial | null = null;
   private nightLightsGroup = new THREE.Group();
   private flagUniforms = { uTime: { value: 0 } };
@@ -100,6 +102,7 @@ export class ResortBuilder {
     private mobilePerf = false,
     private treeCoverage = false
   ) {
+    this.courts=new Forecourts(terrain,collisions,mobilePerf,this.group,this.stationDetails);
     this.group.add(this.trailRibbonGroup);
     this.group.add(this.nightLightsGroup);
   }
@@ -523,6 +526,7 @@ export class ResortBuilder {
       this.staticBatches.push(new StaticVisibility(item,190));
       this.group.add(item);
     }
+    this.courts.stations=termMatrices;
     if(termMatrices.length) {
       for(const setting of stationSetting(this.terrain,termMatrices,stationStyles,!!rails)){
         // Suppress detailed ducts, snow lip and mat once the complete
@@ -771,18 +775,7 @@ export class ResortBuilder {
         if (this.isPointNearTrailOrLift(cx, cz, resort.trails, resort.lifts, 10.0)) continue;
         const plot = new Footprint('chalet',cx+3.5*Math.sin(yaw),cz+3.5*Math.cos(yaw),yaw,7.3,10.7,Infinity);
         if (this.collisions.structures.some(box => box.overlaps(plot,1.2))) continue;
-        const cy = foundation(this.terrain, cx, cz, yaw, 6, 7.6);
-        const ch = chaletGltf.clone(true);
-        ch.position.set(cx, cy, cz);
-        ch.rotation.y = yaw;
-        ch.traverse((c) => {
-          if ((c as THREE.Mesh).isMesh) {
-            c.castShadow = true;
-            c.receiveShadow = true;
-          }
-        });
-        this.group.add(ch);
-        this.collisions.addLodge(ch,12,8);
+        this.courts.lodge(chaletGltf,cx,cz,yaw,12,8);
         placedChalets.push([cx, cz]);
       }
     };
@@ -816,7 +809,7 @@ export class ResortBuilder {
     };
 
     if (isJiangjunshan) {
-      const centres = new ResortCentres(this.terrain, this.collisions, resort, city, this.mobilePerf);
+      const centres = new ResortCentres(this.terrain, this.collisions, resort, city, this.mobilePerf,this.courts.sites);
       this.jjLandmarks = new JiangjunshanLandmarks(this.terrain, this.collisions, this.architecture, centres, this.mobilePerf);
       const jjOccupied = this.jjLandmarks.build(
         resort,
@@ -831,26 +824,15 @@ export class ResortBuilder {
     }
 
     for (const lm of resort.landmarks) {
-      if (isJiangjunshan && (lm.kind === 'summit_lodge' || lm.kind === 'base_lodge')) {
+      if ((isJiangjunshan || this.jilin?.beidahu===false) && (lm.kind === 'summit_lodge' || lm.kind === 'base_lodge')) {
         // The mapped halls and their inferred annexes were placed together above.
         continue;
       }
       if (lm.kind === 'summit_lodge') {
         // Position summit lounge cleanly on a safe panoramic terrace beside summit runs (never blocking trail starts!)
         const [lodgeX, lodgeZ] = findSafeLodgeSpot(lm.pos[0] - 8.5, lm.pos[2] - 26.0, 16.5);
-        const lodge = summitGltf.clone(true);
-        const ly = foundation(this.terrain, lodgeX, lodgeZ, .25, 15, 9.65);
-        lodge.position.set(lodgeX, ly, lodgeZ);
-        lodge.rotation.y = 0.25;
-        lodge.traverse((c) => {
-          if ((c as THREE.Mesh).isMesh) {
-            c.castShadow = true;
-            c.receiveShadow = true;
-          }
-        });
-        this.group.add(lodge);
+        this.courts.lodge(summitGltf,lodgeX,lodgeZ,.25,30,12,lm.name);
         placedChalets.push([lodgeX, lodgeZ]);
-        this.collisions.addLodge(lodge,30,12);
 
         spawnChaletVillage(lodgeX, lodgeZ, [[-28, -22, 0.55]]);
 
@@ -859,20 +841,9 @@ export class ResortBuilder {
         this.buildWindFlag(lodgeX - 18, this.terrain.getBaseHeight(lodgeX - 18, lodgeZ + 11), lodgeZ + 11, 0x161c26);
       } else if (lm.kind === 'base_lodge') {
         const [baseX, baseZ] = findSafeLodgeSpot(lm.pos[0], lm.pos[2], 26.0);
-        const lodge = baseGltf.clone(true);
         const mainYaw = lm.id === 'base_a' ? 0.35 : -0.8;
-        const ly = foundation(this.terrain, baseX, baseZ, mainYaw, 21.5, 12.5);
-        lodge.position.set(baseX, ly, baseZ);
-        lodge.rotation.y = mainYaw;
-        lodge.traverse((c) => {
-          if ((c as THREE.Mesh).isMesh) {
-            c.castShadow = true;
-            c.receiveShadow = true;
-          }
-        });
-        this.group.add(lodge);
+        this.courts.lodge(baseGltf,baseX,baseZ,mainYaw,43,18,lm.name);
         placedChalets.push([baseX, baseZ], [baseX-9, baseZ], [baseX+9, baseZ]);
-        this.collisions.addLodge(lodge,43,18);
 
         // Surrounding Alpine Resort Village Chalets (Ski School, Rental Center, Cafe, VIP Lounge)
         spawnChaletVillage(baseX, baseZ, [
@@ -918,19 +889,8 @@ export class ResortBuilder {
       const yaw = ((extraChaletsPlaced * 1.13) % (Math.PI * 2)) - Math.PI;
       const plot = new Footprint('chalet', cx + 3.5 * Math.sin(yaw), cz + 3.5 * Math.cos(yaw), yaw, 7.3, 10.7, Infinity);
       if (this.collisions.structures.some((box) => box.overlaps(plot, 3))) continue;
-      const ch = chaletGltf.clone(true);
-      const cy = foundation(this.terrain, cx, cz, yaw, 7.3, 10.7);
-      ch.position.set(cx, cy, cz);
-      ch.rotation.y = yaw;
-      ch.traverse((c) => {
-        if ((c as THREE.Mesh).isMesh) {
-          c.castShadow = true;
-          c.receiveShadow = true;
-        }
-      });
-      this.group.add(ch);
+      this.courts.lodge(chaletGltf,cx,cz,yaw,12,8);
       placedChalets.push([cx, cz]);
-      this.collisions.addLodge(ch, 16, 12);
       extraChaletsPlaced++;
     }
 
@@ -1511,7 +1471,7 @@ export class ResortBuilder {
 
   public setNightFactor(nightFactor: number): void {
     this.architecture.setNightFactor(nightFactor);
-    if (this.jilin) this.jilin.glazing.emissiveIntensity = nightFactor * 2.6;
+    if (this.jilin) this.jilin.glazing.emissiveIntensity = .16 + nightFactor * 2.44;
     this.jjLandmarks?.setNightFactor(nightFactor);
     if (this.cityMaterial) {
       // Keep daylight/sunset buildings clean alpine architecture; glow warm golden windows dramatically at dusk & night!

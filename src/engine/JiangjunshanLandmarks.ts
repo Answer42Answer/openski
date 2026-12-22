@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { eaveIce,roofLight,sillSnow,windPocket } from './SummitRoof';
+import { seatAnnex, entrance } from './EntranceGround';
 import { altayCentres, type ResortCentres } from './ResortCentres';
 import { batchBuildings, terminalFloor, type ResortArchitecture } from './Architecture';
 import type { ResortData } from '../types';
@@ -532,10 +533,9 @@ export class JiangjunshanLandmarks {
     const annexSpot = safeWing(lx + 24, lz - 18, 12, 11);
     if (annexSpot) {
       const [ax, az] = annexSpot;
-      const ay = this.terrain.getBaseHeight(ax, az);
       const annex = new THREE.Group();
-      annex.position.set(ax, ay, az);
-      annex.rotation.y = 0.28;
+      const ay=seatAnnex(this.terrain,annex,m.stonePlinth,ax,az,0.28,18,10.6);
+      this.centres.sites.push(entrance(annex,18,10.6,5.46,7.25,.46,'porch'));
       const aPlinth = new THREE.Mesh(new THREE.BoxGeometry(18.0, 3.6, 10.6), m.stonePlinth);
       aPlinth.position.y = -1.3;
       const aBody = new THREE.Mesh(new THREE.BoxGeometry(17.4, 4.4, 10.0), m.timberWarm);
@@ -553,10 +553,9 @@ export class JiangjunshanLandmarks {
     const hallSpot = safeWing(cx - 28, cz + 28, 13, 12);
     if (hallSpot) {
       const [wx, wz] = hallSpot;
-      const wy = this.terrain.getBaseHeight(wx, wz);
       const westHall = new THREE.Group();
-      westHall.position.set(wx, wy, wz);
-      westHall.rotation.y = 2.25;
+      const wy=seatAnnex(this.terrain,westHall,m.stonePlinth,wx,wz,2.25,21,11.4);
+      this.centres.sites.push(entrance(westHall,21,11.4,5.86,7.65,.46,'porch'));
       const wPlinth = new THREE.Mesh(new THREE.BoxGeometry(21.0, 3.8, 11.4), m.stonePlinth);
       wPlinth.position.y = -1.4;
       const wBody = new THREE.Mesh(new THREE.BoxGeometry(20.4, 5.2, 10.8), m.timberWarm);
@@ -574,10 +573,9 @@ export class JiangjunshanLandmarks {
     const cabinSpot = safeWing(cx - 10, cz - 8, 6, 6);
     if (cabinSpot) {
       const [bx, bz] = cabinSpot;
-      const by = this.terrain.getBaseHeight(bx, bz);
       const cabin = new THREE.Group();
-      cabin.position.set(bx, by, bz);
-      cabin.rotation.y = 0.55;
+      const by=seatAnnex(this.terrain,cabin,m.stonePlinth,bx,bz,0.55,8.2,6.2);
+      this.centres.sites.push(entrance(cabin,8.2,6.2,3.26,5.05,.46,'porch'));
       const cPlinth = new THREE.Mesh(new THREE.BoxGeometry(8.2, 2.6, 6.2), m.stonePlinth);
       cPlinth.position.y = -0.8;
       const cBody = new THREE.Mesh(new THREE.BoxGeometry(7.8, 3.4, 5.8), m.brickRed);
@@ -596,11 +594,10 @@ export class JiangjunshanLandmarks {
     const px = lx - 34;
     const pz = lz - 16;
     if (isSafeSpot(px, pz, 5.0)) {
-      const py = this.terrain.getBaseHeight(px, pz);
       const furnGroup = new THREE.Group();
       // Iconic Red Rectangular Photo Frame ("阿勒泰 · 将军山 1325M")
       const frameG = new THREE.Group();
-      frameG.position.set(px - 6, py, pz - 4);
+      frameG.position.set(px - 6, this.terrain.getHeight(px-6,pz-4), pz - 4);
       frameG.rotation.y = 0.6;
       const fL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.6, 0.32), m.accentRed);
       fL.position.set(-2.2, 1.8, 0);
@@ -630,14 +627,15 @@ export class JiangjunshanLandmarks {
       }
       // Tall white circular-head stadium floodlight mast (`step_25_shot_1.png` center plaza pole!)
       const mastPole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 17.5, 10), m.steelWhite);
-      mastPole.position.set(px - 9, py + 8.7, pz + 7);
+      const foot=this.terrain.getHeight(px-9,pz+7);
+      mastPole.position.set(px - 9, foot + 8.7, pz + 7);
       mastPole.castShadow = !this.mobilePerf;
       const lampRing = new THREE.Mesh(
         new THREE.TorusGeometry(0.95, 0.16, 8, 16),
         new THREE.MeshBasicMaterial({ color: 0xfff3cf })
       );
       lampRing.rotation.x = Math.PI / 2;
-      lampRing.position.set(px - 9, py + 17.4, pz + 7);
+      lampRing.position.set(px - 9, foot + 17.4, pz + 7);
       furnGroup.add(mastPole, lampRing);
       this.group.add(furnGroup);
       this.detailPropGroups.push({ obj: furnGroup, x: px, z: pz });
@@ -662,10 +660,9 @@ export class JiangjunshanLandmarks {
     const mx = ax + cosY * 74 - sinY * 8;
     const mz = az - sinY * 74 - cosY * 8;
     if (isSafeSpot(mx, mz, 14.0)) {
-      const my = this.terrain.getBaseHeight(mx, mz);
       const mus = new THREE.Group();
-      mus.position.set(mx, my, mz);
-      mus.rotation.y = yaw + 0.12;
+      const my=seatAnnex(this.terrain,mus,m.stonePlinth,mx,mz,yaw + 0.12,46,18);
+      this.centres.sites.push(entrance(mus,46,18,9.16,10.95,.46,'annex'));
       const mBody = new THREE.Mesh(new THREE.BoxGeometry(46.0, 8.4, 18.0), m.museumBrown);
       mBody.position.y = 3.8;
       mBody.castShadow = true;
@@ -700,10 +697,9 @@ export class JiangjunshanLandmarks {
       const hx = ax - cosY * (34 + i * 24) - sinY * (i * 4);
       const hz = az + sinY * (34 + i * 24) - cosY * (i * 4);
       if (!isSafeSpot(hx, hz, 11.0)) continue;
-      const hy = this.terrain.getBaseHeight(hx, hz);
       const hotel = new THREE.Group();
-      hotel.position.set(hx, hy, hz);
-      hotel.rotation.y = yaw - 0.08 * i;
+      const hy=seatAnnex(this.terrain,hotel,m.stonePlinth,hx,hz,yaw - 0.08 * i,19,12.6);
+      this.centres.sites.push(entrance(hotel,19,12.6,6.46,8.25,.46,'annex'));
       const hb = new THREE.Mesh(new THREE.BoxGeometry(19.0, 11.8, 12.6), m.timberDark);
       hb.position.y = 5.4;
       hb.castShadow = !this.mobilePerf;
@@ -747,10 +743,9 @@ export class JiangjunshanLandmarks {
     const hx = bx + cosY * 42;
     const hz = bz - sinY * 42;
     if (isSafeSpot(hx, hz, 12.0)) {
-      const hy = this.terrain.getBaseHeight(hx, hz);
       const hotel = new THREE.Group();
-      hotel.position.set(hx, hy, hz);
-      hotel.rotation.y = yaw + 0.15;
+      const hy=seatAnnex(this.terrain,hotel,m.stonePlinth,hx,hz,yaw + 0.15,24,14);
+      this.centres.sites.push(entrance(hotel,24,14,7.16,8.95,.46,'annex'));
       const hb = new THREE.Mesh(new THREE.BoxGeometry(24.0, 12.6, 14.0), m.timberDark);
       hb.position.y = 5.8;
       hb.castShadow = !this.mobilePerf;
@@ -819,6 +814,16 @@ export class JiangjunshanLandmarks {
       new THREE.BoxGeometry(30.0, 6.2, 0.45),
       new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45 })
     );
+    const frame=new THREE.Group();
+    frame.position.set(x,y,z);
+    frame.rotation.y=yaw;
+    for(const u of [-13,-5,5,13]){
+      const foot=this.terrain.getHeight(x+u*Math.cos(yaw),z-u*Math.sin(yaw))-y-.62;
+      const post=new THREE.Mesh(new THREE.BoxGeometry(.29,Math.max(.1,4-foot),.31),new THREE.MeshStandardMaterial({color:0x41454a}));
+      post.position.set(u,(4+foot)/2,-.34);
+      frame.add(post);
+    }
+    this.group.add(frame);
     board.position.set(x, y + 3.4, z);
     board.rotation.y = yaw;
     board.castShadow = !this.mobilePerf;

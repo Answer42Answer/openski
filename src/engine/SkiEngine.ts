@@ -514,6 +514,9 @@ export class SkiEngine {
     await yieldFrame();
     if (this.disposed) return;
 
+    this.resortBuilder.rideModels.populate(this.character.trickGroup,this.mobilePerf,this.character.fabricRelief);
+    this.resortBuilder.courts.build(this.crowd.group);
+
     // Bake mountain-scale soft sun shadows + sky-visibility AO from the real DEMs (inner 8.4 km + 56 km vista)
     this.resortBuilder.bakeForestImpostors(this.renderer);
     this.initMacroTerrainLight();
@@ -565,7 +568,7 @@ export class SkiEngine {
     // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
     applyTerrainLightingToObject(this.scene);
     emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
-    this.resortBuilder.rideModels.warm(this.renderer);
+    this.resortBuilder.rideModels.warm(this.renderer,this.currentOutfit);
     await this.postFX.precompile(this.character.container);
     if (this.disposed) return;
     // Warm the actual colour, depth, shadow and post-processing draws

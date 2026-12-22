@@ -3,7 +3,7 @@ import type { CityData, ResortData, TrailData } from '../types';
 import type { CollisionWorld } from './CollisionWorld';
 import type { TerrainField } from './TerrainField';
 import { Footprint } from './Footprint';
-import { foundation } from './Architecture';
+import { entrance, grade, type Entrance } from './EntranceGround';
 import { altayWings } from './CityBlocks';
 
 type Use = 'hall'|'terrace'|'lodge'|'rooms'|'logs';
@@ -74,7 +74,7 @@ function onTrail(trail:TrailData,metres:number,side:number) {
 export class ResortCentres {
   readonly positions=new Map<string,[number,number]>();
   constructor(private terrain:TerrainField,private world:CollisionWorld,
-    private resort:ResortData,private city:CityData,private mobile:boolean) {}
+    private resort:ResortData,private city:CityData,private mobile:boolean,readonly sites:Entrance[]) {}
 
   build(specs:Centre[],parent:THREE.Group,m:Mats,sign:Label,occupied:[number,number][]) {
     for(const spec of specs) {
@@ -114,13 +114,16 @@ export class ResortCentres {
     const {use,levels,height,key}=spec;
     const hall=use==='hall', rooms=use==='rooms', logs=use==='logs', chalet=logs||use==='lodge';
     const h=height-(logs?2.6:chalet?5.2:.68), floor=h/levels, face=d/2;
-    const y=foundation(this.terrain,x,z,yaw,w/2,face,.38);
+    const {low,high}=grade(this.terrain,x,z,yaw,w,d);
+    const y=high-.12;
     const g=new THREE.Group();
     g.name=spec.label;
     g.userData={key,provenance:'inferred',sourceAnchor:spec.anchor,levels,height,complexArea:spec.area};
     g.position.set(x,y,z);
     g.rotation.y=yaw;
     parent.add(g);
+    this.sites.push(entrance(g,w,d,face+.73,face+(hall?6.6:front||2.2),hall?floor:.35,
+      hall?'hall':front?'terrace':'rooms'));
     this.positions.set(key,[x,z]);
     occupied.push([x,z]);
     this.world.addBox(key,x,z,yaw,w/2+.32,face+.32,y+height);
@@ -131,14 +134,12 @@ export class ResortCentres {
       g.add(mesh);
       return mesh;
     };
-    const surface=(u:number,t:number)=>this.terrain.getBaseHeight(x+u*Math.cos(yaw)+t*Math.sin(yaw),
+    const surface=(u:number,t:number)=>this.terrain.getHeight(x+u*Math.cos(yaw)+t*Math.sin(yaw),
       z-u*Math.sin(yaw)+t*Math.cos(yaw))-y;
     const trim=chalet?'timberDark':'steelDark';
     const glass=hall||use==='terrace'?'glassTeal':'glassWarm';
     const wall=chalet?'timberWarm':rooms?'timberDark':'stonePlinth';
-    let foundationDepth=4;
-    for(const u of [-w/2,0,w/2])for(const t of [-face,0,face])
-      foundationDepth=Math.max(foundationDepth,1-surface(u,t));
+    const foundationDepth=Math.max(3,y-low+1.5);
     block('stonePlinth',0,-foundationDepth/2+.25,0,w+.24,foundationDepth,d+.24);
     block(wall,0,h/2,0,w,h,d);
     if(logs&&!this.mobile) {
@@ -219,7 +220,10 @@ export class ResortCentres {
           for(let j=-6;j<=6;j++){
             const offset=u+j*w*.031;
             block('timberDark',offset,floor+.54,face+2.25,.131,1.13,.14);
-            if(j%3===0)block('timberDark',offset,floor/2,face+2.23,.29,floor,.28);
+            if(j%3===0){
+              const foot=Math.min(0,surface(offset,face+2.23)-.55);
+              block('timberDark',offset,(floor+foot)/2,face+2.23,.29,floor-foot,.28);
+            }
           }
           for(let j=0;j<3;j++){
             const a=s*(11+j*7.38);
@@ -306,7 +310,8 @@ export class ResortCentres {
         block('snowCap',a,spring+rise/2+.36,frontZ-2.24,length+.66,.235,5.31).rotation.z=-s*angle;
         block('timberWarm',s*r*.254,spring+rise*.252,frontZ,length*.5,.27,.32).rotation.z=s*angle;
         block(trim,s*(r-.33),spring/2,frontZ,.49,spring,.53);
-        block('stonePlinth',s*(r-.33),1.34,frontZ,.86,2.68,.88);
+        const foot=Math.min(0,surface(s*(r-.33),frontZ)-.56);
+        block('stonePlinth',s*(r-.33),1.34+foot/2,frontZ,.86,2.68-foot,.88);
       }
     }
     const entry=hall?floor:0;

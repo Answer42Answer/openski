@@ -16,7 +16,8 @@ export class LiftAprons {
   private cells=new Map<number,Ramp[]>();
   private key(x:number,z:number){return Math.floor(x/32)*65536+Math.floor(z/32);}
 
-  add(m:THREE.Matrix4,terrain:Pick<TerrainField,'getBaseHeight'>,vertices:number[],faces:number[]){
+  add(m:THREE.Matrix4,terrain:Pick<TerrainField,'getBaseHeight'>,vertices:number[],faces:number[],
+      clearance?:(x:number,z:number)=>number){
     const e=m.elements,scale=Math.hypot(e[0],e[2]);
     const floor=e[13]+.376*scale;
     const centre=new THREE.Vector3(0,0,-10.16).applyMatrix4(m);
@@ -42,7 +43,7 @@ export class LiftAprons {
       const depress=.028*Math.exp(-((Math.abs(u)-3.25)**2))+.009*Math.sin(p.x*.83+p.z*1.48);
       const target=floor-scale*(depress+.058*v);
       const id=j*columns+i,k=origin+id;
-      const blend=side*taper;
+      const blend=side*taper*(clearance?clearance(p.x,p.z):1);
       const margin=Math.max(shoulder/half,f);
       const under=.007+.076*THREE.MathUtils.smoothstep(margin,.88,1);
       h[id]=ground+blend*Math.max(.064,target-ground)-(1-blend)*under;

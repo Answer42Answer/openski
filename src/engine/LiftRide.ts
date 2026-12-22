@@ -124,7 +124,7 @@ export class LiftRide {
       root.rotation.set(0,heading,swing*(cabin ? .006:.011)*Math.sin(1.12*elapsed),'YXZ');
     }
     const camera=this.camera;
-    const fov=inside?(carpet?65:cabin?72:82):carpet?56:57;
+    const fov=inside?(carpet?65:cabin?76:82):carpet?56:57;
     const near=inside&&!carpet ? .115:.42;
     if(camera.fov!==fov||camera.near!==near){
       camera.near=near;
@@ -135,11 +135,11 @@ export class LiftRide {
       if(carpet)this.eye.copy(this.grip).y+=1.55;
       else {
         const root=this.models.root;
-        this.eye.set(cabin ? .278:.27,cabin?-4.056:-2.844-drop,cabin?1.042:.161)
+        this.eye.set(cabin ? .278:.27,cabin?-4.25:-2.844-drop,cabin?1.042:.161)
           .applyQuaternion(root.quaternion).add(root.position);
       }
       camera.position.copy(this.eye);
-      const rest=carpet ? .04:cabin ? .045:-.387;
+      const rest=carpet ? .04:cabin ? -.205:-.387;
       camera.rotation.set(clamp(rest+this.pitch,-1.33,.79),this.heading+this.yaw+(cabin||carpet?0:.166),0,'YXZ');
       return;
     }

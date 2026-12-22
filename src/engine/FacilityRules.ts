@@ -4,9 +4,12 @@ import { fitSupports, spaceStations } from './LiftSupports';
 import {
   isGroomedRun,
   isSelfSwitchbackOverlap,
+  measureANetSpacing,
   measureNetEndFlare,
+  measureNetKinks,
   planResortNetting,
   resolveFencingProfile,
+  type ANetSpacingStats,
   type CNetPlacement,
   type EdgeObstacleRef,
   type FencingProfileId,
@@ -18,6 +21,7 @@ import {
   type NetColor,
   type NetDiscAttachment,
   type NetKind,
+  type NetKinkStats,
   type NetPlacement,
   type NetReason,
   type NetSection,
@@ -32,6 +36,7 @@ import { PisteEdges, type PisteEdgeTerrain, type PisteSample, type PisteSide } f
 import type { TerrainField } from './TerrainField';
 
 export type {
+  ANetSpacingStats,
   CNetPlacement,
   EdgeObstacleRef,
   FencingProfileId,
@@ -41,6 +46,7 @@ export type {
   NetColor,
   NetDiscAttachment,
   NetKind,
+  NetKinkStats,
   NetPlacement,
   NetReason,
   NetSection,
@@ -49,7 +55,14 @@ export type {
   ResortFencingConfig,
   RunFencingOverride,
 };
-export { isGroomedRun, isSelfSwitchbackOverlap, measureNetEndFlare, resolveFencingProfile };
+export {
+  isGroomedRun,
+  isSelfSwitchbackOverlap,
+  measureANetSpacing,
+  measureNetEndFlare,
+  measureNetKinks,
+  resolveFencingProfile,
+};
 
 export type FacilityProvenance = 'surveyed' | 'sourced' | 'rider-reported' | 'inferred';
 

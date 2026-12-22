@@ -21,9 +21,9 @@ export const alpineAir=/* glsl */`
     float column=(mass.x+4.*mid+mass.y)*(1./6.);
     float warm=uAlpineSun.w;
     float mist=0.;
-    if(warm>.15 && warm<.5){
+    if(warm>.15){
       vec2 low=mass*mass;
-      mist=(dot(low,low)+4.*mid*mid*mid*mid)*(1./6.);
+      mist=(dot(low,low)+4.*mid*mid*mid*mid)*mix(1./6.,.076,smoothstep(.31,1.,warm));
     }
     // The near valley occupies only part of a long ray across successive
     // ridges. Retain a thinner free-atmosphere component up to the skyline.
@@ -32,9 +32,9 @@ export const alpineAir=/* glsl */`
     float depth=density*d*(1.14+daylight*layers)*smoothstep(45.,310.,d);
     float cosine=clamp(dot(ray,uAlpineSun.xyz)/d,-1.,1.);
     float forward=1./(1.+11.*(1.-cosine));
-    vec3 horizon=mix(vec3(.42,.584,.815),vec3(.69,.39,.39),warm);
+    vec3 horizon=mix(vec3(.42,.584,.815),vec3(.255,.365,.568),warm);
     vec3 air=mix(sky,horizon,daylight*.77);
-    air+=daylight*(forward*(.68+.64*forward))*mix(vec3(.64,.58,.47),vec3(1.39,.581,.177),warm);
+    air+=daylight*(forward*(.68+.64*forward))*mix(vec3(.64,.58,.47),vec3(1.69,.667,.191),warm);
     air+=vec3(.235,.204,.19)*mist;
     vec3 extinction=mix(vec3(.8,.96,1.22),vec3(.965,1.,1.04),min(1.,column+mist));
     return mix(air,radiance,exp(-depth*extinction));

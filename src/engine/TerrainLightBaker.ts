@@ -299,6 +299,7 @@ export class TerrainLightBaker {
   private skyMat: THREE.ShaderMaterial;
   private sunRT: THREE.WebGLRenderTarget;
   private skyRT: THREE.WebGLRenderTarget;
+  private snowAtlas?: THREE.FramebufferTexture;
   private src: HeightFieldSource | null = null;
   private maxH = 0;
   private minH = 0;
@@ -470,12 +471,28 @@ export class TerrainLightBaker {
     this.sunMat.uniforms.uForestShadow.value = this.skyMat.uniforms.uForestShadow.value = strength;
   }
 
+  // Only the inner snow materials need the two bakes on one unit.
+  // Keep native RGBA8 texels and linear filtering. Copy on the GPU
+  // at bake time, never read back or repack during a ride.
+  public get snowTexture(): THREE.Texture {
+    if (!this.snowAtlas) {
+      const atlas = new THREE.FramebufferTexture(this.sunRT.width + this.skyRT.width, this.sunRT.height);
+      atlas.minFilter = atlas.magFilter = THREE.LinearFilter;
+      atlas.flipY = false;
+      this.renderer.copyTextureToTexture(this.sunRT.texture, atlas);
+      this.renderer.copyTextureToTexture(this.skyRT.texture, atlas, null, new THREE.Vector2(this.sunRT.width, 0));
+      this.snowAtlas = atlas;
+    }
+    return this.snowAtlas;
+  }
+
   /** Bake (or re-bake) the soft direct-sun visibility mask for the given sun direction. */
   public bakeSun(sunDir: THREE.Vector3): THREE.Texture {
     if (!this.src || !this.heightTex) return this.sunRT.texture;
     this.sunMat.uniforms.uSunDir.value.copy(sunDir).normalize();
     this.renderTo(this.incident, this.sunMat);
     this.renderTo(this.sunRT, this.bounceMat);
+    if (this.snowAtlas) this.renderer.copyTextureToTexture(this.sunRT.texture, this.snowAtlas);
     return this.sunRT.texture;
   }
 
@@ -483,6 +500,7 @@ export class TerrainLightBaker {
   public bakeSky(): THREE.Texture {
     if (!this.src || !this.heightTex) return this.skyRT.texture;
     this.renderTo(this.skyRT, this.skyMat);
+    if (this.snowAtlas) this.renderer.copyTextureToTexture(this.skyRT.texture, this.snowAtlas, null, new THREE.Vector2(this.sunRT.width, 0));
     return this.skyRT.texture;
   }
 
@@ -507,6 +525,7 @@ export class TerrainLightBaker {
     this.bounceMat.dispose();
     this.sunRT.dispose();
     this.skyRT.dispose();
+    this.snowAtlas?.dispose();
     this.sunMat.dispose();
     this.skyMat.dispose();
     this.quad.dispose();

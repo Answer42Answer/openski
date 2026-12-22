@@ -29,6 +29,7 @@ export function createNeutralLightTexture(): THREE.DataTexture {
 export const terrainLightUniforms = {
   /** Soft direct-sun visibility for the inner high-res DEM (R channel). */
   uTlSunVis: { value: makeWhiteTexture(0) as THREE.Texture },
+  uSnowLight: { value: makeWhiteTexture(0) as THREE.Texture },
   uTlHeight: { value: null as THREE.Texture|null },
   /** Sky visibility / terrain ambient occlusion for the inner DEM (R channel). */
   uTlSkyVis: { value: makeWhiteTexture() as THREE.Texture },
@@ -40,6 +41,8 @@ export const terrainLightUniforms = {
   uTlAoStrength: { value: 1.0 },
   /** QA visualisation: 0 = off, 1 = show sunVis mask, 2 = show skyVis mask on every patched surface. */
   uTlDebug: { value: 0.0 },
+  // Metres across the sun camera and along its depth interval.
+  uSnowCascade: { value: new THREE.Vector2(96,900) },
 };
 
 const VERT_DECL = /* glsl */ `
@@ -64,27 +67,34 @@ export function snowBounce(shader:THREE.WebGLProgramParametersWithUniforms){
     #if NUM_DIR_LIGHTS > 0 && defined(TERRAIN_IRRADIANCE)
       vec3 upAxis=viewMatrix[1].xyz;
       float incidence=max(0.,dot(directionalLights[0].direction,upAxis));
+      // As the sun sets, the ground reflects mainly the cool sky.
+      #define KIT_SNOW_RETURN
+      float kitReturn=mix(1.,incidence,uAlpineSun.w);
       float lowerHemisphere=clamp(.5-.5*dot(normal,upAxis),0.,1.);
       vec3 snowFlux=directionalLights[0].color*incidence*tlSnowSun*vec3(.73,.78,.83);
       float lowAngle=1.-saturate(dot(normal,geometryViewDir));
       float mirrorY=dot(reflect(-geometryViewDir,normal),upAxis);
       float returnLobe=mix(1.-smoothstep(-.76,.76,mirrorY),lowerHemisphere,.44);
       irradiance+=snowFlux*lowerHemisphere*.77;
-      reflectedLight.indirectSpecular+=snowFlux*returnLobe*RECIPROCAL_PI
+      reflectedLight.indirectSpecular+=snowFlux*kitReturn*returnLobe*RECIPROCAL_PI
         *(.54+.36*lowAngle*lowAngle)*material.specularColor;
-      // Cloth fibres catch a broad strip of warm sky on the sunward
-      // silhouette. The solar disc itself still obeys both shadow maps.
-      float facingSky=saturate(.24+.83*dot(normal,directionalLights[0].direction));
-      reflectedLight.indirectSpecular+=vec3(1.14,.468,.138)*lowAngle*lowAngle
-        *facingSky*uAlpineSun.w*tlSkyVis*(.55+.45*tlSnowSun);
+      // The horizon lights the dyed fabric through its diffuse BRDF.
+      // Use the surface before weave/crease perturbations to confine
+      // the fibre reflection to the sunward contour, even on guests.
+      float faceSun=smoothstep(.015,.76,dot(nonPerturbedNormal,directionalLights[0].direction));
+      float contour=1.-smoothstep(.015,.35,abs(dot(nonPerturbedNormal,geometryViewDir)));
+      float dusk=uAlpineSun.w*faceSun;
+      float sunlit=saturate(directLight.color.r/max(.001,directionalLights[0].color.r));
+      irradiance+=vec3(.91,.39,.13)*dusk*(.16+.84*sunlit);
+      reflectedLight.indirectSpecular+=min(material.specularColor,vec3(.05))
+        *vec3(2.15,.91,.32)*contour*dusk*sunlit;
     #endif
     #include <lights_fragment_end>`);
 }
 
-const FRAG_DECL = /* glsl */ `
+const fragDecl = (snow:boolean) => /* glsl */ `
 varying vec3 vTlWorldPos;
-uniform sampler2D uTlSunVis;
-uniform sampler2D uTlSkyVis;
+${snow?'uniform sampler2D uSnowLight;':'uniform sampler2D uTlSunVis, uTlSkyVis;'}
 uniform vec4 uTlBounds;
 uniform float uTlSunStrength;
 uniform float uTlAoStrength;
@@ -105,6 +115,9 @@ const SNOW_REFLECTION = /* glsl */ `
       vec2 tlHit = tlUv + tlRay.xz*(3.5/max(.08,-tlRay.y))/uTlBounds.zw;
       vec3 tlBed = textureLod(uTlSunVis,tlHit,0.).rgb;
       float tlReturn = mix(.16,tlBed.g*.21+.62*tlBed.b,uTlSunStrength);
+      #ifdef KIT_SNOW_RETURN
+        tlReturn*=kitReturn;
+      #endif
       vec3 tlRadiance = directionalLights[0].color*tlReturn*RECIPROCAL_PI
                       + vec3(.16,.19,.23)*tlSkyVis;
       float tlFocus = (1.-smoothstep(.32,.58,material.roughness))
@@ -128,16 +141,24 @@ const FRAG_DEBUG = /* glsl */ `
   }
 `;
 
-const FRAG_PRE = /* glsl */ `
+// Two square regions, flush left and right. Clamp in texel space so a
+// footprint at either map boundary cannot interpolate across the join.
+const fragPre = (snow:boolean) => /* glsl */ `
   vec2 tlUv = clamp((vTlWorldPos.xz - uTlBounds.xy) / uTlBounds.zw, 0.0, 1.0);
-  vec3 tlSunSample = texture2D(uTlSunVis, tlUv).rgb;
+  ${snow?`
+  vec2 tlSize=vec2(textureSize(uSnowLight,0));
+  float tlSide=max(1.,tlSize.x-tlSize.y);
+  vec2 tlSunUv=min(tlUv*tlSize.y,vec2(tlSize.y-.5))/tlSize;
+  vec2 tlSkyUv=(vec2(tlSize.x-tlSide,0.)+clamp(tlUv*tlSide,.5,tlSide-.5))/tlSize;
+  vec3 tlSunSample=textureLod(uSnowLight,tlSunUv,0.).rgb;`
+  :'vec3 tlSunSample = texture2D(uTlSunVis, tlUv).rgb;'}
   float tlSnowSun = mix(1.0, tlSunSample.r, uTlSunStrength);
   // A body can shadow itself while the snow beside it is still sunlit.
   #define TERRAIN_IRRADIANCE
   // RiderShadow inserts the near caster visibility here. Keep local
   // occlusion separate for the warm sky above a hidden solar disc.
   float tlSunVis=1.;
-  vec4 tlSkySample = texture2D(uTlSkyVis, tlUv);
+  vec4 tlSkySample = ${snow?'textureLod(uSnowLight,tlSkyUv,0.)':'texture2D(uTlSkyVis, tlUv)'};
   // R = combined ambient factor stored as 0..1 for a 0..1.5 range; keep luminous shadow floor (0.68..1.08) so shaded snow stays airy & soft
   float tlSkyVis = mix(1.0, clamp(tlSkySample.r * 1.5, 0.68, 1.08), uTlAoStrength);
   float tlExposure = mix(.5,tlSkySample.g,uTlAoStrength);
@@ -182,11 +203,18 @@ const sunMapShader = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
 const groundShadow=/* glsl */`
   #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
     uniform highp sampler2DShadow uSnowDepth;
+    uniform vec2 uSnowCascade;
     float getSnowShadow(vec2 size,float intensity,float bias,float radius,vec4 clip,float sun) {
       vec3 p=clip.xyz/clip.w;
       p.z+=bias;
       vec2 margin=abs(p.xy*2.-1.);
-      float edge=max(margin.x,margin.y);
+      // XY alone describes an infinite shaft. On slopes parallel to
+      // the sun, unrelated ridges hundreds of metres apart share XY.
+      // End local occlusion along the light axis too. The DEM, sky
+      // and district bakes continue uninterrupted beyond this volume.
+      float along=abs(p.z-.5)*uSnowCascade.y;
+      float limit=uSnowCascade.x<=500.?110.:uSnowCascade.x;
+      float edge=max(max(margin.x,margin.y),along/limit);
       #ifdef SNOW_FOOTPRINT
         // A pixel on the far side of a roll can span several metres
         // downhill but only a few centimetres across it. Integrate over
@@ -197,7 +225,9 @@ const groundShadow=/* glsl */`
         float width2=dot(span,span);
       #endif
       // Take derivatives before the nonuniform early-out.
-      if(sun<=0. || edge>=.995 || p.z>1.)return 1.;
+      if(sun<=0. || edge>=.995 || p.z>1. || p.z<=0.)return 1.;
+      float strength=intensity*(1.-smoothstep(.74,.995,edge));
+      float shadow;
       #ifdef SNOW_FOOTPRINT
         if(width2>16.){
           // Fade in just beyond the width of the 3x3 PCF kernel.
@@ -209,21 +239,46 @@ const groundShadow=/* glsl */`
             vec2 lateral=vec2((j%2==0?-.41:.41),(j%4<2?.39:-.39))/size;
             integral+=texture(uSnowDepth,p+axis*u+vec3(lateral,0.));
           }
-          return mix(1.,integral*.125,intensity*(1.-smoothstep(.81,.995,edge)));
+          shadow=integral*.125;
+        }else
+      #endif
+      {
+        vec2 uv=p.xy*size;
+        vec2 f=fract(uv+.5);
+        vec2 centre=uv-f;
+        vec2 a=2.-f, b=1.+f;
+        vec2 first=(centre-(1.-f)/a)/size;
+        vec2 last=(centre+1.+f/b)/size;
+        float lo=texture(uSnowDepth,vec3(first,p.z))*a.x+
+                 texture(uSnowDepth,vec3(last.x,first.y,p.z))*b.x;
+        float hi=texture(uSnowDepth,vec3(first.x,last.y,p.z))*a.x+
+                 texture(uSnowDepth,vec3(last,p.z))*b.x;
+        shadow=(lo*a.y+hi*b.y)*(1./9.);
+      }
+      // Keep the pack grid in place of the extra blocker sampler on powder.
+      #if defined(SNOW_FOOTPRINT) && !defined(SNOW_BANK)
+        if(shadow<.999){
+          // The packed colour and hardware depth are the two attachments
+          // of the same map. Read blocker distance only inside a shadow.
+          float blocker=unpackRGBAToDepth(textureLod(directionalShadowMap[0],p.xy,0.));
+          float metres=max(0.,(p.z-blocker)*uSnowCascade.y);
+          // Beyond the local caster range use just the heightfield
+          // bake, including in wide photo/overview shadow frusta.
+          strength*=1.-smoothstep(52.,108.,metres);
+          float blur=metres*.0052/uSnowCascade.x;
+          float spread=blur*size.x;
+          if(spread>1. && strength>.001 && width2<=16.){
+            // Integrate the solar disc in light space. Stable offsets,
+            // with the original tent keeping contact edges continuous.
+            vec2 d=vec2(blur*.81,blur*.32);
+            vec2 e=vec2(-d.y,d.x);
+            float pen=texture(uSnowDepth,p+vec3(d,0.))+texture(uSnowDepth,p-vec3(d,0.))
+                     +texture(uSnowDepth,p+vec3(e,0.))+texture(uSnowDepth,p-vec3(e,0.));
+            shadow=mix(shadow,pen*.25,.72*smoothstep(1.,4.,spread));
+          }
         }
       #endif
-      vec2 uv=p.xy*size;
-      vec2 f=fract(uv+.5);
-      vec2 centre=uv-f;
-      vec2 a=2.-f, b=1.+f;
-      vec2 first=(centre-(1.-f)/a)/size;
-      vec2 last=(centre+1.+f/b)/size;
-      float lo=texture(uSnowDepth,vec3(first,p.z))*a.x+
-               texture(uSnowDepth,vec3(last.x,first.y,p.z))*b.x;
-      float hi=texture(uSnowDepth,vec3(first.x,last.y,p.z))*a.x+
-               texture(uSnowDepth,vec3(last,p.z))*b.x;
-      float shadow=(lo*a.y+hi*b.y)*(1./9.);
-      return mix(1.,shadow,intensity*(1.-smoothstep(.81,.995,edge)));
+      return mix(1.,shadow,strength);
     }
   #endif
 `;
@@ -253,13 +308,19 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
   const prevKey = material.customProgramCacheKey ? material.customProgramCacheKey() : '';
   const useAo = options.ao !== false;
   const glossy = /HelmetShell|GoggleLens|AlpineGlass|WindowGlass/i.test(material.name);
-  const receiver=options.receiveCity?FRAG_PRE.replace('tlSunSample.r','tlSunSample.g'):FRAG_PRE;
+  const snow=!!options.snow;
+  const pre=fragPre(snow);
+  const receiver=options.receiveCity?pre.replace('tlSunSample.r','tlSunSample.g'):pre;
 
   material.onBeforeCompile = function (shader, renderer) {
     prevCompile.call(this, shader, renderer);
 
-    shader.uniforms.uTlSunVis = terrainLightUniforms.uTlSunVis;
-    shader.uniforms.uTlSkyVis = terrainLightUniforms.uTlSkyVis;
+    if (snow) {
+      shader.uniforms.uSnowLight = terrainLightUniforms.uSnowLight;
+    } else {
+      shader.uniforms.uTlSunVis = terrainLightUniforms.uTlSunVis;
+      shader.uniforms.uTlSkyVis = terrainLightUniforms.uTlSkyVis;
+    }
     shader.uniforms.uTlBounds = terrainLightUniforms.uTlBounds;
     shader.uniforms.uTlSunStrength = terrainLightUniforms.uTlSunStrength;
     shader.uniforms.uTlAoStrength = terrainLightUniforms.uTlAoStrength;
@@ -273,7 +334,7 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
 
     shader.fragmentShader=shader.fragmentShader.replace('#include <shadowmap_pars_fragment>',sunMapShader);
     if (shader.fragmentShader.includes('#include <lights_fragment_begin>')) {
-      let frag = shader.fragmentShader.replace('void main() {', `${FRAG_DECL}\nvoid main() {`);
+      let frag = shader.fragmentShader.replace('void main() {', `${fragDecl(snow)}\nvoid main() {`);
       let lights=getPatchedLightsBegin();
       if(options.snow){
         // Both point lights are stadium lamps. Bypass their distance
@@ -284,7 +345,9 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
       const directional='getShadow( directionalShadowMap[ i ],';
       if(options.snowDepth && lights.includes(directional)){
         shader.uniforms.uSnowDepth={value:options.snowDepth};
-        frag=(options.shadowFootprint?'#define SNOW_FOOTPRINT\n':'')+groundShadow+frag;
+        shader.uniforms.uSnowCascade=terrainLightUniforms.uSnowCascade;
+        frag=(options.shadowFootprint?'#define SNOW_FOOTPRINT\n':'')+
+          frag.replace(sunMapShader,sunMapShader+groundShadow);
         // Reuse the main cascade for directional horizon light. In a
         // shaded valley only the low-sun presets need its PCF result.
         lights=lights.replace('directLight.color *= ( directLight.visible && receiveShadow ) ? '+directional,
@@ -306,6 +369,9 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
     // Most of the lower hemisphere is already in the hemi probe.
     // Keep the directional return small on an open horizontal receiver.
     float tlView = .054+.17*tlGround+.16*(1.-tlSkySample.b);
+    #ifdef KIT_SNOW_RETURN
+      tlView*=kitReturn;
+    #endif
     irradiance += directionalLights[0].color * (tlSunSample.b*tlView*uTlSunStrength);
   #endif
   #include <lights_fragment_end>
@@ -343,7 +409,7 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
     if (shader.fragmentShader.includes('#include <opaque_fragment>')) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
-        `${glossy ? SNOW_REFLECTION : ''}\n#include <opaque_fragment>\n${FRAG_DEBUG}`
+        `${glossy && !snow ? SNOW_REFLECTION : ''}\n#include <opaque_fragment>\n${FRAG_DEBUG}`
       );
     }
   };

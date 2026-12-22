@@ -1,4 +1,5 @@
 // Exercise the same TypeScript as the client without requiring a GPU or extra test dependencies.
+import {verifySnowSamplers} from './verify_snow_samplers.mjs';
 import {verifyWarmup} from './verify_ride_warmup.mjs';
 import {verifyRecovery} from './verify_recovery.mjs';
 import {verifyButter} from './verify_butter.mjs';
@@ -19,6 +20,24 @@ const server = await createServer({
 });
 try {
   const load = name => server.ssrLoadModule('/src/engine/' + name + '.ts');
+  await verifySnowSamplers(load);
+  {
+    const {bakeGroomerCells}=await load('Grooming');
+    const {toHalfFloat,fromHalfFloat}=THREE.DataUtils;
+    // A 4 m eastward step, or an unrelated lateral origin at each
+    // combination of B/C/D. All eight cases share a bilinear bank mask.
+    for (const bank of [false,true]) for (let bits=0;bits<8;bits++) {
+      const corners=[1,0,1,0, 1,bits&1?-9:4,1,0, 1,bits&2?-9:0,1,0, bank?.5:1,bits&4?-9:4,1,0];
+      const map=new Uint16Array(32);
+      map.set(corners.map(toHalfFloat));
+      bakeGroomerCells(map,2,8,8);
+      assert.deepEqual(Array.from(map.slice(0,16),fromHalfFloat),corners);
+      const cell=Array.from(map.slice(16,20),fromHalfFloat);
+      assert.deepEqual(cell,bits
+        ?(bank?[3,bits&1,(bits>>1)&1,bits>>2]:[8+bits,0,1,0])
+        :(bank?[1,0,1,0]:[2,4,0,4]));
+    }
+  }
   await verifyButter(load);
   await verifyRecovery(load);
   {

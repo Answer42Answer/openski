@@ -699,6 +699,7 @@ export class SkiEngine {
     terrainLightUniforms.uTlHeight.value = this.innerLightBaker.heightTexture;
     terrainLightUniforms.uTlSunVis.value = this.innerLightBaker.sunTexture;
     terrainLightUniforms.uTlSkyVis.value = this.innerLightBaker.skyTexture;
+    terrainLightUniforms.uSnowLight.value = this.innerLightBaker.snowTexture;
     terrainLightUniforms.uTlBounds.value.set(inner.minX, inner.minZ, inner.worldSize, inner.worldSize);
 
     const outer = this.atmosphere.getOuterHeightFieldSource();

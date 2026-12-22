@@ -3,7 +3,7 @@ import { PisteEdges } from './PisteEdges';
 import { WinterCover } from './WinterCover';
 import { LiftAprons } from './LiftAprons';
 import { SnowCover, powderSupport } from './SnowCover';
-import { corduroyStrength } from './Grooming';
+import { bakeGroomerCells, corduroyStrength } from './Grooming';
 import { SnowImprint } from './SnowImprint';
 import type { RiderShadow } from './RiderShadow';
 import { DoorTraffic,pisteWearMap } from './PisteWear';
@@ -77,8 +77,8 @@ export class TerrainField {
     this.winterCover=new WinterCover(mobilePerf);
     this.imprint=new SnowImprint(mobilePerf);
     this.meshSegs = mobilePerf ? 384 : 640;
-    // 1x1 HalfFloat placeholder until gradeTrails() populates the 768x768 curve-aligned trail flow map
-    const dummyFlow = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
+    // Square field plus its matching cell table, populated by gradeTrails().
+    const dummyFlow = new THREE.DataTexture(new Uint16Array(8), 1, 2, THREE.RGBAFormat, THREE.HalfFloatType);
     dummyFlow.needsUpdate = true;
 
     this.shaderUniforms = {
@@ -627,7 +627,7 @@ export class TerrainField {
     const spanZ = Math.max(200, maxZ - minZ + 80);
 
     const texSize = 768;
-    const data = new Uint16Array(texSize * texSize * 4);
+    const data = new Uint16Array(texSize * texSize * 8);
     const cpuMask = new Float32Array(texSize * texSize);
     const toHalf = THREE.DataUtils.toHalfFloat;
     const zeroH = toHalf(0);
@@ -692,7 +692,8 @@ export class TerrainField {
     this.flowBoundsCpu.set(minX, minZ, spanX, spanZ);
     this.cover=new SnowCover(this.flowBoundsCpu,cpuMask,texSize,this.splatData,this.splatSize,this.meta.worldSize);
 
-    const flowTex = new THREE.DataTexture(data, texSize, texSize, THREE.RGBAFormat, THREE.HalfFloatType);
+    bakeGroomerCells(data,texSize,spanX,spanZ);
+    const flowTex = new THREE.DataTexture(data, texSize, 2 * texSize, THREE.RGBAFormat, THREE.HalfFloatType);
     flowTex.wrapS = THREE.ClampToEdgeWrapping;
     flowTex.wrapT = THREE.ClampToEdgeWrapping;
     flowTex.minFilter = THREE.LinearFilter;

@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { createSoftDiscTexture } from './AtmosphereSystem';
 import type { CollisionWorld } from './CollisionWorld';
 import type { FloodlightMastPlacement } from './FacilityRules';
 import { MastShadows } from './MastShadows';
@@ -152,19 +151,42 @@ export class NightLightingSystem {
     nightLightsGroup.add(cInst);
 
     if (!mobilePerf) {
-      const haloTex = createSoftDiscTexture('#fffdf5', 'rgba(255,232,175,0.42)');
+      // One emitter just in front of each tilted reflector. A source
+      // at the mast centre is hidden by its own housing at most angles.
+      const positions = new Float32Array(lamps.count * 3);
+      const axes = new Float32Array(positions.length);
+      const v = new THREE.Vector3();
+      for (let i = 0; i < lamps.count; i++) {
+        lamps.getMatrixAt(i, matrix);
+        v.set(0, 0, .34).applyMatrix4(matrix).toArray(positions, i * 3);
+        v.set(0, 0, 1).transformDirection(matrix).toArray(axes, i * 3);
+      }
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(bulbPositions, 3));
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.setAttribute('lampAxis', new THREE.BufferAttribute(axes, 3));
       const mat = new THREE.PointsMaterial({
         color: 0xfff5db,
-        map: haloTex,
-        size: 11.5,
+        size: 5.2,
         sizeAttenuation: true,
         transparent: true,
         opacity: 0.88,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
+      mat.onBeforeCompile = shader => {
+        const varying = 'varying float vBeam;\n';
+        shader.vertexShader = varying+'attribute vec3 lampAxis;\n'+shader.vertexShader.replace(
+          '#include <project_vertex>', `#include <project_vertex>
+          float facing=dot(mat3(modelViewMatrix)*lampAxis,normalize(-mvPosition.xyz));
+          vBeam=smoothstep(.015,.65,facing);
+          if(vBeam==0.)gl_Position=vec4(2.,2.,2.,1.);`);
+        shader.fragmentShader = varying+shader.fragmentShader.replace(
+          '#include <map_particle_fragment>', `
+          vec2 ray=gl_PointCoord*2.-1.;
+          float r2=dot(ray,ray);
+          float tail=max(0.,1.-r2);
+          diffuseColor.a*=vBeam*tail*tail*(.26/(1.+16.*r2)+.74*exp2(-103.*r2));`);
+      };
       nightLightsGroup.add(new THREE.Points(geo, mat));
     }
   }

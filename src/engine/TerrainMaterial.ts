@@ -4,7 +4,7 @@ import { patchMaterialWithTerrainLight } from './TerrainLighting';
 import { frozenWater } from './FrozenWater';
 import { winterGround } from './WinterCover';
 import { wallScan } from './MountainRelief';
-import { combRelief } from './Grooming';
+import { combRelief, groomerFlow } from './Grooming';
 
 const uniforms = /* glsl */ `
   uniform sampler2D uSplatMap, uTrailFlowMap, uNoiseTex, uDistrict;
@@ -18,37 +18,7 @@ const uniforms = /* glsl */ `
     varying vec3 vDeposit;
   #endif
 
-  // Hardware bilinear weights may have only eight fractional bits.
-  // At 4 m/texel a single step would move the finish by half a rib.
-  // Reuse the same four taps for the whole flow field at close range.
-  vec4 snowFlow(vec2 uv,float distanceM,out float flowQuality) {
-    flowQuality=1.;
-    #ifdef SNOW_MOBILE
-      if (distanceM>=38.) return textureLod(uTrailFlowMap,uv,0.);
-    #else
-      if (distanceM>=86.) return textureLod(uTrailFlowMap,uv,0.);
-    #endif
-    ivec2 size = textureSize(uTrailFlowMap,0);
-    vec2 p = clamp(uv*vec2(size)-.5,vec2(0.),vec2(size-1));
-    ivec2 i = ivec2(p), j = min(i+1,size-1);
-    vec2 f = fract(p);
-    vec4 a = texelFetch(uTrailFlowMap,i,0);
-    vec4 b = texelFetch(uTrailFlowMap,ivec2(j.x,i.y),0);
-    vec4 c = texelFetch(uTrailFlowMap,ivec2(i.x,j.y),0);
-    vec4 d = texelFetch(uTrailFlowMap,j,0);
-    vec4 flow=mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
-    // At joins the nearest centreline can change within the cell. A
-    // bilinear saddle can have *zero* screen frequency at the fold,
-    // defeating fwidth alone. A signed distance must have unit gradient
-    // along the mapped cross-run axis. Test both slope and twist in m/m.
-    vec2 spacing=vec2(size)/uFlowBounds.zw;
-    float twist=a.g-b.g-c.g+d.g;
-    vec2 grad=(vec2(b.g,c.g)-a.g+twist*f.yx)*spacing;
-    vec2 error=grad-flow.ba/max(.001,length(flow.ba));
-    flowQuality=1.-smoothstep(.008,.095,dot(error,error)+twist*twist*dot(spacing,spacing)*.5);
-    return flow;
-  }
-
+  ${groomerFlow}
   ${frozenWater}
   ${winterGround()}
   ${wallScan}
@@ -58,6 +28,7 @@ const surface = /* glsl */ `
   vec2 xz = vTlWorldPos.xz;
   float camD = length(vViewPosition);
   vec2 uvLand = xz / uWorldSize + .5;
+  vec2 shift=vec2(0.);
   #ifdef SNOW_BANK
   // The coarse park underbed can sit below the DEM. Never draw a dry
   // overlay across a pipe, ramp or the piste, even inside that excavation.
@@ -69,16 +40,29 @@ const surface = /* glsl */ `
   land.ra*=1.-vLoose;
   vec4 flow=vec4(0.);
   if(vLoose<1.){
-    flow=textureLod(uTrailFlowMap,(xz-uFlowBounds.xy)/uFlowBounds.zw,0.);
+    flow=filteredFlow((xz-uFlowBounds.xy)/uFlowBounds.zw);
     flow.r*=1.-vLoose;
   }
-  float flowQuality=1.;
   #else
   vec4 land = texture2D(uSplatMap,uvLand);
   vec2 flowUV = (xz-uFlowBounds.xy)/uFlowBounds.zw;
-  float flowQuality;
-  vec4 flow = snowFlow(flowUV,camD,flowQuality);
+  vec2 grid;
+  vec4 flow=snowFlow(flowUV,camD,grid,shift);
   #endif
+  // Two independent scales of the packed relief. B is the crest, A
+  // controls patchy abrasion. RG remains continuous across mip levels.
+  // Elongate the 8–32 cycle relief along the prevailing wind (inferred).
+  // Transform the gradient with the same anisotropy as the height.
+  vec4 drift = texture2D(uNoiseTex,xz*vec2(.0046,.0097));
+  vec4 roll = texture2D(uNoiseTex,xz*.029 + drift.ba*.053);
+  vec3 seam=vec3(0.);
+  #ifndef SNOW_BANK
+    if(flow.r>=3.){
+      float windOffset=.16*(drift.b-.58)+.055*(roll.a-.5);
+      flow=refineFlow(grid,flow,true,windOffset,seam,shift);
+    }
+  #endif
+  float joinLip=seam.z;
   float run = flow.r;
   vec4 district = texture2D(uDistrict,uvLand);
   float apron = district.b;
@@ -91,17 +75,12 @@ const surface = /* glsl */ `
   vec3 baseN = normalize(vWorldNorm);
   vec2 dx = dFdx(xz), dy = dFdy(xz);
   float span2 = max(dot(dx,dx),dot(dy,dy));
+  flow.g += dot(shift,across);
   float lateral = flow.g;
   vec2 freq = abs(vec2(dFdx(lateral),dFdy(lateral)));
   float footprint = max(freq.x,freq.y)+.3*min(freq.x,freq.y);
   float nearWeight = 1.-smoothstep(18.,94.,camD);
 
-  // Two independent scales of the packed relief. B is the crest, A
-  // controls patchy abrasion. RG remains continuous across mip levels.
-  // Elongate the 8–32 cycle relief along the prevailing wind (inferred).
-  // Transform the gradient with the same anisotropy as the height.
-  vec4 drift = texture2D(uNoiseTex,xz*vec2(.0046,.0097));
-  vec4 roll = texture2D(uNoiseTex,xz*.029 + drift.ba*.053);
   vec2 wind = (drift.rg - 128./255.)*vec2(.62,1.3);
   vec2 chop = roll.rg - 128./255.;
   float crest = .64*(roll.b-.58) + .36*(drift.b-.58);
@@ -128,16 +107,17 @@ const surface = /* glsl */ `
   float sparkle = 0.;
   // Inferred 4.48 m alternating tiller passes. The broad changes in nap
   // and sheen survive long after individual teeth have been filtered out.
-  // Signed distance follows bends in the mapped run. Suppress the seam
-  // where the nearest centreline switches at a junction.
+  // The two flanks of the overlap catch opposite directions of light.
   if (run>.15 && camD<215.) {
-    float pass = mix(flowQuality,1.,smoothstep(23.,38.,camD))*smoothstep(.15,.86,run)*(1.-.78*worn)
+    float pass = smoothstep(.15,.86,run)*(1.-.49*worn)
       *(1.-smoothstep(116.,215.,camD))*(1.-smoothstep(.64,1.96,footprint));
-    float nap = sin((PI/4.48)*lateral+.34*(drift.a-.5));
-    float width = .19+.48*footprint;
-    float overlap = (1.-smoothstep(.025,width,abs(nap)))*(.19/width);
-    relief += across*(pass*(.021*nap+.023*overlap));
-    col *= 1.+pass*(.043*nap+.058*overlap);
+    float phase = (PI/4.48)*lateral+.13*(drift.a-.5);
+    float nap = sin(phase);
+    float width = .081+.51*footprint;
+    float flank = nap/width;
+    float overlap = (1.-smoothstep(.02,1.,abs(flank)))*(.081/width);
+    relief += seam.xy*pass + across*(pass*(.021*nap+.132*flank*sign(cos(phase))*overlap));
+    col *= 1.+pass*(.037*nap+.061*overlap)+.046*joinLip;
     ice += .063*pass*(1.+nap);
   }
   // The district layer also packs distant canopy into R (at most
@@ -153,7 +133,7 @@ const surface = /* glsl */ `
     // Broad, soft shapes own the bed. Preserve the shallow grains on
     // the crest without imposing the groomed texture on the powder.
     relief*=1.-.52*vLoose;
-    col*=1.+min(0.,vDeposit.y)*vec3(.178,.142,.089)*vLoose;
+    col*=1.+min(0.,vDeposit.y)*vec3(.079,.064,.042)*vLoose;
   #endif
   // Ploughed snow follows the DEM. The tiller margin is brighter than the
   // grey, polished queue and transfer paths. Preserve live steel cuts.
@@ -162,6 +142,7 @@ const surface = /* glsl */ `
   ice=max(ice,.47*tread);
   road*=1.-.83*apron;
   vec2 packSlope = relief;
+  float ribTilt=0., ribShade=0.;
   if (nearWeight>0.) {
     // The live cut already contains height, both slopes and polished
     // steel contact. Never shift the cut away from the rider's edges.
@@ -177,7 +158,9 @@ const surface = /* glsl */ `
       cut = vec4((128./255.-field.rgb)*2.,field.a)*(1.-smoothstep(.35,.49,edgeDist));
     }
     float crushed = smoothstep(.01,.39,abs(cut.x)+.42*cut.w);
-    ice = max(ice,cut.w+.21*crushed);
+    // Polishing the edge must not add a second specular stripe.
+    // Resolve piste sheen by reducing absorption on the scraped wall.
+    ice = max(ice,powder*(cut.w+.21*crushed));
     // One height offset for loose grains. The broad bank is real mesh.
     // Keep derivatives independent of relief and conditional control flow.
     vec3 eye = (cameraPosition-vTlWorldPos)/max(.001,camD);
@@ -198,8 +181,8 @@ const surface = /* glsl */ `
     }
     float dust = grain.b;
     float scrape = max(cut.x,0.)*(.74+.48*powder+.7*dust)+cut.w*.46;
-    col *= 1.-clamp(scrape,0.,1.13)*vec3(.36,.31,.245);
-    col *= 1.+(.21+.14*broken-.025*powder)*dust*nearWeight+.13*max(0.,-cut.x);
+    col *= 1.-clamp(scrape,0.,1.13)*vec3(.36,.31,.245)*(.18+.82*powder);
+    col *= 1.+(.21+.14*broken-.025*powder)*dust*nearWeight+.13*powder*max(0.,-cut.x);
     relief *= 1.-.65*crushed;
     relief += grain.rg*vec2(1.,-1.)*nearWeight*
               (.34+.34*broken+.235*powder)*(1.-.67*crushed-.32*polish);
@@ -230,11 +213,14 @@ const surface = /* glsl */ `
       vec2 tooth = vec2(0.);
       float detail = 1.-smoothstep(.0016,.036,span2);
       if (run>.01) {
-        // Anchor the length coordinate to the dominant world axis.
-        vec2 axis = abs(across.x)>.71 ? vec2(0.,1.) : vec2(1.,0.);
+        // Fade the lengthwise wear into the continuous cross-trail
+        // scuffs at a change of projection, keeping one wear lookup.
+        float bearing=abs(across.x);
+        vec2 axis = bearing>.71 ? vec2(0.,1.) : vec2(1.,0.);
         vec2 path = vec2(flow.g,dot(xz,axis))/42.+.034*drift.ab;
         vec2 track = textureGrad(uWear,path,vec2(dot(across,dx),dot(axis,dx))/42.,
           vec2(dot(across,dy),dot(axis,dy))/42.).ga-128./255.;
+        track*=smoothstep(0.,.11,abs(bearing-.71))*(1.-joinLip);
         marks = track.x*run;
         tooth = across*track.y*run;
       }
@@ -253,19 +239,20 @@ const surface = /* glsl */ `
     #ifndef SNOW_MOBILE
       // Subpixel crystals lose contrast as their projected area shrinks.
       // Their positions and distribution are fixed in the snowpack.
-      if (camD<10. && span2<.00049) {
+      if (camD<10. && span2<.00049 && uAlpineSun.w<.5) {
         vec2 p = xz*(powder>.5 ? 15. : 39.);
         vec2 cell = fract(floor(p)*vec2(.1031,.11369));
         cell += dot(cell,cell.yx+33.33);
         float seed = fract(cell.x*cell.y);
         vec2 f = fract(p)-.5;
-        sparkle = smoothstep(.96+.017*powder+.012*uAlpineSun.w,.998,seed)*(1.-smoothstep(.003,.051,dot(f,f)))
+        sparkle = (1.-groomed*crushed)*smoothstep(.96+.017*powder+.012*uAlpineSun.w,.998,seed)*(1.-smoothstep(.003,.051,dot(f,f)))
           *(1.-smoothstep(.000025,.00049,span2))*(1.-smoothstep(4.,10.,camD));
       }
     #endif
     // Forward scattering through the top layer averages sub-centimetre
     // facets at grazing incidence. Keep the full drift and bank normal.
-    relief=mix(relief,packSlope,.64*uAlpineSun.w*nearWeight);
+    // Keep the resolved ribs separate from the grazing grain filter.
+    relief=mix(relief,packSlope,.64*uAlpineSun.w*nearWeight)+across*ribTilt;
   }
 `;
 
@@ -300,7 +287,7 @@ const surroundings = /* glsl */ `
         }
       #endif
     }
-    vec4 facets = rockFace(grade,ridge.z,vTlWorldPos.y,wall,talus,uSunDir.xz,sqrt(span2));
+    vec4 facets = rockFace(grade,channel*farGrade,ridge.z,vTlWorldPos.y,wall,talus,uSunDir.xz,sqrt(span2));
     float chips = .71*(.51-talus.b)+.6*(.49-wall.b);
     float bare = smoothstep(.27,.62,incline+chips+.18*(drift.a-.5));
     float deposit = smoothstep(.12,.43,incline+.118*cut);
@@ -310,12 +297,13 @@ const surroundings = /* glsl */ `
     float outcrop = smoothstep(.184,.785,mapped);
     float stone = max(mapped*(.12+.24*exposed),outcrop*(.46+.41*exposed));
     float bed = mix(local,max(local*(.09+.43*mapped),stone),survey.y);
-    rock = scarp*max(bed,facets.z*(.47+.29*mapped));
+    float fillGully=farGrade*smoothstep(.03,.24,-ridge.z)*(1.-.52*mapped);
+    rock = scarp*max(bed,facets.z*(.47+.2*farGrade+.24*mapped))*(1.-.81*fillGully);
     cornice = scarp*facets.w;
     vec3 granite = mix(vec3(.09,.089,.087),vec3(.315,.284,.257),clamp(.61*wall.b+.45*talus.b,0.,1.));
     col *= 1.+scarp*(.12*cut*exposed-.22*survey.x*survey.y-.31*survey.z*farGrade);
     col = mix(col,granite,rock);
-    relief += scarp*(grade-baseN.xz+channel*.38+facets.xy);
+    relief += scarp*(grade-baseN.xz+channel*(.38-.38*farGrade)+facets.xy);
   }
 
   if (land.a>.14 || road>.001) {
@@ -390,18 +378,18 @@ const lighting = /* glsl */ `
     // A convex edge transmits broad sky light at grazing angles.
     float pillow=vDeposit.y;
     float graze=1.-saturate(dot(baseN,(cameraPosition-vTlWorldPos)/max(.01,camD)));
-    float diffuseSky=.67*pillow+.24*graze*max(pillow,0.);
+    float diffuseSky=.31*min(pillow,0.)+(.54+.22*graze)*max(pillow,0.);
     irradiance*=1.+daylight*vLoose*diffuseSky;
   #endif
   if (uAlpineSun.w>.0) {
     // The warm sky above the setting sun is visible even with the
     // disc behind a ridge. Integrate the projected area of metre-scale
     // rolls against a broad source. No threshold on individual grains.
-    float facing = dot(packSlope+.23*baseN.xz,uSunDir.xz)+.071*crest;
-    float horizon = .445+.435*facing*inversesqrt(.012+facing*facing);
-    horizon *= uAlpineSun.w*(.18+.82*tlLocalSun)*(.4+.6*tlSkySample.b)
+    float facing = dot(.77*packSlope+.82*baseN.xz,uSunDir.xz)+.054*crest;
+    float horizon = .36+.356*facing*inversesqrt(.015+facing*facing);
+    horizon *= uAlpineSun.w*(.09+.91*tlLocalSun)*(.4+.6*tlSkySample.b)*(.52+.48*tlSnowSun)
                *(1.-trees*.74)*(1.-rock*.75);
-    irradiance += vec3(1.68,.764,.249)*horizon;
+    irradiance += vec3(2.02,.934,.283)*horizon;
   }
   #include <lights_fragment_end>
 
@@ -433,7 +421,7 @@ const lighting = /* glsl */ `
     float lit = smoothstep(.10,.58,piste);
     float spill = smoothstep(.01,.36,piste)*(1.-lit);
     totalEmissiveRadiance += vec3(.95,.90,.80)*(.78+.30*wave)
-      *(.44*lit+.14*spill)*smoothstep(.48,.95,uNightFactor);
+      *(.44*lit+.14*spill)*(1.+ribShade)*smoothstep(.48,.95,uNightFactor);
   }
 `;
 

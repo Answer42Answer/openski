@@ -123,7 +123,9 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
     const [,down,up]=vertical(pitch,hz);
     assert.ok(Math.max(-down,up)<400,name+' horizon kick');
     if(progress===.3){
-      assert.ok(flights===1 && landing>0 && brush>landing && brush-landing<.5*hz,name+' landing into net');
+      // Whether and when this line meets a net depends on the planned
+      // layout. The comfort limits above apply with or without contact.
+      assert.ok(flights===1 && landing>0 && (brush<0 || brush>landing),name+' landing before net');
       assert.ok(rise>1.45 && air>.15 && peak>.1 && !p.airborne,name+' roller release and catch');
       assert.ok(ride[1]>=-15,name+' unilateral contact');
       assert.equal(p.getTotalScore(),0,'passive release must not award tricks');

@@ -150,9 +150,9 @@ export function buildSnowSpriteAtlasPixels(size = SNOW_ATLAS_SIZE): Uint8Array {
 
             // Very delicate irregular snow-dust veil (keeps fine grains crisp, never cottony)
             const dustN = fbm(u * 3.8 + 2.1, v * 3.8 + 5.7, seed + 7, 3);
-            const dustMask = (1 - smoothstep(0.08, 0.72, r)) * smoothstep(0.46, 0.82, dustN) * 0.18;
+            const dustMask = (1 - smoothstep(0.08, 0.72, r)) * smoothstep(0.44, 0.80, dustN) * 0.20;
             let bestA = dustMask;
-            let bestH = dustMask * 0.28;
+            let bestH = dustMask * 0.30;
 
             for (let g = 0; g < specks.length; g++) {
               const b = specks[g];
@@ -248,14 +248,15 @@ export function buildSnowSpriteAtlasPixels(size = SNOW_ATLAS_SIZE): Uint8Array {
           }
         }
       } else if (row === 2) {
-        // Row 2: Soft-edged asymmetric sheet & powder-wave wisps (fills 75%+ of tile, zero cotton-ball rim!)
+        // Row 2: Dense opaque-core sculpted sheet & powder-wave billows with feathery FBM-warped
+        // outer margins (opaque solid white core inside r < 0.50, zero cotton-ball hard rim!)
         const rot = (rand() - 0.5) * 1.8;
         const cs = Math.cos(rot);
         const sn = Math.sin(rot);
-        const aspX = 0.78 + 0.18 * rand();
-        const aspY = 0.96 + 0.24 * rand();
-        const offX = (rand() - 0.5) * 0.14;
-        const offY = (rand() - 0.5) * 0.14;
+        const aspX = 0.80 + 0.16 * rand();
+        const aspY = 0.94 + 0.20 * rand();
+        const offX = (rand() - 0.5) * 0.10;
+        const offY = (rand() - 0.5) * 0.10;
 
         for (let py = border; py < tilePx - border; py++) {
           const v = ((py - border + 0.5) / innerSpan) * 2 - 1;
@@ -268,33 +269,37 @@ export function buildSnowSpriteAtlasPixels(size = SNOW_ATLAS_SIZE): Uint8Array {
             const lu = (u - offX) * cs + (v - offY) * sn;
             const lv = -(u - offX) * sn + (v - offY) * cs;
 
-            // Strong multi-scale curl warp tears circular outlines into feathery irregular snow plumes
-            const wx = (fbm(lu * 2.0 + 3.1, lv * 2.0 + 1.7, seed + 11, 2) - 0.5) * 0.68;
-            const wy = (fbm(lu * 2.0 + 8.3, lv * 2.0 + 5.4, seed + 23, 2) - 0.5) * 0.68;
-            const warpedR = Math.hypot((lu + wx * 0.64) * aspX, (lv + wy * 0.64) * aspY);
+            // Multi-scale curl warp breaks circular silhouettes into billowing turbulent snow plumes
+            const wx = (fbm(lu * 2.1 + 3.1, lv * 2.1 + 1.7, seed + 11, 2) - 0.5) * 0.62;
+            const wy = (fbm(lu * 2.1 + 8.3, lv * 2.1 + 5.4, seed + 23, 2) - 0.5) * 0.62;
+            const warpedR = Math.hypot((lu + wx * 0.58) * aspX, (lv + wy * 0.58) * aspY);
 
-            // Broad softly feathered body extending nicely to r ~ 0.88 so overlapping puffs merge smoothly
-            const softEnv = Math.pow(1 - smoothstep(0.14, 0.98, warpedR), 1.35);
-            const nBillow = fbm((lu + wx) * 2.6 + 2.4, (lv + wy) * 2.6 + 6.1, seed + 37, 4);
-            const nBreak = fbm(u * 4.6 + 9.1, v * 4.6 + 2.2, seed + 71, 3);
-            const nGrain = valueNoise(u * 13.5 + 4.3, v * 13.5 + 7.9, seed + 109);
+            // Solid opaque interior core (r < 0.52) transitioning to feathery turbulent fringe
+            const coreEnv = 1 - smoothstep(0.24, 0.84, warpedR);
+            const softEnv = Math.pow(1 - smoothstep(0.12, 0.98, warpedR), 1.25);
+            const nBillow = fbm((lu + wx) * 2.8 + 2.4, (lv + wy) * 2.8 + 6.1, seed + 37, 4);
+            const nBreak = fbm(u * 5.0 + 9.1, v * 5.0 + 2.2, seed + 71, 3);
+            const nGrain = valueNoise(u * 14.0 + 4.3, v * 14.0 + 7.9, seed + 109);
 
-            const wisp = smoothstep(0.16, 0.78, nBillow * 0.62 + nBreak * 0.26 + nGrain * 0.12);
-            const edgeDissolve = smoothstep(0.14, 0.66, softEnv + (nBreak - 0.44) * 0.42);
-            const alpha = clamp01(softEnv * guard * (0.34 + 0.80 * wisp) * (0.28 + 0.72 * edgeDissolve));
-            const thick = clamp01(alpha * (0.20 + 0.55 * nBillow));
+            const wisp = smoothstep(0.14, 0.74, nBillow * 0.64 + nBreak * 0.26 + nGrain * 0.10);
+            const fringeA = softEnv * (0.36 + 0.82 * wisp) * smoothstep(0.10, 0.62, softEnv + (nBreak - 0.44) * 0.40);
+            const coreA = coreEnv * (0.82 + 0.24 * nBillow);
+            const alpha = clamp01(Math.max(coreA, fringeA) * guard);
+            // Sculpted dome + billowing cauliflower relief for crisp top-lit vs shaded-belly contrast
+            const dome = Math.sqrt(Math.max(0, 1 - Math.min(1, warpedR * warpedR * 1.05)));
+            const thick = clamp01(alpha * (0.34 * dome + 0.66 * nBillow));
             const idx = py * tilePx + px;
             alphaGrid[idx] = alpha;
             heightGrid[idx] = thick;
           }
         }
       } else {
-        // Row 3: Ultra-soft fluffy volumetric powder billows & silky trailing snow clouds
+        // Row 3: Lush fluffy volumetric powder billows & soft trailing snow clouds
         const stretchAng = (rand() - 0.5) * 1.6;
         const cs = Math.cos(stretchAng);
         const sn = Math.sin(stretchAng);
-        const aspX = 0.78 + 0.22 * rand();
-        const aspY = 0.92 + 0.22 * rand();
+        const aspX = 0.78 + 0.20 * rand();
+        const aspY = 0.90 + 0.20 * rand();
 
         for (let py = border; py < tilePx - border; py++) {
           const v = ((py - border + 0.5) / innerSpan) * 2 - 1;
@@ -306,18 +311,19 @@ export function buildSnowSpriteAtlasPixels(size = SNOW_ATLAS_SIZE): Uint8Array {
 
             const lu = u * cs + v * sn;
             const lv = -u * sn + v * cs;
-            const curlX = (fbm(lu * 1.8 + 4.5, lv * 1.8 + 2.3, seed + 13, 2) - 0.5) * 0.62;
-            const curlY = (fbm(lu * 1.8 + 7.9, lv * 1.8 + 6.7, seed + 29, 2) - 0.5) * 0.62;
-            const warpedR = Math.hypot((lu + curlX * 0.56) * aspX, (lv + curlY * 0.56) * aspY);
+            const curlX = (fbm(lu * 1.9 + 4.5, lv * 1.9 + 2.3, seed + 13, 2) - 0.5) * 0.60;
+            const curlY = (fbm(lu * 1.9 + 7.9, lv * 1.9 + 6.7, seed + 29, 2) - 0.5) * 0.60;
+            const warpedR = Math.hypot((lu + curlX * 0.54) * aspX, (lv + curlY * 0.54) * aspY);
 
-            // Silky broad feathered billow: zero hard rim, lush interior filling ~75% of quad
-            const softCloud = Math.pow(1 - smoothstep(0.06, 0.99, warpedR), 1.55);
-            const nSoft = fbm((lu + curlX) * 2.2 + 1.1, (lv + curlY) * 2.4 + 3.9, seed + 41, 3);
-            const nFine = fbm(lu * 4.8 + 6.4, lv * 4.8 + 1.8, seed + 83, 2);
+            // Velvety dense interior with broad feathered rim (fluffy powder cloud, never thin grey haze)
+            const softCloud = Math.pow(1 - smoothstep(0.06, 0.99, warpedR), 1.32);
+            const nSoft = fbm((lu + curlX) * 2.4 + 1.1, (lv + curlY) * 2.5 + 3.9, seed + 41, 3);
+            const nFine = fbm(lu * 5.0 + 6.4, lv * 5.0 + 1.8, seed + 83, 2);
 
-            const density = 0.48 + 0.66 * smoothstep(0.18, 0.78, nSoft * 0.72 + nFine * 0.28);
+            const density = 0.58 + 0.64 * smoothstep(0.14, 0.76, nSoft * 0.72 + nFine * 0.28);
             const alpha = clamp01(softCloud * guard * density);
-            const thick = clamp01(alpha * (0.14 + 0.46 * nSoft));
+            const dome = Math.sqrt(Math.max(0, 1 - Math.min(1, warpedR * warpedR * 0.95)));
+            const thick = clamp01(alpha * (0.28 * dome + 0.54 * nSoft));
             const idx = py * tilePx + px;
             alphaGrid[idx] = alpha;
             heightGrid[idx] = thick;
@@ -326,9 +332,9 @@ export function buildSnowSpriteAtlasPixels(size = SNOW_ATLAS_SIZE): Uint8Array {
       }
 
       // Convert heightfield into 3D micro-normals (B = nx, A = ny) and write into RGBA atlas.
-      // Grains/clumps keep crisp facet normals (2.4); larger sheet & powder cloud puffs use
-      // gentle gradients (0.42 / 0.22) so overlapping puffs merge seamlessly instead of shading as balls!
-      const gradGain = row <= 1 ? 2.4 : row === 2 ? 0.42 : 0.22;
+      // Grains/clumps keep crisp facet normals (2.4); Row 2 sculpted powder-wave billows keep clear
+      // cumulus self-shadow relief (1.05); Row 3 trailing clouds use gentle volume gradients (0.55).
+      const gradGain = row <= 1 ? 2.4 : row === 2 ? 1.05 : 0.55;
       for (let py = 0; py < tilePx; py++) {
         const y0 = Math.max(0, py - 1);
         const y1 = Math.min(tilePx - 1, py + 1);

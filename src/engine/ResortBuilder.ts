@@ -1438,6 +1438,12 @@ export class ResortBuilder {
     this.forestSystem = null;
   }
 
+  // Fill the initial 256² deposit before the simulation starts. On
+  // subsequent frames the ring only replaces strips along its edges.
+  public primePowder(spawn:THREE.Vector3) {
+    this.powder?.update(spawn,true);
+  }
+
   public prepareView(camera: THREE.PerspectiveCamera, lightView: THREE.Frustum, height = 720, lightMatrix?: THREE.Matrix4) {
     this.frameHeight.value=height;
     camera.updateMatrixWorld();

@@ -79,8 +79,16 @@ export function alpineSkis(){
  * the loaded outside ski. Integrate supply and shedding per second. */
 export class DeckSnow {
   readonly value=new THREE.Vector2(.33,.28);
-  step(dt:number,supported:boolean,speed:number,edge:number,edgeRate:number,braking:number,impact:number){
+  readonly frost={value:.065};
+  step(dt:number,supported:boolean,speed:number,edge:number,edgeRate:number,braking:number,impact:number,
+       powder=0,fall=0){
     const flow=THREE.MathUtils.smoothstep(speed,1,14);
+    // Retained frost has a longer lifetime than loose snow. Integrate
+    // pickup and erosion together so the coat survives a landing.
+    const pickup=(supported ? powder*(.12+.88*flow) : 0)+3.6*fall;
+    const shed=.018+.063*flow;
+    const ice=this.frost;
+    ice.value+=((pickup+.065*shed)/(pickup+shed)-ice.value)*-Math.expm1(-dt*(pickup+shed));
     const amount=supported?flow*(.14+1.47*Math.abs(edge)+1.86*braking):0;
     const roll=THREE.MathUtils.clamp(edge,-1,1);
     const loss=flow*(.29+.58*Math.abs(edgeRate)+.81*roll*roll)+impact*8;
@@ -102,10 +110,10 @@ export function laminate(m:THREE.MeshStandardMaterial,side:number,snow:DeckSnow)
   m.roughness=.48;m.metalness=.072;m.envMapIntensity=.32;
   m.customProgramCacheKey=()=>board?'board-core':'ski-core';
   m.onBeforeCompile=s=>{
-    s.uniforms.uInk={value:ink};s.uniforms.uHanded={value:side};s.uniforms.uDeckSnow=snow;
+    s.uniforms.uInk={value:ink};s.uniforms.uHanded={value:side};s.uniforms.uDeckSnow=snow;s.uniforms.uGearFrost=snow.frost;
     s.vertexShader='varying vec4 vDeck;\n'+s.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\n vDeck=vec4(position.xz,uv);');
-    s.fragmentShader='varying vec4 vDeck; uniform vec3 uInk[2]; uniform float uHanded; uniform vec2 uDeckSnow;\n'+s.fragmentShader.replace(
+    s.fragmentShader='varying vec4 vDeck; uniform vec3 uInk[2]; uniform float uHanded; uniform vec2 uDeckSnow; uniform float uGearFrost;\n'+s.fragmentShader.replace(
       '#include <color_fragment>',`
         #include <color_fragment>
         float edge=1.-step(.1,min(abs(vDeck.w-1.),abs(vDeck.w-7.)));
@@ -141,16 +149,19 @@ export function laminate(m:THREE.MeshStandardMaterial,side:number,snow:DeckSnow)
         float residue=slush*.83+.53*grain+.11*abs(x)+.51*(load-.36);
         float packedSnow=smoothstep(.54,.93,residue)*
           smoothstep(.19,.32,abs(z))*(1.-smoothstep(.56,.85,abs(z)));
+        // UV band 8 is the moulded ski plate (also the two end caps).
+        float plate=step(7.5,vDeck.w)*(1.-step(.17,abs(z)));
+        float ice=uGearFrost*(.086+.31*smoothstep(.46,.95,grain))*(top+plate);
         vec3 base=diffuseColor.rgb;
         vec3 art=mix(base,uInk[0],max(core*(1.-head*.77),band*.87));
         art=mix(art,uInk[1],max(mark*(1.-head),accent));
         diffuseColor.rgb=mix(base,art,top);
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.36,.387,.411),edge);
         diffuseColor.rgb+=vec3(.47,.52,.6)*top*(.13*scratch+.143*chip);
-        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.72,.79,.87),packedSnow*.86*top);
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.72,.79,.87),max(ice,packedSnow*.86*top));
       `).replace('#include <roughnessmap_fragment>',`
         #include <roughnessmap_fragment>
-        roughnessFactor=mix(mix(roughnessFactor,.27,edge)+.09*grain+.13*chip,.86,top*packedSnow);
+        roughnessFactor=mix(mix(roughnessFactor,.27,edge)+.09*grain+.13*chip,.86,max(ice,top*packedSnow));
       `).replace('#include <metalnessmap_fragment>',`
         #include <metalnessmap_fragment>
         metalnessFactor=mix(metalnessFactor,.76,edge);`);

@@ -11,9 +11,10 @@ export class SnowSupport {
   private vy=0;
   absorption=0;
   terrainContact=false;
+  braced=false;
 
   reset() {
-    this.supported=this.continuous=this.terrainContact=false;
+    this.supported=this.continuous=this.terrainContact=this.braced=false;
     this.absorption=0;
   }
 
@@ -44,10 +45,15 @@ export class SnowSupport {
     return true;
   }
 
-  // Keep the same suspension response through a compound impact.
+  // Keep the landing trajectory for the boom. Once the rider hits
+  // webbing the legs and torso must also give to the lateral impulse.
   absorb(bump:boolean,hit:boolean,dt:number) {
     if(bump || hit) {
-      if(!this.absorption)this.terrainContact=bump;
+      if(!this.absorption){
+        this.terrainContact=bump;
+        this.braced=false;
+      }
+      this.braced ||= hit;
       this.absorption=.75;
     } else this.absorption=Math.max(0,this.absorption-dt);
   }

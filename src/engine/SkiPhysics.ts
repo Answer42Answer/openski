@@ -43,6 +43,7 @@ export class SkiPhysics {
   private readonly support = new SnowSupport();
   get absorption() { return this.support.absorption; }
   get terrainContact() { return this.support.terrainContact; }
+  get braced() { return this.support.braced; }
   public airTime = 0;
   public landingImpact = 0;
   public style: RideStyle = 'snowboard';
@@ -878,7 +879,7 @@ export class SkiPhysics {
         this.vel.y = lipInfo.kicker && lipInfo.onLip
           ? kickerPop(this.surface,lipInfo.kicker,this.pos,this.vel,terrainSlopeVy,triggerJumpPower,safeDt)
           : terrainSlopeVy + triggerJumpPower;
-      } else if (!inHalfpipeNow && !butter.active && horizSpeed>3 &&
+      } else if (!inHalfpipeNow && !butter.active && !this.collisions.net.engaged && horizSpeed>3 &&
                  this.support.release(this.surface,this.pos,this.vel,nextGroundH,safeDt,this.park.kickers)) {
         this.coastingAir = this.airborne = true;
         this.airTime = safeDt;
@@ -1126,7 +1127,8 @@ export class SkiPhysics {
     } else {
       // A short, snow-relative pop stays in the ground trick controller.
       // It has collision clearance but cannot also trigger an aerial grab.
-      const stable = !butter.active && !inHalfpipeNow && !this.wipedOut && !colRes.hitSolid && !colRes.hitFence;
+      const stable = !butter.active && !inHalfpipeNow && !this.wipedOut && !colRes.hitSolid &&
+        (!colRes.hitFence || this.terrainContact);
       this.airHeight = this.support.settle(this.vel,prevY,newGroundH,safeDt,stable,butter.hop);
       this.pos.y = newGroundH + this.airHeight;
       // Rhythmic Pure-Alpine S-Turn Carving Flow System ("完美换刃 PERFECT CARVE ×N")!

@@ -1,3 +1,4 @@
+import {warmDraw} from './RideWarmup';
 import * as THREE from 'three';
 import {shadowSkin} from './ShadowSkin';
 import {guestDepth} from './GuestCloseup';
@@ -138,6 +139,13 @@ export class RiderShadow {
     const depth=node.customDepthMaterial;
     node.material=depth?.name ? depth : this.depth;
   };
+
+  warmGuests(renderer:THREE.WebGLRenderer){
+    const pass=new THREE.Scene();
+    this.crowd.prepareShadow(pass);
+    pass.overrideMaterial=this.guestDepth;
+    if(pass.children.length)warmDraw(renderer,pass,this.camera,this.target);
+  }
 
   render(renderer:THREE.WebGLRenderer, viewer:THREE.Camera, detail:boolean) {
     const rider=this.rig.container, model=this.rig.trickGroup;

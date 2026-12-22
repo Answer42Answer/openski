@@ -89,6 +89,7 @@ export class SprayVolume implements SpraySpawnSink {
   private readonly mistTotalCap: number;
 
   private grainNpcCursor = 0;
+  private grainNpcHighWater = 0;
   private grainPlayerUpload = 0;
   private grainNpcUpload = 0;
   private grainHighWater = 0;
@@ -97,6 +98,7 @@ export class SprayVolume implements SpraySpawnSink {
   private lastNpcGrainExpiry = 0;
 
   private mistNpcCursor = 0;
+  private mistNpcHighWater = 0;
   private mistPlayerUpload = 0;
   private mistNpcUpload = 0;
   private mistHighWater = 0;
@@ -179,6 +181,8 @@ export class SprayVolume implements SpraySpawnSink {
         varying vec3 vShadeColor;
         varying vec3 vBacklitGlow;
         varying float vAlpha;
+        varying float vQuadShade;
+        varying float vCoreBoost;
 
         void main() {
           vAlpha = 0.0;
@@ -187,6 +191,8 @@ export class SprayVolume implements SpraySpawnSink {
           vLitColor = vec3(0.0);
           vShadeColor = vec3(0.0);
           vBacklitGlow = vec3(0.0);
+          vQuadShade = 0.0;
+          vCoreBoost = 0.0;
 
           float age = uSnowTime - iBirth;
           if (iLife <= 0.001 || age < 0.0 || age >= iLife) {
@@ -274,6 +280,14 @@ export class SprayVolume implements SpraySpawnSink {
             return;
           }
 
+          // Early view-space frustum cull BEFORE lighting & texture lookups
+          vec4 mvCenter = viewMatrix * vec4(centerPos, 1.0);
+          if (mvCenter.z > effRadius + 0.15) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            vAlpha = 0.0;
+            return;
+          }
+
           vec3 camFwd = eyeVec / camDist;
           vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
           vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
@@ -318,17 +332,29 @@ export class SprayVolume implements SpraySpawnSink {
           float flipX = seed > 0.5 ? 1.0 : -1.0;
           float flipY = fract(seed * 13.7) > 0.5 ? 1.0 : -1.0;
           vAtlasUv = snowAtlasUv(position.xy, tileIdx, flipX, flipY);
-          vSunInQuad = normalize(vec2(dot(uSunDir, axisU) * flipX, dot(uSunDir, axisV) * flipY) + vec2(0.0, 0.25 * flipY));
           vAlpha = alpha;
 
+          // Elevated fine grains breaking off waist/chest crests catch open zenith skylight cleanly in shade
+          float hAbove = max(0.0, centerPos.y - bedY);
+          float crestSky = 0.52 * smoothstep(0.36, 1.12, hAbove);
+          float useShadow = camDist < 22.0 ? 1.0 : 0.0;
+          float sunVis;
           computeSnowVertexLight(
             centerPos,
             camDist,
             isChip > 0.5 ? 1.50 : (isClump > 0.5 ? 0.90 : 1.25),
+            crestSky,
+            useShadow,
             vLitColor,
             vShadeColor,
-            vBacklitGlow
+            vBacklitGlow,
+            sunVis
           );
+          vec3 domLight = normalize(mix(vec3(0.0, 1.0, 0.0), uSunDir, clamp(sunVis * (1.0 - uNightFactor) * 1.15, 0.0, 0.85)));
+          vSunInQuad = normalize(vec2(dot(domLight, axisU) * flipX, dot(domLight, axisV) * flipY) + vec2(0.0, 0.22 * flipY));
+          float quadUp = dot(axisU * position.x + axisV * position.y, vec3(0.0, 1.0, 0.0));
+          vQuadShade = clamp(quadUp * 0.45 + 0.22 * smoothstep(0.38, 1.18, hAbove), -0.35, 0.48);
+          vCoreBoost = 0.0;
 
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
         }
@@ -376,6 +402,8 @@ export class SprayVolume implements SpraySpawnSink {
         varying vec3 vShadeColor;
         varying vec3 vBacklitGlow;
         varying float vAlpha;
+        varying float vQuadShade;
+        varying float vCoreBoost;
 
         void main() {
           vAlpha = 0.0;
@@ -384,6 +412,8 @@ export class SprayVolume implements SpraySpawnSink {
           vLitColor = vec3(0.0);
           vShadeColor = vec3(0.0);
           vBacklitGlow = vec3(0.0);
+          vQuadShade = 0.0;
+          vCoreBoost = 0.0;
 
           float age = uSnowTime - iBirth;
           if (iLife <= 0.001 || age < 0.0 || age >= iLife) {
@@ -400,13 +430,13 @@ export class SprayVolume implements SpraySpawnSink {
           float seed = fract(iLife * 113.7 + baseR * 179.3 + dot(iOrigin.xz, vec2(19.13, 53.71)));
           float seed2 = fract(seed * 31.7 + iBirth * 0.73);
           vec2 slopeXZ = unpackSlopeXZ(iSlopePack);
-          float groundY0 = iOrigin.y - (isSheetPuff > 0.5 ? 0.045 : isPowderWave > 0.5 ? 0.08 : 0.12);
+          float groundY0 = iOrigin.y - (isSheetPuff > 0.5 ? 0.045 : isPowderWave > 0.5 ? 0.065 : 0.12);
 
           float drag = isSheetPuff > 0.5
             ? (${DRAG_SHEET_PUFF.toFixed(2)} + 0.35 * seed)
             : isPowderWave > 0.5
-              ? (${DRAG_POWDER_WAVE.toFixed(2)} + 0.45 * seed)
-              : (${DRAG_MIST.toFixed(2)} + 0.45 * seed);
+              ? (${DRAG_POWDER_WAVE.toFixed(2)} + 0.32 * seed)
+              : (${DRAG_MIST.toFixed(2)} + 0.42 * seed);
           float g = isSheetPuff > 0.5
             ? ${GRAVITY_SHEET_PUFF.toFixed(2)}
             : isPowderWave > 0.5
@@ -418,32 +448,41 @@ export class SprayVolume implements SpraySpawnSink {
           float windLag = max(0.0, age - run);
           float gOverK = g / drag;
 
-          // Aerodynamic curl tears the edge sheet apart after birth and swirls hanging powder billows
+          // Aerodynamic curl: piste sheets break cleanly; powder waves arch outward & curl back at crest
           float ph = seed * 6.283185 + dot(iOrigin.xz, vec2(1.4, -1.2));
           float curlAmp = isSheetPuff > 0.5
             ? (0.11 * smoothstep(0.18, 0.95, t))
             : isPowderWave > 0.5
-              ? (0.18 * smoothstep(0.08, 0.95, t))
+              ? (0.14 * smoothstep(0.18, 0.95, t))
               : (0.24 * min(age, 1.4));
           vec2 curl = vec2(sin(3.0 * age + ph), cos(2.6 * age + ph * 1.15)) * curlAmp;
 
-          float windCouple = isSheetPuff > 0.5 ? 0.28 : isPowderWave > 0.5 ? 0.55 : 0.78;
-          float buoyLift = isSheetPuff > 0.5 ? 0.0 : isPowderWave > 0.5 ? 0.14 : 0.12;
+          // Outward curling lip on powder wave crest (arches out & curls over as it climbs past t=0.14)
+          vec2 crestArch = vec2(0.0);
+          if (isPowderWave > 0.5) {
+            float hLen = length(iVelocity.xz);
+            if (hLen > 0.25) {
+              crestArch = (iVelocity.xz / hLen) * (0.24 * smoothstep(0.14, 0.80, t));
+            }
+          }
+
+          float windCouple = isSheetPuff > 0.5 ? 0.28 : isPowderWave > 0.5 ? 0.45 : 0.78;
+          float buoyLift = isSheetPuff > 0.5 ? 0.0 : isPowderWave > 0.5 ? 0.10 : 0.12;
 
           vec3 travel = vec3(
-            iVelocity.x * run + uWindVec.x * windLag * windCouple + curl.x,
+            iVelocity.x * run + uWindVec.x * windLag * windCouple + curl.x + crestArch.x,
             (iVelocity.y + gOverK) * run - gOverK * age + buoyLift * smoothstep(0.0, 0.65, t),
-            iVelocity.z * run + uWindVec.z * windLag * windCouple + curl.y
+            iVelocity.z * run + uWindVec.z * windLag * windCouple + curl.y + crestArch.y
           );
 
           vec3 centerPos = iOrigin + travel;
           float bedY = groundY0 + dot(centerPos.xz - iOrigin.xz, slopeXZ);
-          float floorFrac = isSheetPuff > 0.5 ? 0.26 : isPowderWave > 0.5 ? 0.36 : 0.44;
+          float floorFrac = isSheetPuff > 0.5 ? 0.26 : isPowderWave > 0.5 ? 0.30 : 0.44;
           centerPos.y = max(bedY + baseR * floorFrac, centerPos.y);
 
           vec3 eyeVec = centerPos - cameraPosition;
           float camDist = length(eyeVec);
-          if (camDist < 0.90 || camDist > 135.0) {
+          if (camDist < 0.70 || camDist > 135.0) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             vAlpha = 0.0;
             return;
@@ -452,23 +491,28 @@ export class SprayVolume implements SpraySpawnSink {
           float form = isSheetPuff > 0.5
             ? smoothstep(0.0, 0.020, age)
             : isPowderWave > 0.5
-              ? smoothstep(0.0, 0.045, age)
-              : smoothstep(0.0, 0.10, age);
-          // Powder wave hangs thick through t=0..0.44 (0.6-1.2 s), then thins smoothly!
+              ? smoothstep(0.0, 0.022, age)
+              : smoothstep(0.0, 0.085, age);
+          // Powder wave holds an opaque hanging curling crest through t=0..0.52 (0.6-1.2 s), then thins cleanly!
           float decay = isSheetPuff > 0.5
             ? (1.0 - smoothstep(0.16, 1.0, t)) * (1.0 - 0.28 * t)
             : isPowderWave > 0.5
-              ? (1.0 - smoothstep(0.42, 1.0, t)) * (1.0 - 0.18 * t)
-              : (1.0 - smoothstep(0.24, 1.0, t)) * (1.0 - 0.22 * t);
-          float lensFade = smoothstep(1.25, 2.65, camDist);
+              ? (1.0 - smoothstep(0.50, 1.0, t)) * (1.0 - 0.10 * t)
+              : (1.0 - smoothstep(0.28, 1.0, t)) * (1.0 - 0.20 * t);
+          float lensFade = (isPowderWave > 0.5 || isSheetPuff > 0.5)
+            ? smoothstep(0.70, 1.55, camDist)
+            : smoothstep(1.15, 2.35, camDist);
           float bedFade = isSheetPuff > 0.5
             ? smoothstep(-0.02, 0.04, centerPos.y - bedY)
-            : smoothstep(-0.01, 0.08, centerPos.y - bedY);
-          float baseOp = isSheetPuff > 0.5
-            ? (0.44 + 0.18 * seed)
             : isPowderWave > 0.5
-              ? (0.50 + 0.22 * seed)
-              : (0.24 + 0.16 * seed);
+              ? smoothstep(-0.02, 0.05, centerPos.y - bedY)
+              : smoothstep(-0.01, 0.08, centerPos.y - bedY);
+          // Opaque white root (0.90–0.97) on powder waves; calibrated piste sheet & soft trailing cloud
+          float baseOp = isSheetPuff > 0.5
+            ? (0.37 + 0.14 * seed)
+            : isPowderWave > 0.5
+              ? (mix(0.96, 0.78, smoothstep(0.22, 0.78, t)) * (0.92 + 0.08 * seed))
+              : (0.34 + 0.18 * seed);
 
           float alpha = form * decay * lensFade * bedFade * baseOp;
           if (alpha <= 0.005) {
@@ -477,15 +521,22 @@ export class SprayVolume implements SpraySpawnSink {
             return;
           }
 
-          // Smooth expansion: piste sheet puffs stay crisp (<=0.28 m); powder waves & trailing clouds
-          // billow into thick soft volumetric puffs (<=0.62 m) with screen-radius guard against close-up overdraw!
+          // Compact opaque root at edge expanding cleanly into billowing curling powder crest (<= 0.56 m)
           float radius = isSheetPuff > 0.5
             ? min(0.28, baseR * (0.76 + 0.52 * smoothstep(0.0, 0.85, t)))
             : isPowderWave > 0.5
-              ? min(0.58, baseR * (0.86 + 0.78 * smoothstep(0.0, 0.90, t)))
-              : min(0.64, baseR * (0.90 + 0.88 * smoothstep(0.0, 0.92, t)));
-          float screenCap = isSheetPuff > 0.5 ? 0.065 : isPowderWave > 0.5 ? 0.115 : 0.120;
+              ? min(0.56, baseR * (0.76 + 1.08 * smoothstep(0.0, 0.88, t)))
+              : min(0.62, baseR * (0.86 + 0.92 * smoothstep(0.0, 0.92, t)));
+          float screenCap = isSheetPuff > 0.5 ? 0.065 : isPowderWave > 0.5 ? 0.135 : 0.125;
           radius = min(radius, max(0.06, camDist * screenCap));
+
+          // Early view-space frustum cull BEFORE lighting & texture lookups
+          vec4 mvCenter = viewMatrix * vec4(centerPos, 1.0);
+          if (mvCenter.z > radius * 1.4 + 0.25) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            vAlpha = 0.0;
+            return;
+          }
 
           vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
           vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
@@ -494,15 +545,19 @@ export class SprayVolume implements SpraySpawnSink {
           vec3 axisU;
           vec3 axisV;
           float aspect;
-          if (isSheetPuff > 0.5) {
-            // Mild flow alignment (<= 1.32x) so overlapping sheet puffs knit into one continuous wave near the edge
+          if (isSheetPuff > 0.5 || (isPowderWave > 0.5 && t < 0.36)) {
+            // Cohesive flow alignment near the loaded edge knits the root into ONE sculpted wave wall
             vec3 instVel = vec3(iVelocity.x * att, (iVelocity.y + gOverK) * att - gOverK, iVelocity.z * att);
             vec3 proj = instVel - camFwd * dot(instVel, camFwd);
             float pLen = length(proj);
+            float flowBlend = isSheetPuff > 0.5 ? 1.0 : (1.0 - smoothstep(0.14, 0.36, t));
             if (pLen > 0.8) {
-              axisU = proj / pLen;
+              vec3 flowU = proj / pLen;
+              float spin = seed2 * 6.283185 + (seed - 0.5) * 0.65 * age;
+              vec3 spinU = camRight * cos(spin) + camUp * sin(spin);
+              axisU = normalize(mix(spinU, flowU, flowBlend));
               axisV = normalize(cross(camFwd, axisU));
-              aspect = clamp(1.0 + pLen * 0.042, 1.0, 1.32);
+              aspect = mix(1.0 + 0.16 * seed, clamp(1.0 + pLen * 0.040, 1.0, 1.32), flowBlend);
             } else {
               float spin = seed2 * 6.283185;
               float cs = cos(spin), sn = sin(spin);
@@ -511,37 +566,63 @@ export class SprayVolume implements SpraySpawnSink {
               aspect = 1.12;
             }
           } else {
-            float spin = seed2 * 6.283185 + (seed - 0.5) * (isPowderWave > 0.5 ? 0.75 : 1.05) * age;
+            float spin = seed2 * 6.283185 + (seed - 0.5) * (isPowderWave > 0.5 ? 0.68 : 1.00) * age;
             float cs = cos(spin), sn = sin(spin);
             axisU = camRight * cs + camUp * sn;
             axisV = -camRight * sn + camUp * cs;
-            aspect = 1.0 + 0.20 * seed;
+            aspect = 1.0 + 0.18 * seed;
           }
 
           vec3 wp = centerPos
             + axisU * (position.x * radius * 2.0 * aspect)
             + axisV * (position.y * radius * 2.0);
 
-          // Row 2: soft feathered sheet/wave puffs; Row 3: ultra-soft volumetric powder cloud & mist
+          // Row 2: dense sculpted opaque-core billows (76% of powder wave + 100% of piste sheet);
+          // Row 3: fluffy outer crest billows & lingering wake clouds
           float tileIdx = isSheetPuff > 0.5
             ? (8.0 + floor(seed2 * 3.999))
             : isPowderWave > 0.5
-              ? ((seed > 0.42 ? 12.0 : 8.0) + floor(seed2 * 3.999))
+              ? ((seed > 0.76 ? 12.0 : 8.0) + floor(seed2 * 3.999))
               : (12.0 + floor(seed2 * 3.999));
           float flipX = seed > 0.5 ? 1.0 : -1.0;
           float flipY = fract(seed * 9.3) > 0.5 ? 1.0 : -1.0;
           vAtlasUv = snowAtlasUv(position.xy, tileIdx, flipX, flipY);
-          vSunInQuad = normalize(vec2(dot(uSunDir, axisU) * flipX, dot(uSunDir, axisV) * flipY) + vec2(0.0, 0.28 * flipY));
           vAlpha = alpha;
 
+          float hAbove = max(0.0, centerPos.y - bedY);
+          float waveHeight01 = smoothstep(0.06, 0.98, hAbove);
+          float powderMode = isPowderWave > 0.5 ? 1.0 : (isSheetPuff > 0.5 ? 0.0 : 0.44);
+          float sunVis;
           computeSnowVertexLight(
             centerPos,
             camDist,
-            isSheetPuff > 0.5 ? 1.30 : isPowderWave > 0.5 ? 1.45 : 1.65,
+            isSheetPuff > 0.5 ? 1.30 : isPowderWave > 0.5 ? 1.55 : 1.50,
+            powderMode,
+            1.0,
             vLitColor,
             vShadeColor,
-            vBacklitGlow
+            vBacklitGlow,
+            sunVis
           );
+
+          // In mountain shade (sunVis == 0), overhead zenith sky (0,1,0) is the dominant light source!
+          vec3 domLight = normalize(mix(vec3(0.0, 1.0, 0.0), uSunDir, clamp(sunVis * (1.0 - uNightFactor) * 1.15, 0.0, 0.85)));
+          vSunInQuad = normalize(vec2(dot(domLight, axisU) * flipX, dot(domLight, axisV) * flipY) + vec2(0.0, 0.25 * flipY));
+
+          // Macro self-shadowing: underside belly & inner curl stay deeply shaded; upper wave face &
+          // top breaking crest catch crisp zenith skylight!
+          float quadUp = dot(axisU * position.x + axisV * position.y, vec3(0.0, 1.0, 0.0));
+          if (isPowderWave > 0.5) {
+            float crestLift = mix(-0.24, 0.34, waveHeight01);
+            vQuadShade = clamp(quadUp * 0.92 + crestLift, -0.62, 0.62);
+            vCoreBoost = mix(0.86, 0.20, smoothstep(0.22, 0.78, t));
+          } else if (isSheetPuff > 0.5) {
+            vQuadShade = clamp(quadUp * 0.32, -0.25, 0.25);
+            vCoreBoost = 0.22 * (1.0 - t);
+          } else {
+            vQuadShade = clamp(quadUp * 0.56 + mix(-0.12, 0.18, waveHeight01), -0.42, 0.42);
+            vCoreBoost = 0.0;
+          }
 
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
         }
@@ -561,6 +642,12 @@ export class SprayVolume implements SpraySpawnSink {
 
   public get diagnostics(): SprayDiagnostics {
     return this.emitter.diagnostics;
+  }
+
+  private sampleBaseHeight(x: number, z: number): number {
+    return this.terrain.getBaseHeight
+      ? this.terrain.getBaseHeight(x, z)
+      : this.terrain.getHeight(x, z);
   }
 
   private nextNpcRand(): number {
@@ -599,6 +686,7 @@ export class SprayVolume implements SpraySpawnSink {
 
     this.playerCursor = 0;
     this.grainNpcCursor = 0;
+    this.grainNpcHighWater = 0;
     this.grainPlayerUpload = 0;
     this.grainNpcUpload = 0;
     this.grainHighWater = 0;
@@ -613,6 +701,7 @@ export class SprayVolume implements SpraySpawnSink {
 
     this.mistPlayerCursor = 0;
     this.mistNpcCursor = 0;
+    this.mistNpcHighWater = 0;
     this.mistPlayerUpload = 0;
     this.mistNpcUpload = 0;
     this.mistHighWater = 0;
@@ -725,6 +814,9 @@ export class SprayVolume implements SpraySpawnSink {
     const a = this.particles.array as Float32Array;
     const slot = PLAYER_SPRAY_CAP + this.grainNpcCursor;
     this.grainNpcCursor = (this.grainNpcCursor + 1) % this.grainNpcCap;
+    if (this.grainNpcHighWater < this.grainNpcCap) {
+      this.grainNpcHighWater = Math.max(this.grainNpcHighWater, this.grainNpcCursor === 0 ? this.grainNpcCap : this.grainNpcCursor);
+    }
     const i = slot * 10;
     a[i] = pos.x;
     a[i + 1] = pos.y;
@@ -754,6 +846,9 @@ export class SprayVolume implements SpraySpawnSink {
     const a = this.mistBuffer.array as Float32Array;
     const slot = this.mistPlayerCap + this.mistNpcCursor;
     this.mistNpcCursor = (this.mistNpcCursor + 1) % this.mistNpcCap;
+    if (this.mistNpcHighWater < this.mistNpcCap) {
+      this.mistNpcHighWater = Math.max(this.mistNpcHighWater, this.mistNpcCursor === 0 ? this.mistNpcCap : this.mistNpcCursor);
+    }
     const i = slot * 10;
     a[i] = pos.x;
     a[i + 1] = pos.y;
@@ -791,9 +886,11 @@ export class SprayVolume implements SpraySpawnSink {
     const piste = this.terrain.samplePisteMask ? this.terrain.samplePisteMask(m[12], m[14]) : 1;
     const pow = THREE.MathUtils.clamp(1 - piste, 0, 1);
 
-    // Do not emit wake spray (or wake GPU draws) for straight-gliding NPCs on piste!
+    // Do not emit wake spray (or wake GPU draws) for straight/gentle-gliding NPCs on piste!
     const activeDrive = Math.abs(edge) * 0.65 + slip * 0.95 + pow * 0.55;
-    if (activeDrive < 0.10) return;
+    if (activeDrive < 0.14) return;
+    // Only wake SprayMist for strong NPC carves or powder (keeps SprayMist completely idle on straight runs!)
+    const allowNpcMist = activeDrive >= 0.30 || pow > 0.28;
 
     const load = Math.min(1.4, 0.35 + Math.abs(edge) * 0.95 + slip * 0.72);
     const bed = looseSnow(m[12], m[14]);
@@ -803,16 +900,13 @@ export class SprayVolume implements SpraySpawnSink {
     this.guestCarry[slot] = want - n;
     if (n <= 0) return;
 
-    // Fast 3-tap base-DEM slope instead of expensive powderSupport getNormal / per-particle getHeight!
-    const getBase = this.terrain.getBaseHeight
-      ? (x: number, z: number) => this.terrain.getBaseHeight(x, z)
-      : (x: number, z: number) => this.terrain.getHeight(x, z);
+    // Fast 3-tap base-DEM slope (zero closure allocations, zero powderSupport calls!)
     const cx = m[12];
     const cy = m[13];
     const cz = m[14];
-    const hC = getBase(cx, cz);
-    const slopeX = THREE.MathUtils.clamp((getBase(cx + 1.0, cz) - hC), -1.4, 1.4);
-    const slopeZ = THREE.MathUtils.clamp((getBase(cx, cz + 1.0) - hC), -1.4, 1.4);
+    const hC = this.sampleBaseHeight(cx, cz);
+    const slopeX = THREE.MathUtils.clamp(this.sampleBaseHeight(cx + 1.0, cz) - hC, -1.4, 1.4);
+    const slopeZ = THREE.MathUtils.clamp(this.sampleBaseHeight(cx, cz + 1.0) - hC, -1.4, 1.4);
     const slopePack = packSlopeXZ(slopeX, slopeZ);
 
     for (let i = 0; i < n; i++) {
@@ -828,7 +922,7 @@ export class SprayVolume implements SpraySpawnSink {
       const wz = cz + railX * m[2] + aftZ * m[10] - vz * subAge;
       const wy = cy + (wx - cx) * slopeX + (wz - cz) * slopeZ;
 
-      const isMist = r2 < 0.24 + 0.26 * pow;
+      const isMist = allowNpcMist && r2 < 0.24 + 0.26 * pow;
       this.tmpPos.set(wx, wy + (isMist ? 0.07 : 0.022), wz);
 
       const latSpeed = outSide * (1.2 + 0.20 * speed * load) * (0.65 + 0.55 * r0) * (isMist ? 0.60 : 1.0);
@@ -886,12 +980,9 @@ export class SprayVolume implements SpraySpawnSink {
     const cx = m[12] + m[4] * 0.38 * down;
     const cy = m[13];
     const cz = m[14] + m[6] * 0.38 * down;
-    const getBase = this.terrain.getBaseHeight
-      ? (x: number, z: number) => this.terrain.getBaseHeight(x, z)
-      : (x: number, z: number) => this.terrain.getHeight(x, z);
-    const hC = getBase(cx, cz);
-    const slopeX = THREE.MathUtils.clamp((getBase(cx + 1.0, cz) - hC), -1.4, 1.4);
-    const slopeZ = THREE.MathUtils.clamp((getBase(cx, cz + 1.0) - hC), -1.4, 1.4);
+    const hC = this.sampleBaseHeight(cx, cz);
+    const slopeX = THREE.MathUtils.clamp(this.sampleBaseHeight(cx + 1.0, cz) - hC, -1.4, 1.4);
+    const slopeZ = THREE.MathUtils.clamp(this.sampleBaseHeight(cx, cz + 1.0) - hC, -1.4, 1.4);
     const slopePack = packSlopeXZ(slopeX, slopeZ);
 
     const count = Math.min(
@@ -1023,18 +1114,23 @@ export class SprayVolume implements SpraySpawnSink {
     );
     this.grainNpcUpload = this.grainNpcCursor;
 
-    // Compact player high-water mark once all player grains have fully expired so post-turn idle stays lean
+    // Compact player & NPC high-water marks once expired so post-turn idle stays lean
     if (this.grainHighWater > 0 && snowTime > this.lastPlayerGrainExpiry + 0.05) {
       this.grainHighWater = 0;
       this.playerCursor = 0;
       this.grainPlayerUpload = 0;
+    }
+    if (this.grainNpcHighWater > 0 && snowTime > this.lastNpcGrainExpiry + 0.05) {
+      this.grainNpcHighWater = 0;
+      this.grainNpcCursor = 0;
+      this.grainNpcUpload = 0;
     }
 
     const grainsActive = snowTime < this.lastGrainExpiry;
     this.grainMesh.visible = grainsActive;
     this.grainGeo.instanceCount = grainsActive
       ? snowTime < this.lastNpcGrainExpiry
-        ? this.grainTotalCap
+        ? PLAYER_SPRAY_CAP + this.grainNpcHighWater
         : this.grainHighWater
       : 0;
 
@@ -1063,12 +1159,17 @@ export class SprayVolume implements SpraySpawnSink {
       this.mistPlayerCursor = 0;
       this.mistPlayerUpload = 0;
     }
+    if (this.mistNpcHighWater > 0 && snowTime > this.lastNpcMistExpiry + 0.05) {
+      this.mistNpcHighWater = 0;
+      this.mistNpcCursor = 0;
+      this.mistNpcUpload = 0;
+    }
 
     const mistActive = snowTime < this.lastMistExpiry;
     this.mistMesh.visible = mistActive;
     this.mistGeo.instanceCount = mistActive
       ? snowTime < this.lastNpcMistExpiry
-        ? this.mistTotalCap
+        ? this.mistPlayerCap + this.mistNpcHighWater
         : this.mistHighWater
       : 0;
   }

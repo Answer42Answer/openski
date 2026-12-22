@@ -1,3 +1,4 @@
+import { fitGearFrost } from './GearFrost';
 import { DeckSnow, alpineSkis, laminate, sidecut } from './Sidecut';
 import { PressPose } from './PressPose';
 import type { ButterTrick } from './ButterTrick';
@@ -599,6 +600,7 @@ export class SkiCharacterRig {
       rig.boardGroup = boardScene;
     }
 
+    fitGearFrost(wrapper,this.deckSnow.frost,this.compact);
     wrapper.updateMatrixWorld(true);
     this.syncRigSkinning(rig);
 
@@ -1083,7 +1085,7 @@ export class SkiCharacterRig {
     const room=.165+.074*Math.abs(edge)+.08*tuck;
     const unweight=release*room/Math.sqrt(room*room+release*release)*(1-air);
     const baseTargetFlex =
-      0.24 + .39*this.press.follow + .065*THREE.MathUtils.smoothstep(inp.speedMs,4,16) +
+      0.24 + .23*this.press.follow + .065*THREE.MathUtils.smoothstep(inp.speedMs,4,16) +
       tuck * 0.30 * (1 - ollie * 0.85 * (1 - air)) +
       Math.abs(edge) * .26 + this.balance.flex +
       brake * 0.26 -
@@ -1092,7 +1094,7 @@ export class SkiCharacterRig {
     // The slope load is sustained acceleration, not a velocity kick on
     // every rendered frame. Only jumps and impacts produce impulses.
     const supported=!inp.airborne&&!inp.grinding&&!inp.wipedOut;
-    this.deckSnow.step(dt,supported,inp.speedMs,edge,edgeVel,Math.max(0,brake),inp.landingImpact);
+    this.deckSnow.step(dt,supported,inp.speedMs,edge,edgeVel,Math.max(0,brake),inp.landingImpact,inp.powderDepth,inp.fall?.down);
     const suspension=supported?legTravel(inp.slopeChangeRate,baseTargetFlex):0;
     const kneeFlex=THREE.MathUtils.clamp(this.kneeSpring.step(baseTargetFlex+suspension,dt),.02,1.38);
     // Keep the gaze stable as the pelvis dips. The chest responds first,
@@ -1102,7 +1104,8 @@ export class SkiCharacterRig {
       .54*(kneeFlex-.24)+.23*suspension+.052*this.kneeSpring.velocity,-.21,.36),dt);
     this.shoulderLoad.step(bend,dt);
 
-    const torsoTwist = this.torsoSpring.step(edge * 0.32 + .075*edgeVel + brake * 0.32 - .42*catchTurn, dt);
+    const lead = -.085*coast*(inp.steerInput+edge);
+    const torsoTwist = this.torsoSpring.step(edge*.32+lead+.115*edgeVel+brake*.32-.42*catchTurn,dt);
     const armMomentum = this.armWaveSpring.step(
       -.92*catchTurn - edgeVel * 0.22 + (grind > 0.3 ? Math.sin(inp.elapsed * 7.5) * 0.75 : 0),
       dt
@@ -1183,6 +1186,7 @@ export class SkiCharacterRig {
     const activeRig = this.style === 'ski' ? this.skierRig : this.boarderRig;
     if(activeRig) {
       this.press.cushion(activeRig,inp,dt,!this.stanceInitialized);
+      this.balance.sightLine(activeRig.bones.Head,cruise*(1-(inp.fall?.down??0)));
       const {bones,restQuats}=activeRig;
       this.poseLoad.value.set(kneeFlex,this.style==='snowboard'?1:0,
         bones.LeftForeArm?.quaternion.angleTo(restQuats.LeftForeArm)??0,
@@ -1402,10 +1406,10 @@ export class SkiCharacterRig {
     const revertTorsoLead = skiRevertBell * 0.30 * skiRevertSign + butterTorsoLead;
     const skiRollSign = 1 - 2 * skiSwitchEased;
     this.rotateBone(rig, 'Hips', hipsRx, -s.torsoTwist * 0.55 + hockeyCounterTwist * 0.35, s.edge * .09 * skiRollSign - .28*bDir*bEnv);
-    this.rotateBone(rig, 'Spine', spineRx, s.torsoTwist * 0.58 + hockeyCounterTwist * 0.45 + revertTorsoLead, leanRoll*.38*skiRollSign);
+    this.rotateBone(rig, 'Spine', spineRx, s.torsoTwist * 0.58 + hockeyCounterTwist * 0.45 + revertTorsoLead, leanRoll*.91*skiRollSign);
     this.stance.angulate(rig,s.edge*skiRollSign*(1-s.air)*(1-bEnv));
-    this.rotateBone(rig, 'Spine1', spine1Rx, s.torsoTwist * 0.46 + hockeyCounterTwist * 0.30 + revertTorsoLead * 0.75, leanRoll * 0.30 * skiRollSign);
-    this.rotateBone(rig, 'Spine2', spine2Rx, s.torsoTwist * 0.25 + revertTorsoLead * 0.5, leanRoll * 0.54 * skiRollSign);
+    this.rotateBone(rig, 'Spine1', spine1Rx, s.torsoTwist * 0.46 + hockeyCounterTwist * 0.30 + revertTorsoLead * 0.75, leanRoll * .24 * skiRollSign);
+    this.rotateBone(rig, 'Spine2', spine2Rx, s.torsoTwist * 0.25 + revertTorsoLead * 0.5, leanRoll * .112 * skiRollSign);
     // Smoothly turn head over the downhill shoulder along `skiSwitchEased` & compensate actual torso pitch cleanly!
     const totalUpperPitch = Math.max(0, hipsRx + spineRx + spine1Rx + spine2Rx);
     const switchHeadLook = THREE.MathUtils.lerp(skiSwitchEased,1-skiSwitchEased,this.press.switchBlend) * (this.skiRevertDir >= 0 ? 1.12 : -1.12);
@@ -1417,7 +1421,6 @@ export class SkiCharacterRig {
       leanRoll*.38*skiRollSign
     );
 
-    // Subtle clavicle shoulder lift/roll on turns & balance
     this.rotateBone(rig, 'LeftShoulder', 0, 0, s.edge * 0.12 + s.armMomentum * 0.08);
     this.rotateBone(rig, 'RightShoulder', 0, 0, s.edge * 0.12 + s.armMomentum * 0.08);
 
@@ -1532,7 +1535,7 @@ export class SkiCharacterRig {
       // Transform the level support line back into the rolled stance.
       if (weight>0) {
         this.stance.place(rig,this.tmpSoleL,this.tmpSoleR,-effectiveRoll*Math.cos(rig.stanceGroup.rotation.y),
-          this.balance.hipAngle,s.kneeFlex,weight);
+          this.balance.hipAngle,s.kneeFlex-.16*this.balance.extension,weight);
         this.measureBootSolesInStance(rig);
       }
       if (bEnv > 0) {
@@ -1803,7 +1806,7 @@ export class SkiCharacterRig {
       s.air * (0.32 + s.grab * (isMethod ? 0.92 : isTailGrab ? 0.55 : 0.82) + flipCurl) * (1 - s.popExtend * 0.75);
     const plant = isBoardTripod ? bEnv : 0;
     // Blend ankle drive through a flat board without a cusp at neutral.
-    const roll=s.edge*(stanceSign>=0?1:-1);
+    const roll=s.edge*stanceSign;
     const magnitude=Math.hypot(roll,.052);
     const heelDrop = (magnitude-roll)*.0825;
     const toeDrive = (magnitude+roll)*.295;
@@ -1817,7 +1820,6 @@ export class SkiCharacterRig {
       toeDrive * 0.18 -
       (isMethod ? s.grab * 0.22 : 0);
 
-    // Exact athletic deep-squat leg ratio + Snowboard flatland weight shift (Nose Press bends front leg / Tail Wheelie bends rear leg / Nollie Pop tucks both!)
     const ollieThighAdd = ollieCoil * .67 + nollieHop * 0.36;
     const ollieKneeAdd = ollieCoil * .73 + nollieHop * 0.50;
     const boardButterAsym = (isBoardTail ? .17 : -.17)*bEnv;
@@ -1843,13 +1845,13 @@ export class SkiCharacterRig {
           ? bEnv * 0.18
           : 0;
     const spineFwd =
-      0.175 - .83*toeDrive -
+      0.175 - 1.04*toeDrive -
       relax * 0.034 +
       effTuck * .096 +
       effAeroTuck * .079 -
       ollieCoil * 0.06 -
       s.popExtend * 0.16 +
-      heelDrop * .49 * (1 - ollieCoil * .45) +
+      heelDrop * .68 * (1 - ollieCoil * .45) +
       s.grab * (isMethod ? 0.18 : 0.56) +
       boardButterSpine +
       flipCurl * 0.28;
@@ -1858,11 +1860,11 @@ export class SkiCharacterRig {
     const spine2Rx = spineFwd * 0.55 - ollieCoil * 0.055 + .34*this.shoulderLoad.value;
     const boardButterTwist = this.press.shoulder*.78;
     const revertTorsoLead = boardRevertBell * 0.32 * boardRevertSign + boardButterTwist;
-    const tilt = -.22*plant + (isBoardTail ? -.144 : .144)*(bEnv-plant);
+    const tilt = -.22*plant + (isBoardTail ? -.166 : .166)*(bEnv-plant);
     // Keep the chest along the board while the head spots the turn.
-    const leadTwist = (1-plant)*stanceSign * (.26 + s.torsoTwist*.63 - .22*s.armMomentum - s.brake*.24 + (isMethod ? s.grab*.35 : 0))
+    const leadTwist = (1-plant)*stanceSign * (.245 + s.torsoTwist*.18 - .18*s.armMomentum - s.brake*.24 + (isMethod ? s.grab*.35 : 0))
       + (1-.86*plant)*revertTorsoLead - .405*plant;
-    this.rotateBone(rig, 'Hips', hipsRx, 0, (isBoardTail ? .79 : -.79)*(bEnv-plant));
+    this.rotateBone(rig, 'Hips', hipsRx, 0, (isBoardTail ? .84 : -.84)*(bEnv-plant));
     this.rotateBone(rig, 'Spine', spineRx, leadTwist * 0.62, leanRoll * .045 * stanceSign + tilt);
     this.rotateBone(rig, 'Spine1', spine1Rx, leadTwist * 0.48, leanRoll * .038 * stanceSign + tilt);
     this.rotateBone(rig, 'Spine2', spine2Rx, leadTwist * 0.32, leanRoll * .02 * stanceSign + tilt);
@@ -1870,12 +1872,11 @@ export class SkiCharacterRig {
     this.rotateBone(
       rig,
       'Head',
-      THREE.MathUtils.clamp(-(0.12 + totalUpperPitch * 0.52), -0.95, 0.25),
+      THREE.MathUtils.clamp(-(0.12 + totalUpperPitch * 0.52)+.55*heelDrop+.28*toeDrive, -0.95, 0.25),
       stanceSign * (1.12-.81*bEnv) + .65*this.press.look + s.headLook - stanceSign * s.brake * 0.35,
       leanRoll * .11 * stanceSign
     );
 
-    // Shoulder clavicles roll organically with surf balance!
     this.rotateBone(rig, 'LeftShoulder', 0, 0, s.armMomentum * 0.14 - s.edge * 0.14);
     this.rotateBone(rig, 'RightShoulder', 0, 0, -s.armMomentum * 0.14 + s.edge * 0.14);
 
@@ -1886,7 +1887,7 @@ export class SkiCharacterRig {
     this.rotateBone(rig, 'LeftLeg', kneeL, 0, spread*.72);
     this.rotateBone(rig, 'RightUpLeg', -thighR, -.05, spread);
     this.rotateBone(rig, 'RightLeg', kneeR, 0, -spread*.72);
-    const duck = THREE.MathUtils.degToRad(12);
+    const duck = this.press.duckAngle;
     this.lockFootFlatInBody(rig,true,duck,this.press.bindings.front.rotation.x);
     this.lockFootFlatInBody(rig,false,-duck,this.press.bindings.rear.rotation.x);
 
@@ -1898,7 +1899,7 @@ export class SkiCharacterRig {
       const planted = 1-THREE.MathUtils.smoothstep(Math.max(s.air,s.grab,s.grind,boardRevertBell),0,.46);
       const slide = planted*transfer*THREE.MathUtils.smoothstep(Math.min(kneeL,kneeR),.35,.84);
       this.press.placeBoard(rig,this.tmpSoleL,this.tmpSoleR,slide,isBoardTail,isBoardTripod,planted,
-        this.balance.hipAngle,planted,-effectiveRoll*stanceSign);
+        this.balance.hipAngle,-effectiveRoll*stanceSign,s.kneeFlex-.39*this.balance.extension,planted*(1-ollieCoil)*(1-effAeroTuck));
     }
 
     // Expressive Freeride Surf Arms (coiled low & wide beside knees during deep squat -> explosive upward pop!)

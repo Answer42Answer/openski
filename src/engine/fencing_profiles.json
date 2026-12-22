@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "description": "Data-driven regional alpine safety-netting profiles and hardware standards for OpenSki. Coverage percentages are strictly rider-reported or inferred, never surveyed.",
+  "standards": [
+    {
+      "code": "GB/T 43701-2024",
+      "title": "体育场所开放条件与技术要求 滑雪场所 (Ski Resort Safety Netting Requirements)",
+      "url": "https://www.bzxz.net/bzxz/187272.html",
+      "note": "B-net sections ~20 m, pole spacing 1.5–2.2 m, height >= 2.0 m above snow, bottom gap 2–5 cm, overlap >= 1.5 m with uphill section on the run side; both sides at bends, stop zones, merges, pylons, carpets. A-net >= 2.5 m high, posts every 2–3 m on drop-offs, steep sides, rocks and trees on intermediate/advanced runs. C-net for closures and beginner merges."
+    },
+    {
+      "code": "DB11/T 875-2017",
+      "title": "北京市地方标准 滑雪场所安全运营规范",
+      "note": "Requires protective netting on both sides of intermediate and advanced runs."
+    }
+  ],
+  "hardware": {
+    "bNet": {
+      "sectionLengthM": 20.0,
+      "minSectionLengthM": 12.0,
+      "poleSpacingM": 1.9,
+      "poleSpacingMinM": 1.5,
+      "poleSpacingMaxM": 2.2,
+      "poleLengthM": 3.0,
+      "poleHeightAboveSnowM": 2.16,
+      "poleDiameterM": 0.035,
+      "netHeightAboveSnowM": 2.08,
+      "bottomGapM": 0.035,
+      "overlapM": 1.65,
+      "overlapHazardShiftM": 0.18,
+      "meshPitchM": 0.08,
+      "twineMm": 5,
+      "borderRopeMm": 10,
+      "offsetMinM": 0.55,
+      "offsetMaxM": 1.95,
+      "outwardLeanRad": 0.055
+    },
+    "aNet": {
+      "heightAboveSnowM": 3.2,
+      "postSpacingM": 2.5,
+      "postSpacingMinM": 2.0,
+      "postSpacingMaxM": 3.0,
+      "postDiameterM": 0.09,
+      "behindBNetM": 1.5,
+      "bottomGapM": 0.04,
+      "meshPitchM": 0.11,
+      "outwardLeanRad": 0.11
+    },
+    "cNet": {
+      "heightAboveSnowM": 1.15,
+      "poleSpacingM": 2.0,
+      "poleDiameterM": 0.028,
+      "bottomGapM": 0.04,
+      "meshPitchM": 0.065,
+      "outwardLeanRad": 0.03
+    }
+  },
+  "profiles": {
+    "xinjiang": {
+      "id": "xinjiang",
+      "label": "Xinjiang alpine resorts",
+      "provenance": "rider-reported",
+      "provenanceNote": "First-hand rider report: in Xinjiang essentially all groomed runs are fenced on both sides, with openings only at junctions, lift access, park features, and marked off-piste gates.",
+      "targetMinPct": 80,
+      "targetMaxPct": 92,
+      "targetIdealPct": 87,
+      "fenceBothSidesDefault": true,
+      "fenceDifficulties": ["novice", "easy", "intermediate", "advanced", "expert"],
+      "openForestGlades": false,
+      "hazardOnly": false,
+      "offPisteGateIntervalM": 520,
+      "offPisteGateWidthM": 14,
+      "colorPalette": {
+        "primary": "red",
+        "secondary": "blue",
+        "pattern": "red-blue-blocks",
+        "blockSections": 4
+      },
+      "aNetOnDropoffs": true,
+      "cNetQueuesAndCarpets": true,
+      "pads": { "lamp": true, "hydrant": true, "pylon": true, "gun": true },
+      "match": {
+        "resortIds": [
+          "jiangjunshan",
+          "koktokay",
+          "jikepulin",
+          "silkroad",
+          "tianchi",
+          "baiyun",
+          "kunlun",
+          "nalati",
+          "qinggeli",
+          "sayram",
+          "xj_songshutang",
+          "osm_op_9297847829"
+        ],
+        "locationKeywords": [
+          "新疆",
+          "阿勒泰",
+          "乌鲁木齐",
+          "可可托海",
+          "吉克普林",
+          "禾木",
+          "那拉提",
+          "赛里木",
+          "青格里",
+          "昆仑山",
+          "塔城",
+          "哈密",
+          "阜康"
+        ],
+        "nameKeywords": [
+          "将军山",
+          "jiangjunshan",
+          "可可托海",
+          "koktokay",
+          "吉克普林",
+          "jikepulin",
+          "丝绸之路",
+          "silk road",
+          "天山天池",
+          "tianchi",
+          "白云国际",
+          "昆仑山",
+          "kunlun",
+          "那拉提",
+          "nalati",
+          "赛里木",
+          "sayram",
+          "青格里",
+          "qinggeli",
+          "松树塘",
+          "巴尔鲁克"
+        ],
+        "maxLon": 96.5,
+        "minLat": 34.5
+      }
+    },
+    "songhuahu": {
+      "id": "songhuahu",
+      "label": "Songhua Lake (post-2016 selective forest openings)",
+      "provenance": "inferred",
+      "provenanceNote": "Inferred 50–65% range from 2016 guest/media reports that all runs previously carried orange fencing and selected forest edges were opened for glade skiing after 2016.",
+      "targetMinPct": 50,
+      "targetMaxPct": 65,
+      "targetIdealPct": 58,
+      "fenceBothSidesDefault": false,
+      "fenceDifficulties": ["novice", "easy", "intermediate", "advanced", "expert"],
+      "openForestGlades": true,
+      "forestOpenMinSplat": 0.22,
+      "hazardOnly": false,
+      "offPisteGateIntervalM": 320,
+      "offPisteGateWidthM": 16,
+      "colorPalette": {
+        "primary": "orange",
+        "secondary": "blue",
+        "pattern": "primary-with-blue-accents",
+        "blockSections": 5
+      },
+      "aNetOnDropoffs": true,
+      "cNetQueuesAndCarpets": true,
+      "pads": { "lamp": true, "hydrant": true, "pylon": true, "gun": true },
+      "match": {
+        "resortIds": ["jl_songhuahu"],
+        "nameKeywords": ["松花湖", "songhua"]
+      }
+    },
+    "mainland_other": {
+      "id": "mainland_other",
+      "label": "Other Mainland China resorts (GB/T 43701-2024 & DB11/T 875-2017)",
+      "provenance": "inferred",
+      "provenanceNote": "Inferred 60–80% coverage reflecting DB11/T 875-2017 both-sides fencing on intermediate/advanced runs and GB/T 43701-2024 bends, stop zones, merges, pylons, and carpets.",
+      "targetMinPct": 60,
+      "targetMaxPct": 80,
+      "targetIdealPct": 71,
+      "fenceBothSidesDefault": false,
+      "fenceDifficulties": ["intermediate", "advanced", "expert"],
+      "openForestGlades": true,
+      "forestOpenMinSplat": 0.38,
+      "hazardOnly": false,
+      "offPisteGateIntervalM": 380,
+      "offPisteGateWidthM": 16,
+      "colorPalette": {
+        "primary": "red",
+        "secondary": "blue",
+        "pattern": "red-blue-by-difficulty",
+        "blockSections": 4
+      },
+      "aNetOnDropoffs": true,
+      "cNetQueuesAndCarpets": true,
+      "pads": { "lamp": true, "hydrant": true, "pylon": true, "gun": true },
+      "match": {
+        "default": true
+      }
+    },
+    "japan": {
+      "id": "japan",
+      "label": "Japan resorts (hazard & boundary focus)",
+      "provenance": "inferred",
+      "provenanceNote": "Inferred 10–20% hazard-focused netting: drop-offs, steep embankments, lift towers, terminals, sharp outside bends, and lift queues, leaving forest and powder boundaries open.",
+      "targetMinPct": 10,
+      "targetMaxPct": 20,
+      "targetIdealPct": 15,
+      "fenceBothSidesDefault": false,
+      "fenceDifficulties": [],
+      "openForestGlades": true,
+      "forestOpenMinSplat": 0.15,
+      "hazardOnly": true,
+      "offPisteGateIntervalM": 0,
+      "offPisteGateWidthM": 0,
+      "colorPalette": {
+        "primary": "orange",
+        "secondary": "blue",
+        "pattern": "hazard-primary",
+        "blockSections": 3
+      },
+      "aNetOnDropoffs": true,
+      "cNetQueuesAndCarpets": true,
+      "pads": { "lamp": true, "hydrant": true, "pylon": true, "gun": true },
+      "match": {
+        "resortIdPrefixes": ["jp_"],
+        "locationKeywords": [
+          "北海道",
+          "长野",
+          "新潟",
+          "岩手",
+          "山形",
+          "日本",
+          "hokkaido",
+          "nagano",
+          "niigata",
+          "iwate",
+          "yamagata",
+          "japan"
+        ],
+        "nameKeywords": [
+          "二世谷",
+          "niseko",
+          "富良野",
+          "furano",
+          "白马",
+          "hakuba",
+          "留寿都",
+          "rusutsu",
+          "志贺高原",
+          "shiga",
+          "野泽",
+          "nozawa",
+          "藏王",
+          "zao",
+          "安比",
+          "appi",
+          "妙高",
+          "myoko",
+          "星野",
+          "tomamu",
+          "喜乐乐",
+          "kiroro"
+        ],
+        "minLon": 135.5
+      }
+    }
+  }
+}

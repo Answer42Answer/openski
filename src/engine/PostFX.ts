@@ -184,7 +184,9 @@ const AlpineCinemaShader = {
         vec3 pos=relative.xyz/max(relative.w,.000001);
         float separation=length(vec3(pos.x,pos.y-.91,pos.z));
         float follow=smoothstep(1.28,1.88,separation);
-        vec2 motion=offset*uShutter*follow;
+        // Leave the centre of the chase view and the rider crisp.
+        float peripheral=smoothstep(.21,.57,distFromCenter);
+        vec2 motion=offset*uShutter*follow*peripheral*(1.+4.2*uSpeedBlur);
         float actor=0.;
         if(uMoving && separation<1.54){
           // Reconstruct local image velocity with a compact kernel in
@@ -200,7 +202,9 @@ const AlpineCinemaShader = {
             norm+=w;
           }
           actor=smoothstep(.018,.24,norm)*smoothstep(.015,.17,pos.y);
-          motion=mix(motion,sum*(uShutter/max(.0001,norm)),actor);
+          // Keep even the fastest moving hand within a single pixel.
+          vec2 hand=sum*(uShutter/max(.0001,norm));
+          motion=mix(motion,hand/max(1.,length(hand*uFrame)),actor);
         }
         float pass=0.;
         if(uPassing && relative.w>.092){
@@ -283,21 +287,22 @@ const AlpineCinemaShader = {
               float radius=width+min(4.8,length(sweep)*.45);
               float strength=smoothstep(.026,.132,t)*(1.-smoothstep(width*.43,radius+1.,d));
               if(strength>poleWeight){
-                motion=mix(motion,sweep/uFrame,strength);
+                motion=mix(motion,sweep/(uFrame*max(1.,length(sweep))),strength);
                 poleWeight=strength;
               }
             }
           }
         }
         float span=length(motion*uFrame);
-        if(span>.4 && span<70.) {
-          // Short exposures keep distant piste signs and fast turns readable.
-          motion*=min(1.,(4.4+2.4*uSpeedBlur+3.3*poleWeight+5.8*pass)/span);
+        if(span>.4 && previous.w>0.) {
+          // Spend additional samples only on the longer scenery streaks.
+          float limit=4.4+11.*uSpeedBlur+5.8*pass;
+          motion*=min(1.,limit/span);
           vec3 acc=col;
           float weight=1.;
-          for(int i=-2;i<=2;i++){
-            if(i==0)continue;
-            vec2 at=clamp(vUv+float(i)*.25*motion,.0001,.9999);
+          for(int i=-4;i<=4;i++){
+            if(i==0 || (min(span,limit)<5. && i%2!=0))continue;
+            vec2 at=clamp(vUv+float(i)*.125*motion,.0001,.9999);
             float z=texture2D(uDepth,sceneUv(at)).r;
             float relativeDepth=(z-depth)/max(1.-depth,.0003);
             float confidence=1.-smoothstep(.07,.42,abs(relativeDepth));
@@ -340,6 +345,17 @@ const AlpineCinemaShader = {
       // 4. Subtle Cinema Optical Vignette & Micro Film Grain (anti-banding)
       float vig = 1.0 - smoothstep(0.55, 1.18, distFromCenter) * (uVignette + uSpeedBlur * 0.12);
       graded *= vig;
+      // Sparse, short wind streaks outside the riding line. Fixed angular
+      // positions and travelling envelopes keep each streak coherent.
+      if (uSpeedBlur>.08 && distFromCenter>.39) {
+        float lane=atan(toEdge.y,toEdge.x)*92.;
+        float seed=hash12(vec2(floor(lane),.45));
+        float ray=1.-smoothstep(.018,.18,abs(fract(lane)-.5));
+        float travel=fract(distFromCenter*1.8+seed*17.-uTime*(1.+seed));
+        float gust=1.-smoothstep(0.,.13,abs(travel-.5));
+        float rim=smoothstep(.39,.57,distFromCenter)*smoothstep(.18,.43,abs(toEdge.x));
+        graded+=vec3(.12*rim*ray*gust*smoothstep(.65,.97,seed)*uSpeedBlur);
+      }
       float grain = (hash12(vUv * 1200.0 + fract(uTime)) - 0.5) * uGrain;
       graded += grain;
 
@@ -589,7 +605,8 @@ export class AlpinePostFX {
     elapsed: number,
     rider?:THREE.Vector3,
     rig?:ExposureRig|null,
-    guest?:PassingGuest
+    guest?:PassingGuest,
+    cameraMotion = .35
   ): void {
     if (this.bypass || !this.cinemaPass) return;
     const u=this.cinemaPass.uniforms;
@@ -604,7 +621,7 @@ export class AlpinePostFX {
     this.reusePanes=continuous||(dt===0 && this.lastPosition.distanceToSquared(camera.position)<.01 &&
       this.lastRotation.angleTo(camera.quaternion)<.01 && camera.fov===this.lastFov);
     u.uShutter.value=continuous && rider && this.gtaoPass?.enabled ?
-      Math.min(.44,(1/200+nightFactor*.003)/dt) : 0;
+      Math.min(1.6,(.006+nightFactor*.002)*cameraMotion/dt) : 0;
     u.uDepth.value=this.gtaoPass?.depthTexture??null;
     this.renderer.getDrawingBufferSize(u.uFrame.value);
     if(rider && u.uShutter.value>0){
@@ -649,12 +666,10 @@ export class AlpinePostFX {
     }
     this.priorPoleMask=poleMask;
 
-    // Speed-reactive shutter length (ramps smoothly from 42 km/h -> 96 km/h, center stays sharp!)
-    const rawNorm = THREE.MathUtils.clamp((speedKmh - 42) / 52, 0, 1);
-    const speedNorm = rawNorm * rawNorm * (3 - 2 * rawNorm);
-    const targetBlur = Math.min(1.12, speedNorm * 0.94 + (airborne && speedKmh > 55 ? 0.18 : 0));
-    this.cinemaPass.uniforms.uSpeedBlur.value = THREE.MathUtils.lerp(
-      this.cinemaPass.uniforms.uSpeedBlur.value,
+    const speedNorm = THREE.MathUtils.smoothstep(speedKmh,42,95);
+    const targetBlur = Math.sqrt(cameraMotion)*speedNorm*(airborne ? 1.12 : 1);
+    u.uSpeedBlur.value = !rider || cameraMotion===0 ? 0 : THREE.MathUtils.lerp(
+      u.uSpeedBlur.value,
       targetBlur,
       1-Math.exp(-9.05*Math.max(0,Math.min(.08,dt)))
     );

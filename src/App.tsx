@@ -212,10 +212,10 @@ export function App() {
   const [heatmap, setHeatmap] = useState(false);
   const [cameraMotion, setCameraMotion] = useState(() => {
     try {
-      const saved = Number(localStorage.getItem('openski.cameraMotion') ?? .7);
+      const saved = Number(localStorage.getItem('openski.cameraMotion') ?? .35);
       if (saved >= 0 && saved <= 1) return saved;
     } catch { /* Storage may be disabled. */ }
-    return .7;
+    return .35;
   });
   const [goggleRim, setGoggleRim] = useState(false);
   const [ambientOcclusion, setAmbientOcclusion] = useState(true);
@@ -1922,7 +1922,7 @@ export function App() {
             <span className="text-[9px] font-mono text-white/80 tabular-nums">
               {Math.round(liftRide.progress * 100)}% · {liftRide.topElev}M 山顶站
             </span>
-            <span className="text-[9px] font-mono text-white/40 ml-1">拖动画面360°观景</span>
+            <span className="text-[9px] font-mono text-white/40 ml-1">{liftRide.camView === 'inside' ? '拖动转头观景' : '拖动调整机位'}</span>
           </div>
         </div>
       )}

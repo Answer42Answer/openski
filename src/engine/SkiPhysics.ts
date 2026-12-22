@@ -1,5 +1,6 @@
-import { kickerPop, hillLift } from './Takeoff';
-import { CarveModel, G } from './CarveModel';
+import { RidingSurface } from './RidingSurface';
+import { approachDrag, kickerPop, hillLift } from './Takeoff';
+import { CarveModel, G, SteeringSamples } from './CarveModel';
 import { FallMotion } from './FallMotion';
 import { RideFrame } from './RideFrame';
 import * as THREE from 'three';
@@ -24,7 +25,7 @@ export interface ControlInput {
   flipFwd?: boolean;  // Z: Dedicated single-key Frontflip in air!
   flipBack?: boolean; // X: Dedicated single-key Backflip in air!
   jump: boolean;      // Space: Charge Ollie -> Release to jump!
-  trick: boolean;     // Q / C: Ground press / 180–540 on snow, 4 Pro Grabs in air!
+  trick: boolean;     // Q / C: Tap 360, brake + tap 180, hold to spin. Grab in the air.
 }
 
 const skiGrabs = ['MUTE GRAB', 'SAFETY GRAB', 'JAPAN GRAB', 'TAIL GRAB'];
@@ -104,6 +105,7 @@ export class SkiPhysics {
   private readonly lateral = new THREE.Vector3();
   private readonly acceleration = new THREE.Vector3();
   private accumulator = 0;
+  private readonly steering = new SteeringSamples();
   private brake = 0;
   private tuck = false;
   private offPiste = false;
@@ -124,11 +126,15 @@ export class SkiPhysics {
   private weatherWindX = 0;
   private weatherWindZ = 0;
 
+  readonly surface: RidingSurface;
+
   constructor(
     private terrain: TerrainField,
     private park: TerrainParkSystem,
     private collisions: CollisionWorld
-  ) {}
+  ) {
+    this.surface = new RidingSurface(terrain);
+  }
 
   public setSkiJumpSystem(sj: SkiJumpSystem): void {
     this.skiJumps = sj;
@@ -137,6 +143,8 @@ export class SkiPhysics {
   public isOnJumpInrun(): boolean {
     return this.onJumpInrun !== null;
   }
+
+  get netLoad() { return this.collisions.net.load; }
 
   public getJumpInrunNormal(target = new THREE.Vector3()): THREE.Vector3 | null {
     if (!this.onJumpInrun || !this.skiJumps) return null;
@@ -303,7 +311,8 @@ export class SkiPhysics {
     const pLook = pts.length > 6 && turnCos > 0.88 ? p2 : p1;
 
     const pt=this.collisions.freePoint(p0[0],p0[2],this.terrain.meta.worldSize*.465);
-    this.pos.set(pt.x, this.terrain.getHeight(pt.x,pt.z), pt.z);
+    this.surface.update(6,0);
+    this.pos.set(pt.x, this.surface.getHeight(pt.x,pt.z), pt.z);
     const dx = pLook[0] - p0[0];
     const dz = pLook[2] - p0[2];
     this.headingRad = Math.atan2(-dx, -dz);
@@ -312,7 +321,7 @@ export class SkiPhysics {
     const fwdZ = -Math.cos(this.headingRad);
     this.vel.set(fwdX * 6.0, 0, fwdZ * 6.0);
 
-    this.startElevationM = this.terrain.getElevationMeters(this.pos.x, this.pos.z);
+    this.startElevationM = this.pos.y + this.terrain.meta.baseElev;
     this.totalDistanceM = 0;
     this.cruiseIndex = idx;
     this.cruisePhase = 0;
@@ -323,8 +332,9 @@ export class SkiPhysics {
   public spawnAtWorldPoint(x: number, z: number): void {
     const bound = this.terrain.meta.worldSize * 0.45;
     const {x:cx,z:cz} = this.collisions.freePoint(x,z,bound);
-    const cy = this.terrain.getHeight(cx, cz);
-    const n = this.terrain.getNormal(cx, cz, this.normalTmp, 4.0);
+    this.surface.update(5,0);
+    const cy = this.surface.getHeight(cx, cz);
+    const n = this.surface.getNormal(cx, cz, this.normalTmp, 4.0);
     // Steepest downhill vector lies along (n.x, n.z)
     const fallLen = Math.hypot(n.x, n.z);
     const dx = fallLen > 0.02 ? n.x / fallLen : -1;
@@ -340,7 +350,7 @@ export class SkiPhysics {
     const fwdX = -Math.sin(this.headingRad);
     const fwdZ = -Math.cos(this.headingRad);
     this.vel.set(fwdX * 5.0, 0, fwdZ * 5.0);
-    this.startElevationM = this.terrain.getElevationMeters(cx, cz);
+    this.startElevationM = cy + this.terrain.meta.baseElev;
     this.totalDistanceM = 0;
     this.resetMotion();
   }
@@ -358,6 +368,9 @@ export class SkiPhysics {
   }
 
   private resetMotion() {
+    this.accumulator = 0;
+    this.steering.reset();
+    this.collisions.net.reset();
     this.edgeAngle = 0;
     this.airborne = false;
     this.airTime = 0;
@@ -410,7 +423,7 @@ export class SkiPhysics {
     this.accumulator += THREE.MathUtils.clamp(dt,0,.05);
     while (this.accumulator >= h-1e-10) {
       this.previous.sample(this);
-      this.tick(h,input);
+      this.tick(h,input,this.steering.tick(input.analogSteer ?? 0));
       this.accumulator -= h;
     }
     this.render.sample(this, Math.max(0,this.accumulator/h),this.previous);
@@ -423,7 +436,8 @@ export class SkiPhysics {
     this.offPiste = offPiste;
   }
 
-  private tick(safeDt: number, input: ControlInput) {
+  private tick(safeDt: number, input: ControlInput, analogS: number) {
+    this.surface.update(Math.hypot(this.vel.x,this.vel.z),safeDt);
     this.lastSlopeChangeRate=0;
     this.landingImpact = Math.max(0, this.landingImpact - safeDt * 3.8);
     this.railCooldown = Math.max(0, this.railCooldown - safeDt);
@@ -439,11 +453,11 @@ export class SkiPhysics {
 
     if (this.wipedOut) {
       this.wipeoutTime += safeDt;
-      const n = this.terrain.getNormal(this.pos.x,this.pos.z,this.normalTmp);
+      const n = this.surface.getNormal(this.pos.x,this.pos.z,this.normalTmp);
       const recovered = this.fall.step(safeDt,n,this.vel);
       this.collisions.move(this.pos,this.vel,safeDt,.76,0);
       this.guardBoundary(safeDt);
-      this.pos.y = this.terrain.getHeight(this.pos.x, this.pos.z);
+      this.pos.y = this.surface.getHeight(this.pos.x, this.pos.z);
       if (recovered) {
         this.wipedOut = false;
         this.wipeoutTime = 0;
@@ -454,7 +468,6 @@ export class SkiPhysics {
 
     // Determine effective controls (supports keyboard + continuous analog mobile virtual joystick!)
     const keySteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
-    const analogS = input.analogSteer ?? 0;
     let steer = Math.abs(analogS) > 0.01 ? THREE.MathUtils.clamp(analogS, -1, 1) : keySteer;
     const analogT = input.analogThrottle ?? 0;
     let tucking = (input.tuck || analogT > 0.38) && !this.airborne;
@@ -523,10 +536,10 @@ export class SkiPhysics {
       }
     }
 
-    const groundH = this.terrain.getHeight(this.pos.x, this.pos.z);
+    const groundH = this.surface.getHeight(this.pos.x, this.pos.z);
     const hpState = this.park.queryHalfpipeWall(this.pos.x, this.pos.z, this.vel.x, this.vel.z);
     const inHalfpipeNow = Boolean(hpState?.inPipe);
-    const normal = this.terrain.getNormal(this.pos.x, this.pos.z, this.normalTmp, inHalfpipeNow ? 0.75 : 2.2);
+    const normal = this.surface.getNormal(this.pos.x, this.pos.z, this.normalTmp, inHalfpipeNow ? 0.75 : 2.2);
     const pisteMask = this.terrain.samplePisteMask(this.pos.x, this.pos.z);
     const onPiste = pisteMask > 0.12 || inHalfpipeNow;
     const rawPowder = inHalfpipeNow ? 0 : THREE.MathUtils.clamp(1.0 - pisteMask * 2.1, 0, 1);
@@ -567,7 +580,7 @@ export class SkiPhysics {
         this.vel.set(h.fx * nextSpeed, launchVy, h.fz * nextSpeed);
         this.onJumpInrun = null;
         this.jumpFlightHill = h;
-        this.flightLift = hillLift(this.terrain,h);
+        this.flightLift = hillLift(this.surface,h);
         this.jumpFlightDistM = 0;
         this.airborne = true;
         this.airTime = 0;
@@ -635,11 +648,13 @@ export class SkiPhysics {
         butter.start(isSki, this.butterChainCount, goofy, steer, this.edgeAngle,
           braking, tucking, Math.hypot(this.vel.x, this.vel.z), grade, isFreestyle);
       }
-      if (butter.active) {
+      const pressing = butter.active;
+      const landed = butter.step(safeDt,input.trick,Math.hypot(this.vel.x,this.vel.z),steer,braking,tucking);
+      if (pressing) {
         braking = steer = 0;
         tucking = false;
       }
-      if (butter.step(safeDt, input.trick)) {
+      if (landed) {
         if (butter.turns % 2) this.ridingSwitch = !this.ridingSwitch;
         this.butterChainCount++;
         this.awardTrick(butter.title(), `${butter.entry} · GROUND FREESTYLE`, butter.points());
@@ -815,13 +830,14 @@ export class SkiPhysics {
         this.headingRad = this.carve.step(safeDt,this.vel,normal,this.headingRad,isSki,
           steer,braking,tucking,pow,isFreestyle,butter.active,this.ridingSwitch);
         this.edgeAngle = THREE.MathUtils.clamp(this.carve.edgeRad / 1.06,-1,1);
+        if (horizSpeed>21 && this.park.kickers?.length) approachDrag(this.park.kickers,this.pos,this.vel,safeDt);
       }
 
       const nextX = this.pos.x + this.vel.x * safeDt;
       const nextZ = this.pos.z + this.vel.z * safeDt;
-      const nextGroundH = this.terrain.getHeight(nextX, nextZ);
+      const nextGroundH = this.surface.getHeight(nextX, nextZ);
       const terrainSlopeVy = (nextGroundH - groundH) / Math.max(0.001, safeDt);
-      this.lastSlopeChangeRate=surfaceLoad(this.terrain,this.pos.x,this.pos.z,groundH,this.vel.x,this.vel.z);
+      this.lastSlopeChangeRate=surfaceLoad(this.surface,this.pos.x,this.pos.z,groundH,this.vel.x,this.vel.z);
 
       // Check True World-Space Tabletop Kicker / Backcountry Lip & Olympic Halfpipe Wall Launch!
       const lipInfo = this.park.queryLipLaunch(this.pos.x, this.pos.z);
@@ -852,7 +868,7 @@ export class SkiPhysics {
         this.airStartY = this.pos.y;
         this.resetTrickAirState();
         this.vel.y = lipInfo.kicker && lipInfo.onLip
-          ? kickerPop(this.terrain,lipInfo.kicker,this.pos,this.vel,terrainSlopeVy,triggerJumpPower,safeDt)
+          ? kickerPop(this.surface,lipInfo.kicker,this.pos,this.vel,terrainSlopeVy,triggerJumpPower,safeDt)
           : terrainSlopeVy + triggerJumpPower;
       } else if (lipInfo.onLip && lipInfo.kicker && horizSpeed > 7.2) {
         const k = lipInfo.kicker;
@@ -863,7 +879,7 @@ export class SkiPhysics {
           this.airTime = 0;
           this.airStartY = this.pos.y;
           this.resetTrickAirState();
-          this.vel.y = kickerPop(this.terrain,k,this.pos,this.vel,terrainSlopeVy,0,safeDt);
+          this.vel.y = kickerPop(this.surface,k,this.pos,this.vel,terrainSlopeVy,0,safeDt);
         } else {
           this.vel.y = terrainSlopeVy;
         }
@@ -926,6 +942,9 @@ export class SkiPhysics {
       // High-speed direct tree/pylon crash -> Steep wipeout!
       this.startFall(colRes.impactSpeed);
       this.awardTrick('碰撞摔倒 WIPEOUT', '高速撞击障碍物', 0, true);
+    } else if (this.collisions.net.fallImpact && !this.autoCruise) {
+      this.startFall(this.collisions.net.fallImpact);
+      this.awardTrick('撞网摔倒 WIPEOUT', '高速撞上防护网', 0, true);
     } else if ((colRes.hitFence || colRes.hitSolid) && !this.airborne && Math.hypot(this.vel.x,this.vel.z)>1) {
       this.headingRad = Math.atan2(-this.vel.x,-this.vel.z)-this.carve.slip;
     }
@@ -967,7 +986,7 @@ export class SkiPhysics {
       this.vel.z *= dragMul;
     }
 
-    const newGroundH = this.terrain.getHeight(this.pos.x, this.pos.z);
+    const newGroundH = this.surface.getHeight(this.pos.x, this.pos.z);
     this.airHeight = Math.max(0, this.pos.y - newGroundH);
     if (this.airborne) {
       if (this.pos.y <= newGroundH) {
@@ -975,7 +994,7 @@ export class SkiPhysics {
         this.pos.y = newGroundH;
         this.airborne = false;
         this.halfpipeAir = false;
-        const landN = this.terrain.getNormal(this.pos.x,this.pos.z,this.normalTmp,.75);
+        const landN = this.surface.getNormal(this.pos.x,this.pos.z,this.normalTmp,.75);
         const normalSpeed = Math.max(0,-this.vel.dot(landN));
         this.landingImpact = THREE.MathUtils.smoothstep(normalSpeed, .35, 8.6);
 
@@ -1124,7 +1143,7 @@ export class SkiPhysics {
   }
 
   private buildTelemetry(braking: number, tucking: boolean, offPiste: boolean): SkiTelemetry {
-    const normal = this.terrain.getNormal(this.pos.x, this.pos.z, this.normalTmp);
+    const normal = this.surface.getNormal(this.pos.x, this.pos.z, this.normalTmp);
     const slopeDeg = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(normal.y, -1, 1)));
 
     // O(1) spatial-grid trail lookup (eliminates per-frame O(32 * N) brute-force scan!)

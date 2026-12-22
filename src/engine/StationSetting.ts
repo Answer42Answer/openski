@@ -20,12 +20,27 @@ export function stationSetting(terrain:TerrainField, transforms:THREE.Matrix4[],
     const scale=Math.hypot(m.elements[0],m.elements[2]);
     const floor=m.elements[13];
     const start=mantle.length, first=snowFaces.length;
-    terrain.aprons.add(m,terrain,mantle,snowFaces);
+    // Where two lines meet on a slope, taper the higher apron away from
+    // the lower platform. Apply this to the common render/contact vertices.
+    const neighbours=transforms.filter(t=>t.elements[13]<floor&&
+      Math.hypot(t.elements[12]-m.elements[12],t.elements[14]-m.elements[14])<43)
+      .map(t=>t.clone().invert().elements);
+    const clearance=(x:number,z:number)=>{
+      let distance=Infinity;
+      for(const e of neighbours){
+        const dx=Math.abs(x*e[0]+z*e[8]+e[12])-6.73;
+        const dz=Math.abs(x*e[2]+z*e[10]+e[14])-10.4;
+        distance=Math.min(distance,Math.max(dx,dz));
+      }
+      return THREE.MathUtils.smootherstep(distance,1.55,4.4);
+    };
+    terrain.aprons.add(m,terrain,mantle,snowFaces,neighbours.length?clearance:undefined);
     tread.add(m,mantle,snowFaces,start,first,i%2===1);
     joins.push({first:start/3,last:mantle.length/3});
     // Walk a closed rectangular contour. Roll the crest inwards so that
     // solid snow remains inside the rider's collision skin.
     const edge=mantle.length/3;
+    let depth=0;
     const slices=200;
     const profile=[[-.27,.83],[.01,.98],[.105,1],[.19,.88],[.32,.48],[.46,.15],[.63,.04],[.94,0]];
     for(let k=0;k<slices;k++) {
@@ -35,6 +50,7 @@ export function stationSetting(terrain:TerrainField, transforms:THREE.Matrix4[],
       const drift=.5+.24*Math.sin(t*5+offset)+.17*Math.sin(t*12+offset*7)+.09*Math.sin(t*29);
       point.set(x*6.72,0,z*10.24).applyMatrix4(m);
       const gap=floor+.29*scale-terrain.getBaseHeight(point.x,point.z);
+      depth=Math.max(depth,gap/scale);
       const lee=.52+.48*Math.cos(3*t+offset);
       const pile=.26+.74*drift+.26*lee+.09*Math.cos(61*t);
       // Keep the downhill public threshold clear for the packed approach.
@@ -62,6 +78,9 @@ export function stationSetting(terrain:TerrainField, transforms:THREE.Matrix4[],
       }
       for(const idx of unit.index!.array) faces.push(start+idx);
     };
+    // Extend the 12.71 m GLB plinth through the downhill apron only on
+    // steep sites. The overlap is hidden inside the existing stone base.
+    if(depth>12.35)box(0,-(depth+11.8)/2,0,13.37,depth-11,20.37,0x666966);
     const style=styles[i];
     const steel=0x505f65, snow=0xe4edf6, trim=0x23303b;
     const side=style%2 ? 1 : -1;

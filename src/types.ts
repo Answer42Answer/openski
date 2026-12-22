@@ -249,6 +249,10 @@ export interface TrailData {
 }
 
 export interface LiftData {
+  /** Whole loop counts, including both terminal turns. */
+  fleet?: { chairs: number; cabins: number; chairSeats: number; cabinSeats: number; provenance: 'sourced' | 'inferred' };
+  bubble?: boolean;
+  opened?: number;
   carriersPerSide?: number;
   ratedSpeed?: number;
   seats?: number;
@@ -343,7 +347,7 @@ export interface SkiTelemetry {
   effectiveStance: StanceMode;
 }
 
-export type LiftCategory = 'express_gondola' | 'mid_gondola' | 'express_chair' | 'fixed_chair' | 'magic_carpet';
+export type LiftCategory = 'mixed' | 'express_gondola' | 'mid_gondola' | 'express_chair' | 'fixed_chair' | 'magic_carpet';
 
 export interface LiftSpec {
   category: LiftCategory;
@@ -383,7 +387,7 @@ export interface LiftRideStatus {
   camView: 'inside' | 'outside';
 }
 
-/** Authentic real-world Jiangjunshan operating speed classification (Doppelmayr D-Line / fixed-grip / magic carpet) */
+/** Use published line data first, with simulated speeds for unclassified equipment. */
 export function getLiftSpec(lift: LiftData): LiftSpec {
   if (lift.type === 'magic_carpet') {
     return {
@@ -394,7 +398,14 @@ export function getLiftSpec(lift: LiftData): LiftSpec {
       detachable: false,
     };
   }
-  if (lift.osmType) {
+  if (lift.type === 'mixed' || lift.osmType === 'mixed_lift' || (lift.fleet?.chairs && lift.fleet.cabins)) {
+    const speedMs = lift.ratedSpeed ?? 5;
+    const tag = lift.fleet?.provenance === 'sourced'
+      ? lift.fleet.chairSeats + '人椅 / ' + lift.fleet.cabinSeats + '人厢' : '混合索道';
+    return { category: 'mixed', categoryLabel: tag, detachable: lift.detachable ?? true,
+      speedMs, shortTag: tag + (lift.ratedSpeed ? ' · ' : ' · 模拟 ') + speedMs + 'm/s' };
+  }
+  if (lift.osmType || lift.ratedSpeed) {
     const cabin = lift.type === 'gondola';
     const detachable = lift.detachable ?? cabin;
     const speedMs = lift.ratedSpeed ?? (detachable ? 5 : 2.3);

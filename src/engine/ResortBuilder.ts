@@ -25,12 +25,17 @@ import { createSoftDiscTexture } from './AtmosphereSystem';
 import { createAltayCityFacadeTextures } from './PBRTextures';
 import { carpetGeometry } from './CarpetGeometry';
 import { RouteCurve } from './RouteCurve';
-import { fitSupports, spaceStations, stationTurn } from './LiftSupports';
+import { configureLifts, LiftFleet } from './LiftFleet';
+import { LiftModels, detailTower, carrierWindow, chairParts } from './LiftModels';
+import { fitSupports, spaceStations } from './LiftSupports';
 import { Footprint } from './Footprint';
 import { TerrainTiles } from './TerrainTiles';
+import { PowderLayer } from './PowderLayer';
 import { InstanceDetail, liftProxy, modelParts } from './SceneDetail';
-import { foundation, ResortArchitecture, terminalFloor } from './Architecture';
+import { ResortArchitecture, terminalFloor } from './Architecture';
 import { JilinLandmarks } from './JilinLandmarks';
+import { Forecourts } from './Forecourts';
+import { ResortCentres } from './ResortCentres';
 import { JiangjunshanLandmarks } from './JiangjunshanLandmarks';
 import { assetUrl } from '../utils/assetUrl';
 import { loadGltfWithProgress } from '../utils/assetLoader';
@@ -43,12 +48,14 @@ export interface AnimatedLiftTrack {
   isGondola: boolean;
   isMagicCarpet: boolean;
   basePos: THREE.Vector3;
+  approach: THREE.Vector3;
   topPos: THREE.Vector3;
   curveUp: RouteCurve;
   curveDown: RouteCurve;
   length: number;
   speed: number;
-  cabins: { pos: THREE.Vector3; t: number; goingUp: boolean; swayPhase: number; instanceIdx: number }[];
+  fleet?: LiftFleet;
+  cabins: LiftFleet['carriers'];
 }
 
 export class ResortBuilder {
@@ -57,22 +64,20 @@ export class ResortBuilder {
   public trailHitMeshes: { mesh: THREE.Mesh; trail: TrailData }[] = [];
   private trailMaterials = new Map<string, THREE.MeshBasicMaterial>();
   public animatedLifts: AnimatedLiftTrack[] = [];
-  private readonly gondolas: THREE.Matrix4[] = [];
-  private readonly chairs: THREE.Matrix4[] = [];
   private forestSystem: ForestSystem | null = null;
   private readonly details: InstanceDetail[] = [];
   private readonly view = new THREE.Matrix4();
   private readonly frustum = new THREE.Frustum();
   private tiles!: TerrainTiles;
+  private powder?: PowderLayer;
   private readonly staticBatches: StaticVisibility[] = [];
   public detailRange = 1;
   private frameHeight={value:720};
   private stationDetails:StaticVisibility[]=[];
   private readonly architecture = new ResortArchitecture();
   get windowReflections(){ return this.architecture.reflections; }
-  private liftDummy = new THREE.Object3D();
-  private liftPosTmp = new THREE.Vector3();
-  private liftTanTmp = new THREE.Vector3();
+  readonly rideModels = new LiftModels();
+  readonly courts:Forecourts;
   private cityMaterial: THREE.MeshStandardMaterial | null = null;
   private nightLightsGroup = new THREE.Group();
   private flagUniforms = { uTime: { value: 0 } };
@@ -97,6 +102,7 @@ export class ResortBuilder {
     private mobilePerf = false,
     private treeCoverage = false
   ) {
+    this.courts=new Forecourts(terrain,collisions,mobilePerf,this.group,this.stationDetails);
     this.group.add(this.trailRibbonGroup);
     this.group.add(this.nightLightsGroup);
   }
@@ -132,7 +138,10 @@ export class ResortBuilder {
       preloadBotanicalAtlas(this.mobilePerf),
     ]);
 
-    resort = {...resort, lifts: spaceStations(resort.lifts)};
+    configureLifts(resort.lifts, resort.resort.name.includes('将军山'));
+    // Mixed carriers need a full cabin envelope for station spacing and terrain clearances.
+    const envelopes = resort.lifts.map(l => l.type === 'mixed' ? {...l, type: 'gondola'} : l);
+    resort = {...resort, lifts: spaceStations(envelopes)};
     this.currentResort = resort;
     this.currentFacilities = facilities ?? null;
     this.tiles = new TerrainTiles(this.terrain.mesh,this.terrain.pisteSurface);
@@ -142,9 +151,9 @@ export class ResortBuilder {
       this.jilin = new JilinLandmarks(this.terrain, this.collisions, !!resort.footprints[1363031691]);
       this.group.add(this.jilin.group);
     }
-    this.buildLifts(resort.lifts, gondolaGltf.scene, chairGltf.scene, pylonGltf.scene, terminalGltf.scene);
+    const pylons = this.buildLifts(resort.lifts, gondolaGltf.scene, chairGltf.scene, pylonGltf.scene, terminalGltf.scene);
     const chaletZones = this.buildLandmarks(
-      resort,
+      resort, city,
       summitGltf.scene,
       baseGltf.scene,
       chaletGltf.scene,
@@ -158,6 +167,10 @@ export class ResortBuilder {
     this.buildSignatureResortLandmarks(resort);
     this.buildAlpineRockOutcrops(resort.trails, resort.lifts);
     this.buildNightFloodlights(resort.trails);
+    this.terrain.cover?.banks.build(this.collisions.structures, pylons, this.facilityPlan!.floodlights,
+      this.forestSystem?.placement, this.park);
+    this.powder = new PowderLayer(this.terrain, this.mobilePerf);
+    this.tiles.mesh.add(this.powder.mesh);
     this.buildCannonSnowPlumes();
   }
 
@@ -181,12 +194,15 @@ export class ResortBuilder {
       footprints: this.currentResort?.footprints,
       resortName: this.currentResort?.resort.name,
       resortEn: this.currentResort?.resort.en,
+      resortLocation: this.currentResort?.resort.location,
       terrain: {
         getHeight: (x, z) => this.terrain.getBaseHeight(x, z),
         sampleSplat: (x, z) => this.terrain.sampleSplat(x, z),
         sampleWinterCover: (x, z) => this.terrain.sampleWinterCover(x, z),
         baseElev: this.terrain.meta.baseElev,
         valleyBuildingMaxElev: this.terrain.meta.valleyBuildingMaxElev,
+        originLat: this.terrain.meta.originLat,
+        originLon: this.terrain.meta.originLon,
       },
       facilities: this.currentFacilities,
       existingStructures: this.collisions.structures,
@@ -256,7 +272,7 @@ export class ResortBuilder {
     chairScene: THREE.Group,
     pylonScene: THREE.Group,
     terminalScene: THREE.Group
-  ): void {
+  ): THREE.Matrix4[] {
     // One atlas and one draw for both ends of every line. Keep surveyed names
     // and elevations legible when approaching either end.
     const faces: THREE.BufferGeometry[] = [];
@@ -278,14 +294,13 @@ export class ResortBuilder {
     const pylonPrims = modelParts(pylonScene);
     const gondolaPrims = modelParts(gondolaScene);
     const chairPrims = modelParts(chairScene);
-    for (const p of [...gondolaPrims, ...chairPrims]) {
-      const mat = p.mat as THREE.MeshStandardMaterial;
-      if (mat.name === 'OmegaGlass' || mat.name === 'OrangeBubble') {
-        mat.roughness = .14;
-        mat.metalness = .41;
-        if (mat.name === 'OrangeBubble') mat.name = 'OrangeBubbleGlass';
-      }
-    }
+    const gondolas: THREE.Matrix4[] = [];
+    const chairs = new Map<number, THREE.Matrix4[]>();
+    const glass = gondolaPrims.find(p => (p.mat as THREE.Material).name === 'OmegaGlass');
+    if (glass) glass.mat = carrierWindow(false);
+    if (!this.mobilePerf) pylonPrims.push(detailTower());
+    this.rideModels.build(gondolaPrims, this.mobilePerf);
+    this.group.add(this.rideModels.root);
 
     const termMatrices: THREE.Matrix4[] = [];
     const stationStyles:number[]=[];
@@ -293,8 +308,6 @@ export class ResortBuilder {
     const boarding:THREE.BufferGeometry[]=[];
     const pylonMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
-    let totalGondolas = 0;
-    let totalChairs = 0;
 
     const boardingRingGeo = new THREE.RingGeometry(4.2, 5.1, 32);
     boardingRingGeo.rotateX(-Math.PI / 2);
@@ -307,8 +320,9 @@ export class ResortBuilder {
       polygonOffsetFactor: -2,
     });
 
-    for (const lift of lifts) {
-      if (lift.pylons.length < 2) continue;
+    for (const envelope of lifts) {
+      if (envelope.pylons.length < 2) continue;
+      const lift = envelope.fleet?.chairs && envelope.fleet.cabins ? {...envelope, type: 'mixed'} : envelope;
       const spec = getLiftSpec(lift);
 
       const pStartRaw = lift.pylons[0];
@@ -335,7 +349,7 @@ export class ResortBuilder {
           detachable: spec.detachable,
           isGondola: false,
           isMagicCarpet: true,
-          basePos,
+          basePos, approach: curveUp.getPointAt(.06),
           topPos,
           curveUp,
           curveDown,
@@ -346,7 +360,7 @@ export class ResortBuilder {
         continue;
       }
 
-      const isGondola = lift.type === 'gondola';
+      const isGondola = envelope.type === 'gondola';
       const cableHeight = isGondola ? 14.0 : 12.2;
       const trackHalfW = isGondola ? 3.3 : 2.7;
       const stationScale = isGondola ? 1 : .82;
@@ -362,6 +376,8 @@ export class ResortBuilder {
 
       const upPts: THREE.Vector3[] = [];
       const downPts: THREE.Vector3[] = [];
+      const towers: THREE.Vector3[] = [];
+      const masts: THREE.Vector3[] = [];
 
       // Fit the station platforms and support wheels to the same cable as the moving cabins.
       const pFirst = pylons[0];
@@ -433,11 +449,13 @@ export class ResortBuilder {
           dummy.scale.set(trackHalfW / 3.25, cableHeight / 14.22, 1);
           dummy.updateMatrix();
           pylonMatrices.push(dummy.matrix.clone());
+          masts.push(new THREE.Vector3(cur[0],cur[1]+cableHeight,cur[2]));
           this.collisions.addCircle(cur[0], cur[2], 1.55, 'pylon');
         }
 
         const topY = gripHeight(i);
         upPts.push(new THREE.Vector3(cur[0] + right.x * trackHalfW, topY, cur[2] + right.z * trackHalfW));
+        if (i > 0 && i < pylons.length - 1) towers.push(upPts[upPts.length-1]);
         downPts.push(new THREE.Vector3(cur[0] - right.x * trackHalfW, topY, cur[2] - right.z * trackHalfW));
 
         if (i < pylons.length - 1) {
@@ -454,45 +472,33 @@ export class ResortBuilder {
         }
       }
 
-      // Keep the grip horizontal under each canopy, then climb towards the first sheave.
+      // Two level guides stop spline overshoot through the floor and canopy.
+      // Keep the last guide beyond the deck by the swept half-depth of the carrier.
       for (const line of [upPts, downPts]) {
-        for (const end of [line.length - 1, 0]) {
-          const next = end === 0 ? 1 : end - 1;
-          const a = line[end], b = line[next];
+        for (const start of [false,true]) {
+          const a = line[start ? 0 : line.length-1];
+          const b = line[start ? 1 : line.length-2];
           const run = Math.hypot(a.x - b.x, a.z - b.z);
-          if (run < 16) continue;
-          const guide = a.clone().lerp(b, 10.4 * stationScale / run);
-          guide.y = a.y;
-          line.splice(end === 0 ? 1 : end, 0, guide);
+          const clear = 10.4 * stationScale + 2.95;
+          if (run < clear + 1.5) continue;
+          const exit = a.clone().lerp(b, clear / run);
+          const guide = a.clone().lerp(b, (clear-1.04) / run);
+          guide.y = exit.y = a.y;
+          if(start)line.splice(1, 0, guide, exit);
+          else line.splice(line.length-1, 0, exit, guide);
         }
       }
       const curveUp = new RouteCurve(upPts);
       const curveDown = new RouteCurve(downPts.reverse());
 
-      const cableSegs = Math.min(280, Math.max(48, Math.ceil(lift.length / 11)));
-      for (const path of [curveUp,curveDown]) cables.push(haulRope(path,cableSegs));
+      const cableSegs = Math.max(48, Math.ceil(lift.length / (this.mobilePerf ? 9 : 5)));
+      for (const path of [curveUp,curveDown]) cables.push(haulRope(path,cableSegs,true));
 
-      // Register GPU-instanced moving gondolas & bubble chairlifts (drops ~2,100 draw calls down to 11!)
-      // Rated headway in seconds = seats per carrier / hourly throughput * 3600.
-      const spacing = lift.capacityHr && lift.seats && lift.ratedSpeed
-        ? 3600 * lift.seats * lift.ratedSpeed / lift.capacityHr : (isGondola ? 62 : 46);
-      const countPerSide = lift.carriersPerSide ?? Math.max(5, Math.min(28, Math.floor(lift.length / spacing)));
-      const cabins: AnimatedLiftTrack['cabins'] = [];
-
-      for (let c = 0; c < countPerSide; c++) {
-        for (const goingUp of [true, false]) {
-          const instanceIdx = isGondola ? totalGondolas++ : totalChairs++;
-          const initT = (c + (goingUp ? 0 : 0.5)) / countPerSide;
-          const initPos = (goingUp ? curveUp : curveDown).getPointAt(initT);
-          cabins.push({
-            pos: initPos,
-            t: initT,
-            goingUp,
-            swayPhase: Math.random() * Math.PI * 2,
-            instanceIdx,
-          });
-        }
-      }
+      const length = lift.publishedLength ?? Math.max(1, lift.length);
+      const chairStyle = ((lift.bubble ?? spec.detachable) ? 1 : 0) + (isGondola ? 2 : 0);
+      const batch = chairs.get(chairStyle) ?? [];
+      chairs.set(chairStyle,batch);
+      const fleet = new LiftFleet(lift, length, curveUp, curveDown, towers, gondolas, batch, masts);
 
       this.animatedLifts.push({
         lift,
@@ -501,13 +507,13 @@ export class ResortBuilder {
         detachable: spec.detachable,
         isGondola,
         isMagicCarpet: false,
-        basePos,
+        basePos, approach: curveUp.getPointAt(.06),
         topPos,
         curveUp,
         curveDown,
-        length: Math.max(100, lift.length),
+        length,
         speed: spec.speedMs,
-        cabins,
+        fleet, cabins: fleet.carriers,
       });
     }
 
@@ -520,6 +526,7 @@ export class ResortBuilder {
       this.staticBatches.push(new StaticVisibility(item,190));
       this.group.add(item);
     }
+    this.courts.stations=termMatrices;
     if(termMatrices.length) {
       for(const setting of stationSetting(this.terrain,termMatrices,stationStyles,!!rails)){
         // Suppress detailed ducts, snow lip and mat once the complete
@@ -537,18 +544,21 @@ export class ResortBuilder {
       this.staticBatches.push(new StaticVisibility(signs,110));
       this.group.add(signs);
     }
-    for (let i = 0; i < totalGondolas; i++) this.gondolas.push(new THREE.Matrix4());
-    for (let i = 0; i < totalChairs; i++) this.chairs.push(new THREE.Matrix4());
     const scale = this.mobilePerf ? .72 : 1;
     for (const [kind, parts, transforms, range, radius] of [
       ['station', termPrims, termMatrices, 530, 22],
       ['pylon', pylonPrims, pylonMatrices, 260, 18],
-      ['gondola', gondolaPrims, this.gondolas, 225, 8],
-      ['chair', chairPrims, this.chairs, 200, 7],
+      ['gondola', gondolaPrims, gondolas, 225, 8],
     ] as const) {
       if (transforms.length) {
         this.details.push(new InstanceDetail(this.group, parts, liftProxy(kind), transforms, range * scale, radius));
       }
+    }
+
+    for (const [style,transforms] of chairs) {
+      if (!transforms.length) continue;
+      const {parts,proxy}=chairParts(chairPrims,style>=2 ? 1.30 : .25,!!(style&1));
+      this.details.push(new InstanceDetail(this.group,parts,proxy,transforms,200*scale,7));
     }
 
     // High-visibility padded alpine foam impact mats wrapped around lift pylon bases (1 draw call!)
@@ -602,6 +612,7 @@ export class ResortBuilder {
     }
 
     this.updateCabins(0, 0);
+    return pylonMatrices;
   }
 
   private buildWindFlag(x: number, y: number, z: number, colorHex: number): void {
@@ -726,7 +737,7 @@ export class ResortBuilder {
   }
 
   private buildLandmarks(
-    resort: ResortData,
+    resort: ResortData, city: CityData,
     summitGltf: THREE.Group,
     baseGltf: THREE.Group,
     chaletGltf: THREE.Group,
@@ -764,18 +775,7 @@ export class ResortBuilder {
         if (this.isPointNearTrailOrLift(cx, cz, resort.trails, resort.lifts, 10.0)) continue;
         const plot = new Footprint('chalet',cx+3.5*Math.sin(yaw),cz+3.5*Math.cos(yaw),yaw,7.3,10.7,Infinity);
         if (this.collisions.structures.some(box => box.overlaps(plot,1.2))) continue;
-        const cy = foundation(this.terrain, cx, cz, yaw, 6, 7.6);
-        const ch = chaletGltf.clone(true);
-        ch.position.set(cx, cy, cz);
-        ch.rotation.y = yaw;
-        ch.traverse((c) => {
-          if ((c as THREE.Mesh).isMesh) {
-            c.castShadow = true;
-            c.receiveShadow = true;
-          }
-        });
-        this.group.add(ch);
-        this.collisions.addLodge(ch,12,8);
+        this.courts.lodge(chaletGltf,cx,cz,yaw,12,8);
         placedChalets.push([cx, cz]);
       }
     };
@@ -809,10 +809,12 @@ export class ResortBuilder {
     };
 
     if (isJiangjunshan) {
-      this.jjLandmarks = new JiangjunshanLandmarks(this.terrain, this.collisions, this.architecture, summitGltf, baseGltf, this.mobilePerf);
+      const centres = new ResortCentres(this.terrain, this.collisions, resort, city, this.mobilePerf,this.courts.sites);
+      this.jjLandmarks = new JiangjunshanLandmarks(this.terrain, this.collisions, this.architecture, centres, this.mobilePerf);
       const jjOccupied = this.jjLandmarks.build(
         resort,
-        (x, z, pad) => !this.isPointNearTrailOrLift(x, z, resort.trails, resort.lifts, pad),
+        (x, z, pad) => !this.isPointNearTrailOrLift(x, z, resort.trails, resort.lifts, pad) &&
+          !this.collisions.structures.some(box=>box.contains(x,z,pad+4)),
         findSafeLodgeSpot
       );
       this.group.add(this.jjLandmarks.group);
@@ -822,26 +824,15 @@ export class ResortBuilder {
     }
 
     for (const lm of resort.landmarks) {
-      if (isJiangjunshan && (lm.kind === 'summit_lodge' || lm.kind === 'base_lodge')) {
-        // Handled by photo-accurate JiangjunshanLandmarks (光明顶 4-building plaza, A区雪具大厅+起源地博物馆+热气球, B区露台玻璃大厅!)
+      if ((isJiangjunshan || this.jilin?.beidahu===false) && (lm.kind === 'summit_lodge' || lm.kind === 'base_lodge')) {
+        // The mapped halls and their inferred annexes were placed together above.
         continue;
       }
       if (lm.kind === 'summit_lodge') {
         // Position summit lounge cleanly on a safe panoramic terrace beside summit runs (never blocking trail starts!)
         const [lodgeX, lodgeZ] = findSafeLodgeSpot(lm.pos[0] - 8.5, lm.pos[2] - 26.0, 16.5);
-        const lodge = summitGltf.clone(true);
-        const ly = foundation(this.terrain, lodgeX, lodgeZ, .25, 15, 9.65);
-        lodge.position.set(lodgeX, ly, lodgeZ);
-        lodge.rotation.y = 0.25;
-        lodge.traverse((c) => {
-          if ((c as THREE.Mesh).isMesh) {
-            c.castShadow = true;
-            c.receiveShadow = true;
-          }
-        });
-        this.group.add(lodge);
+        this.courts.lodge(summitGltf,lodgeX,lodgeZ,.25,30,12,lm.name);
         placedChalets.push([lodgeX, lodgeZ]);
-        this.collisions.addLodge(lodge,30,12);
 
         spawnChaletVillage(lodgeX, lodgeZ, [[-28, -22, 0.55]]);
 
@@ -850,20 +841,9 @@ export class ResortBuilder {
         this.buildWindFlag(lodgeX - 18, this.terrain.getBaseHeight(lodgeX - 18, lodgeZ + 11), lodgeZ + 11, 0x161c26);
       } else if (lm.kind === 'base_lodge') {
         const [baseX, baseZ] = findSafeLodgeSpot(lm.pos[0], lm.pos[2], 26.0);
-        const lodge = baseGltf.clone(true);
         const mainYaw = lm.id === 'base_a' ? 0.35 : -0.8;
-        const ly = foundation(this.terrain, baseX, baseZ, mainYaw, 21.5, 12.5);
-        lodge.position.set(baseX, ly, baseZ);
-        lodge.rotation.y = mainYaw;
-        lodge.traverse((c) => {
-          if ((c as THREE.Mesh).isMesh) {
-            c.castShadow = true;
-            c.receiveShadow = true;
-          }
-        });
-        this.group.add(lodge);
+        this.courts.lodge(baseGltf,baseX,baseZ,mainYaw,43,18,lm.name);
         placedChalets.push([baseX, baseZ], [baseX-9, baseZ], [baseX+9, baseZ]);
-        this.collisions.addLodge(lodge,43,18);
 
         // Surrounding Alpine Resort Village Chalets (Ski School, Rental Center, Cafe, VIP Lounge)
         spawnChaletVillage(baseX, baseZ, [
@@ -909,19 +889,8 @@ export class ResortBuilder {
       const yaw = ((extraChaletsPlaced * 1.13) % (Math.PI * 2)) - Math.PI;
       const plot = new Footprint('chalet', cx + 3.5 * Math.sin(yaw), cz + 3.5 * Math.cos(yaw), yaw, 7.3, 10.7, Infinity);
       if (this.collisions.structures.some((box) => box.overlaps(plot, 3))) continue;
-      const ch = chaletGltf.clone(true);
-      const cy = foundation(this.terrain, cx, cz, yaw, 7.3, 10.7);
-      ch.position.set(cx, cy, cz);
-      ch.rotation.y = yaw;
-      ch.traverse((c) => {
-        if ((c as THREE.Mesh).isMesh) {
-          c.castShadow = true;
-          c.receiveShadow = true;
-        }
-      });
-      this.group.add(ch);
+      this.courts.lodge(chaletGltf,cx,cz,yaw,12,8);
       placedChalets.push([cx, cz]);
-      this.collisions.addLodge(ch, 16, 12);
       extraChaletsPlaced++;
     }
 
@@ -1282,6 +1251,7 @@ export class ResortBuilder {
       dummy.rotation.set(pitch,yaw,0,'YXZ');
       dummy.scale.set(width, relief, depth);
       dummy.updateMatrix();
+      this.terrain.cover?.banks.outcrop(dummy.matrix);
       if (attempts % 2 === 0) matricesA.push(dummy.matrix.clone());
       else matricesB.push(dummy.matrix.clone());
     }
@@ -1501,7 +1471,7 @@ export class ResortBuilder {
 
   public setNightFactor(nightFactor: number): void {
     this.architecture.setNightFactor(nightFactor);
-    if (this.jilin) this.jilin.glazing.emissiveIntensity = nightFactor * 2.6;
+    if (this.jilin) this.jilin.glazing.emissiveIntensity = .16 + nightFactor * 2.44;
     this.jjLandmarks?.setNightFactor(nightFactor);
     if (this.cityMaterial) {
       // Keep daylight/sunset buildings clean alpine architecture; glow warm golden windows dramatically at dusk & night!
@@ -1543,6 +1513,7 @@ export class ResortBuilder {
     this.architecture.reflections.focus(camera.position);
     this.mastDetail?.update(this.frustum,camera.position,height*camera.projectionMatrix.elements[5]*.5);
     this.tiles.update(camera.position, this.frustum, this.detailRange);
+    this.powder?.update(camera.position, this.tiles.mesh.visible);
     for(const batch of this.staticBatches){
       batch.update(this.frustum,camera.position);
       if(!this.mobilePerf)batch.refine(this.frustum,lightView,camera.position);
@@ -1607,68 +1578,7 @@ export class ResortBuilder {
     this.updateCabins(stepDt, elapsed);
   }
 
-  private updateCabins(stepDt: number, elapsed: number): void {
-    for (const track of this.animatedLifts) {
-      const dtNorm = (track.speed * stepDt) / track.length;
-      const instList = track.isGondola ? this.gondolas : this.chairs;
-      // chairlift_pro.glb seat & rider skis face local -Z, so add PI to align seat forward with travel tangent!
-      const yawOffset = track.isGondola ? 0 : Math.PI;
-      for (const cab of track.cabins) {
-        cab.t += dtNorm;
-        const curve = cab.goingUp ? track.curveUp : track.curveDown;
-        if (cab.t < 1) {
-          curve.frameAt(cab.t, this.liftPosTmp, this.liftTanTmp);
-        } else {
-          const reverse = cab.goingUp ? track.curveDown : track.curveUp;
-          const end = curve.points.length-1;
-          const a = curve.points[end], b = reverse.points[0];
-          const arc = Math.max(.001, Math.PI*.5*a.distanceTo(b));
-          // Detachable cabins detach from the haul rope and slow at the platform.
-          const duration = arc/track.length * (track.detachable ? 2.1 : 1);
-          if (cab.t >= 1+duration) {
-            cab.t -= 1+duration;
-            cab.goingUp = !cab.goingUp;
-            reverse.frameAt(cab.t, this.liftPosTmp, this.liftTanTmp);
-          } else {
-            stationTurn(a,b,curve.points[end-1],(cab.t-1)/duration,this.liftPosTmp,this.liftTanTmp);
-          }
-        }
-        cab.pos.copy(this.liftPosTmp);
-
-        this.liftDummy.position.copy(this.liftPosTmp);
-        this.liftDummy.rotation.set(
-          0,
-          Math.atan2(this.liftTanTmp.x, this.liftTanTmp.z) + yawOffset,
-          Math.sin(elapsed * 1.3 + cab.swayPhase) * 0.032
-        );
-        this.liftDummy.scale.setScalar(1);
-        this.liftDummy.updateMatrix();
-
-        instList[cab.instanceIdx].copy(this.liftDummy.matrix);
-      }
-    }
-  }
-
-  /** Lock cabin #0 of the player's active lift to exact rideT so station accel/decel & speedup are 100% silky-smooth! */
-  public syncPlayerCabin(track: AnimatedLiftTrack, t: number, elapsed: number): void {
-    if (track.isMagicCarpet || track.cabins.length === 0) return;
-    const cab = track.cabins[0];
-    cab.goingUp = true;
-    cab.t = t;
-    track.curveUp.frameAt(t, this.liftPosTmp, this.liftTanTmp);
-    cab.pos.copy(this.liftPosTmp);
-
-    const yawOffset = track.isGondola ? 0 : Math.PI;
-    this.liftDummy.position.copy(this.liftPosTmp);
-    this.liftDummy.rotation.set(
-      0,
-      Math.atan2(this.liftTanTmp.x, this.liftTanTmp.z) + yawOffset,
-      Math.sin(elapsed * 1.3 + cab.swayPhase) * 0.032
-    );
-    this.liftDummy.scale.setScalar(1);
-    this.liftDummy.updateMatrix();
-
-    const instList = track.isGondola ? this.gondolas : this.chairs;
-    instList[cab.instanceIdx].copy(this.liftDummy.matrix);
+  private updateCabins(dt: number, elapsed: number): void {
+    for (let i=0; i<this.animatedLifts.length; i++) this.animatedLifts[i].fleet?.advance(dt, elapsed);
   }
 }

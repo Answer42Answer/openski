@@ -1,4 +1,7 @@
+import {verifyFloat} from './verify_float.mjs';
 import assert from 'node:assert/strict';
+import {verifyNet} from './verify_net.mjs';
+import {verifyFeel,verifyDescent} from './verify_feel.mjs';
 import {readFileSync} from 'node:fs';
 import * as THREE from 'three';
 
@@ -54,6 +57,8 @@ export async function verifyCarve(load,rider,checkBoots) {
     return p;
   }
 
+  verifyNet(field,ChaseCamera);
+
   // Use the same input sample at common 30 Hz boundaries and measure the
   // actual rendered camera, including the intermediate 120 Hz states.
   function run(style,hz,motion) {
@@ -76,15 +81,16 @@ export async function verifyCarve(load,rider,checkBoots) {
       unweighted ||= p.carve.load<.65;
     }
     assert.ok(unweighted);
-    if(motion)assert.ok(peak>=3 && peak<=6 && wide>60);
+    if(motion)assert.ok(peak>.4 && peak<=2.7*motion && wide>55+6*motion && wide<=62);
     else assert.ok(peak===0 && wide===55);
     return p.pos.clone();
   }
 
   for(const style of ['ski','snowboard']){
-    const ref=run(style,120,.7);
-    for(const hz of [30,60])assert.ok(run(style,hz,.7).distanceTo(ref)<.0001);
+    const ref=run(style,120,.35);
+    for(const hz of [30,60])assert.ok(run(style,hz,.35).distanceTo(ref)<.0001);
     assert.ok(run(style,60,0).distanceTo(ref)<.0001);
+    assert.ok(run(style,60,1).distanceTo(ref)<.0001);
     for(const tuck of [true,false]){
       const p=field(18,style);
       let sum=0;
@@ -93,7 +99,7 @@ export async function verifyCarve(load,rider,checkBoots) {
         if(i>=900)sum+=t.speedKmh;
       }
       const kmh=sum/300;
-      assert.ok(tuck ? kmh>=85&&kmh<=105 : kmh>=35&&kmh<=60,style+' speed '+kmh);
+      assert.ok(tuck ? kmh>=95&&kmh<=110 : kmh>=55&&kmh<=75,style+' speed '+kmh);
     }
   }
 
@@ -111,10 +117,14 @@ export async function verifyCarve(load,rider,checkBoots) {
 
   for(const style of ['ski','snowboard']){
     for(const grade of [8,9,10]){
+      const idle=field(grade,style);
+      for(let i=0;i<25*60;i++) idle.step(1/60,{});
+      const relaxed=3.6*Math.hypot(idle.vel.x,idle.vel.z);
+      assert.ok(relaxed>=60 && relaxed<=80,style+' relaxed '+grade+'° '+relaxed);
       const turns=slalom(field(grade,style),false,60,40);
       const tuck=slalom(field(grade,style),true,60,25);
-      assert.ok(turns.mean>=30 && turns.mean<=45,style+' linked '+grade+'° '+turns.mean);
-      assert.ok(tuck.mean>=70 && tuck.peak<=85,style+' tuck '+grade+'° '+tuck.mean);
+      assert.ok(turns.mean>=55 && turns.mean<=75,style+' linked '+grade+'° '+turns.mean);
+      assert.ok(tuck.mean>=95 && tuck.peak<=110,style+' tuck '+grade+'° '+tuck.mean);
     }
     for(const grade of [0,9]){
       const coast=field(grade,style), arc=field(grade,style);
@@ -194,6 +204,7 @@ export async function verifyCarve(load,rider,checkBoots) {
     const rig=rider.exposureRig;
     const at=name=>rig.stanceGroup.worldToLocal(rig.bones[name].getWorldPosition(new THREE.Vector3()));
     let toe=0,heel=0;
+    const plants=new Set();
     for(let i=-60;i<480;i++){
       const keys={analogSteer:i<0?0:.8*Math.sin(1.6*i/60)};
       const t=p.step(1/60,keys);
@@ -211,6 +222,14 @@ export async function verifyCarve(load,rider,checkBoots) {
       if(ski){
         const width=rig.skiR.position.clone().sub(rig.skiL.position);
         assert.ok(Math.abs(Math.hypot(width.x,width.y)-.30)<.003,'parallel track width');
+        assert.ok(Math.abs(width.z)<.136,'inside ski lead');
+        const plant=rider.polePlant;
+        if(plant.remaining>.22 && plant.remaining<.286){
+          const pole=plant.side>0?rig.poleR:rig.poleL;
+          const tip=pole.localToWorld(new THREE.Vector3(0,-1.18,0));
+          assert.ok(Math.abs(tip.y-p.terrain.getHeight(tip.x,tip.z))<.012,'pole touch');
+          plants.add(plant.side);
+        }
         const l=at('LeftLeg'), r=at('RightLeg');
         assert.ok(Math.abs(l.x-rig.skiL.position.x)<.04 && Math.abs(r.x-rig.skiR.position.x)<.04,'knees over boots at '+i);
         const left=l.sub(at('LeftFoot')), right=r.sub(at('RightFoot'));
@@ -223,7 +242,8 @@ export async function verifyCarve(load,rider,checkBoots) {
         else heel=Math.max(heel,drive);
       }
     }
-    if(!ski)assert.ok(toe>heel+.09,'knees drive into toe edge');
+    if(ski)assert.equal(plants.size,2,'plant on both sides');
+    else assert.ok(toe>heel+.09,'knees drive into toe edge');
   }
 
   // Gravity acting across the track changes the force direction.
@@ -313,23 +333,37 @@ export async function verifyCarve(load,rider,checkBoots) {
   const graded=gradeRun(TerrainField,g,trails);
   const gold=trails.find(t=>t.name==='金光大道');
   const start=.12;
+  function spawn(style){
+    const ride=new SkiPhysics(graded,new TerrainParkSystem(graded),new CollisionWorld());
+    ride.style=style;
+    ride.spawnOnTrail(gold,start);
+    return ride;
+  }
+  await verifyFloat(load,spawn,gold,rider,ChaseCamera);
+  verifyDescent(spawn,rider,ChaseCamera,checkBoots);
+  verifyFeel(field,spawn,rider,ChaseCamera);
   for(const tuck of [false,true]){
     let reference;
     for(const hz of [120,60,30]){
-      const ride=new SkiPhysics(graded,new TerrainParkSystem(graded),new CollisionWorld());
-      ride.style=tuck?'ski':'snowboard';
-      ride.spawnOnTrail(gold,start);
+      const ride=spawn(tuck?'ski':'snowboard');
       const {peak,distance}=slalom(ride,tuck,hz,tuck?25:20);
-      assert.ok(tuck ? peak>=70&&peak<=85 : distance>=175&&distance<=210,
+      assert.ok(tuck ? peak>=95&&peak<=110 : distance>=300&&distance<=390,
         '金光大道 '+hz+' Hz '+distance+' m, '+peak+' km/h');
       reference??=ride.pos.clone();
       assert.ok(ride.pos.distanceTo(reference)<.01*distance);
     }
   }
-  graded.mesh.geometry.dispose();
-  graded.mesh.material.dispose();
-  graded.shaderUniforms.uTrailFlowMap.value.dispose();
-
+  // Also sample the stick at frame end, one frame later at each rate.
+  for(const style of ['ski','snowboard']){
+    let reference;
+    for(const hz of [120,60,30]){
+      const p=spawn(style);
+      let t;
+      for(let i=1;i<=20*hz;i++) t=p.step(1/hz,{analogSteer:.8*Math.sin(1.6*i/hz)});
+      reference??=p.pos.clone();
+      assert.ok(p.pos.distanceTo(reference)<.01*t.distanceM);
+    }
+  }
   const park=new TerrainParkSystem(g), jump=new SkiJumpSystem(g);
   jump.build(trails);
   const p=new SkiPhysics(g,park,new CollisionWorld());
@@ -353,6 +387,9 @@ export async function verifyCarve(load,rider,checkBoots) {
   for(let i=0;i<600;i++)p.step(1/30,{});
   assert.ok(p.cruiseIndex>12 && p.autoCruise && !p.wipedOut);
   g.heightOverride=(x,z,h)=>park.getWorldHeight(x,z,h);
+  // Repeat the original park trajectories over the graded DEM and
+  // real bank masks. A broad support filter must preserve the lip.
+  graded.setHeightOverride(g.heightOverride);
   for(const tr of trails.filter(t=>t.name.includes('PARK')||t.name.includes('公园'))){
     const curve=new THREE.CatmullRomCurve3(tr.points.map(v=>new THREE.Vector3(...v)));
     for(const u of [.2,.54]){
@@ -362,21 +399,32 @@ export async function verifyCarve(load,rider,checkBoots) {
       const k={cx:pt.x,cz:pt.z,fx:tan.x,fz:tan.z,rx:-tan.z,rz:tan.x,peakHeight:u===.2?3.5:3.9,
         approachLen:15.5,tableLen:9,landingLen:16,width:11,skirtW:5.5,lipAngleRad:.42,kind:'park_kicker'};
       park.kickers=[k];
-      for(const speed of [14,17,20]){
-        p.spawnAtWorldPoint(pt.x-17*k.fx,pt.z-17*k.fz);
-        p.headingRad=Math.atan2(-k.fx,-k.fz);
-        p.vel.copy(tan).multiplyScalar(speed);
+      graded.cover.banks.build([],[],[],undefined,park);
+      const overSnow=new SkiPhysics(graded,park,new CollisionWorld());
+      overSnow.style='ski';
+      for(const s of [-12,-.1,0,.1,9,18]){
+        const x=k.cx+s*k.fx,z=k.cz+s*k.fz;
+        assert.ok(Math.abs(overSnow.surface.getHeight(x,z)-graded.getHeight(x,z))<.001);
+      }
+      for(const ride of [p,overSnow])for(const speed of [14,17,20,24,28,30]){
+        ride.spawnAtWorldPoint(pt.x-17*k.fx,pt.z-17*k.fz);
+        ride.headingRad=Math.atan2(-k.fx,-k.fz);
+        ride.vel.copy(tan).multiplyScalar(speed);
         let air=false;
         for(let i=0;i<600;i++){
-          p.step(1/120,{tuck:speed>=20});
-          if(air&&!p.airborne)break;
-          air ||= p.airborne;
+          ride.step(1/120,{tuck:speed>=20});
+          if(air&&!ride.airborne)break;
+          air ||= ride.airborne;
         }
-        const run=(p.pos.x-k.cx)*k.fx+(p.pos.z-k.cz)*k.fz;
-        assert.ok(air && !p.airborne && run>=k.tableLen && run<k.tableLen+k.landingLen,tr.name+' landing '+run);
+        const run=(ride.pos.x-k.cx)*k.fx+(ride.pos.z-k.cz)*k.fz;
+        assert.ok(air && !ride.airborne && run>=k.tableLen && run<k.tableLen+k.landingLen,tr.name+' landing '+run);
       }
     }
   }
+  graded.mesh.geometry.dispose();
+  graded.mesh.material.dispose();
+  graded.shaderUniforms.uTrailFlowMap.value.dispose();
+
   // The same analytic cross-section used by TerrainParkSystem. Enter
   // the right transition, clear the coping and come down on the wall.
   park.kickers=[];

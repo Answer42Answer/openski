@@ -52,6 +52,7 @@ export const BGM_TRACKS: BgmTrackMeta[] = [
 export class AlpineAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  public get effectsBus() { return this.masterGain; }
   private carveGain: GainNode | null = null;
   private carveFilter: BiquadFilterNode | null = null;
   private powderGain: GainNode | null = null;

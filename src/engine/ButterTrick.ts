@@ -20,7 +20,8 @@ const bsLabels = boardLabels.map(name => 'BS ' + name);
 
 /** Ground trick with its own snow-relative vertical degree of freedom.
  * Angles in radians. Positive rate is in the selected turn direction.
- * Keep the odometer unwrapped even as the rig transfers a half turn to stance. */
+ * Yaw stays unwrapped. Only a release, a requested reversal or running
+ * out of glide selects a stopping angle. */
 export class ButterTrick {
   phase: Phase = 'idle';
   variant: Variant = 0;
@@ -41,7 +42,19 @@ export class ButterTrick {
   private frontside = true;
   private neutral: Sign = -1;
   private armed = true;
-  private released = false;
+  // Half-turns already linked count toward the score in either direction.
+  support: Sign = 1;
+  private linked = 0;
+  private signed = 0;
+  private reverse = false;
+  private minimum = 2;
+  private target = 0;
+  private spinStart = SETUP;
+  private transfer = 0;
+  get contactEnd() {
+    return this.transfer ? smoothstep(Math.abs(this.transfer-.26),0,.26) : 1;
+  }
+  private nextEnd: Variant = 0;
   private elapsed = 0;
   private carry = 0;
   private impulse = 0;
@@ -98,8 +111,12 @@ export class ButterTrick {
     this.phase = 'setup';
     this.startYaw = this.yaw;
     this.approach = 2.1;
-    this.released = false;
-    this.turns = speed < 3.8 ? 0 : 3;
+    this.support = this.dir;
+    this.linked = this.signed = this.turns = this.transfer = 0;
+    this.minimum = brake > .25 ? 1 : 2;
+    this.target = speed < 3.8 ? 0 : Infinity;
+    this.spinStart = SETUP;
+    this.reverse = false;
     this.edge = Math.abs(edge);
     this.grade = clamp(grade, -.6, .6);
     const catchEdge = -edge * this.dir;
@@ -109,71 +126,111 @@ export class ButterTrick {
   }
 
   /** Returns true only on the landing tick. */
-  step(dt: number, held: boolean) {
+  step(dt: number, held: boolean, speed = Infinity, steer = 0, brake = 0, tuck = false) {
     this.glide = 1;
     this.cooldown = Math.max(0, this.cooldown - dt);
-    if (!held) this.armed = true;
-    if (!this.active) return false;
-    if (!held && !this.released) {
-      this.released = true;
-      // Leave room for a controlled edge catch. A turn already inside
-      // that stopping distance is no longer reachable without a snap.
-      if (this.turns) {
-        this.turns = clamp(Math.ceil((this.angle + .132*this.rate) / HALF), 1, 3);
-        // A late decision must start the transfer from the current pose.
-        if (this.turns < 3) this.approach = Math.min(2.1, this.turns*HALF - this.angle);
+    if (!this.active) {
+      if (!held) this.armed = true;
+      return false;
+    }
+    this.armed = !held;
+    if (this.target && this.phase !== 'release') {
+      const opposite = held && steer*this.dir < -.4 && this.elapsed > SETUP;
+      if (this.target === Infinity && (!held || speed<3.1 || opposite)) {
+        this.catchEdge(opposite && speed>=3.8);
+      } else if (opposite && speed>=3.8) {
+        this.reverse = true;
+      }
+      if (held && this.variant<2 && this.elapsed>.30 && !this.transfer) {
+        const end = brake>.25 ? 1 : tuck ? 0 : this.variant;
+        if (end!==this.variant) {
+          this.nextEnd = end;
+          this.transfer = STEP;
+        }
       }
     }
     this.carry += Math.min(dt, .05);
     while (this.carry + 1e-10 >= STEP) {
       this.carry -= STEP;
       if (this.tick()) {
-        this.yaw = this.startYaw + this.dir * this.turns * HALF;
+        this.yaw = this.startYaw + (this.signed+this.dir*(this.turns-this.linked))*HALF;
         this.idle();
-        this.cooldown = .16;
+        this.cooldown = .10;
         return true;
       }
     }
     return false;
   }
 
+  private catchEdge(reverse: boolean) {
+    this.reverse = reverse;
+    // The next half turn must leave enough arc to dissipate the live spin.
+    const reachable = Math.ceil((this.angle + .16*this.rate)/HALF);
+    const halves = Math.max(reverse ? 1 : this.minimum,reachable);
+    this.target = halves*HALF;
+    this.turns = this.linked+halves;
+    this.approach = Math.min(2.1,this.target-this.angle);
+  }
+
+  private link() {
+    this.signed += this.dir*(this.turns-this.linked);
+    this.linked = this.turns;
+    this.minimum = 1;
+    this.dir = this.dir===1 ? -1 : 1;
+    this.frontside = !this.frontside;
+    this.target = Infinity;
+    this.reverse = false;
+    this.angle = this.rate = 0;
+    this.spinStart = this.elapsed;
+  }
+
   private tick() {
     this.elapsed += STEP;
     const t = this.elapsed;
-    const spin = t - SETUP;
+    const spin = t - this.spinStart;
     if (spin >= 0 && this.phase === 'setup') this.phase = 'spin';
-    const target = this.turns * HALF;
-    if (spin > 0 && target) {
-      const remaining = target - this.angle;
+    if (spin > 0 && this.target) {
+      const remaining = this.target - this.angle;
       const v = this.rate;
-      // The shoulder impulse integrates to the chosen angular momentum.
-      // Snow drag slows the slide. Brake from the live stopping distance,
-      // tapering the torque over the last few degrees.
       const pulse = smoothstep(spin, 0, IMPULSE) - smoothstep(spin - STEP, 0, IMPULSE);
+      // Replace the energy lost to snow friction with body torque through
+      // the press. No half-turn boundary enters the running dynamics.
       const drag = this.hop > 0 ? .04 : this.friction + .025 * v;
-      const catchLoad = 1 - smoothstep(remaining, .094 * v, .132 * v);
-      const brake = (.5 + .12 * (1 - smoothstep(remaining, 0, .13))) * v*v / Math.max(remaining, .00001);
-      this.rate = Math.max(0, v + pulse * this.impulse - STEP * (drag + catchLoad * (brake - drag)));
-      this.angle = Math.min(target, this.angle + STEP * (v + this.rate) * .5);
-      this.localYaw = this.dir * this.angle;
-      this.yaw = this.startYaw + this.localYaw;
+      const drive = smoothstep(spin,.16,.35)*(drag+2*(this.impulse-.12-v));
+      const catchLoad = 1 - smoothstep(remaining, .094*v, .132*v);
+      const brake = (.5 + .12*(1-smoothstep(remaining,0,.13)))*v*v/Math.max(remaining,.00001);
+      this.rate = Math.max(0,v+pulse*this.impulse+STEP*((drive-drag)*(1-catchLoad)-catchLoad*brake));
+      this.angle = Math.min(this.target,this.angle+STEP*(v+this.rate)*.5);
+      this.localYaw = this.signed*HALF+this.dir*this.angle;
+      this.yaw = this.startYaw+this.localYaw;
     }
-
-    const left = target - this.angle;
-    const release = target ? 1 - smoothstep(left, 0, Math.min(1.38,this.approach)) : smoothstep(t, .54, .86);
+    const left = this.target-this.angle;
+    const release = this.reverse ? 0 : this.target ? 1-smoothstep(left,0,Math.min(1.38,this.approach))
+      : smoothstep(t,.54,.86);
     if (release > 0) this.phase = 'release';
     const wind = smoothstep(t, 0, .095);
     const unwind = smoothstep(t, .095, .315);
     const press = smoothstep(t, .02, .26) * (1 - release);
-    this.progress = .19 * smoothstep(t, 0, SETUP) + .61 * (target ? this.angle / (3 * HALF)
-      : smoothstep(t, SETUP, .54));
-    this.progress += (1 - this.progress) * release;
-    this.switchBlend = this.turns % 2 ? 1 - smoothstep(left, .12, this.approach) : 0;
-    this.shoulder = this.dir * (-.34 * wind + .79 * unwind) * (1 - release);
-    this.look = this.dir * smoothstep(t, .055, .23) * (1 - smoothstep(release, .05, .9));
-    this.pivot = smoothstep(t, .06, .28) * (target ? smoothstep(left, .02, this.approach) : 1 - release);
+    const travelled = this.linked*HALF+this.angle;
+    const progress = this.target ? travelled/(2*HALF+travelled) : smoothstep(t,SETUP,.54);
+    this.progress = MathUtils.lerp(.19*smoothstep(t,0,SETUP)+.66*progress,1,release);
+    this.switchBlend = !this.reverse && this.turns%2 ? 1-smoothstep(left,.12,this.approach) : 0;
+    const lead = this.reverse ? smoothstep(left,0,1.55) : this.linked ? smoothstep(spin,0,.21) : 1;
+    // Recoil and spot as the free end sweeps across the fall line.
+    const coil = smoothstep(travelled,HALF,2*HALF)*Math.sin(this.angle);
+    this.shoulder = this.dir * (-.34*wind+.79*unwind-.15*coil)*(1-release)*lead;
+    this.look = this.dir * smoothstep(t, .055, .23) * (1 - smoothstep(release, .05, .9))*lead;
+    this.pivot = smoothstep(t,.06,.28)*(this.target && !this.reverse ? smoothstep(left,.02,this.approach) : 1-release);
     this.absorb = 4 * release * (1 - release);
     this.load = press;
+    if (this.transfer) {
+      // Roll the pressure through centre without interrupting the rotation.
+      const weight = this.contactEnd;
+      this.load *= weight;
+      this.pivot *= weight;
+      if (this.transfer>=.26) this.variant = this.nextEnd;
+      this.transfer = this.transfer>=.52 ? 0 : this.transfer+STEP;
+    }
 
     if (this.variant === 3) {
       if (!this.popSpeed && t >= .275) {
@@ -191,9 +248,13 @@ export class ButterTrick {
     if (!this.hop) {
       const skid = Math.abs(Math.sin(this.angle));
       const coil = this.variant === 3 && !this.popSpeed ? .21 : 0;
-      this.glide *= Math.exp(-STEP * press * (.047 + .23 * skid + .06 * this.edge + coil));
+      this.glide *= Math.exp(-STEP * press * (.039 + .18 * skid + .06 * this.edge + coil));
     }
-    return target ? left < .00001 : t >= .86;
+    if (!this.target) return t>=.86;
+    if (left>=.00001) return false;
+    if (!this.reverse) return true;
+    this.link();
+    return false;
   }
 
   get label() {
@@ -204,7 +265,8 @@ export class ButterTrick {
     const i = this.variant;
     const move = this.ski ? `${skiNames[i]} ${this.dir > 0 ? '左转' : '右转'} ${skiMoves[i]}`
       : `${boardNames[i]} ${this.frontside ? 'FS' : 'BS'} ${boardMoves[i]}`;
-    return this.turns ? `${move} ${180 * this.turns}°` : move;
+    const link = this.linked ? ' LINK' : '';
+    return this.turns ? `${move}${link} ${180 * this.turns}°` : move;
   }
 
   points() {

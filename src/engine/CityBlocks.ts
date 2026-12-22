@@ -40,6 +40,12 @@ const surveyPlan = new WeakMap<Building,Section[]>();
 export function altayWings(list:Building[],ground:Ground){
   const result:Building[]=[];
   for(const b of list){
+    // Inferred low-rise building beyond Zone B. The old 27.4 m extrusion
+    // showed only a row of windows above the ridge. Preserve the mapped plan.
+    if(b[0]===-387.5&&b[2]===2689.2&&b[4]===27.4){
+      result.push([b[0],b[1],b[2],b[3],7.2,b[5],b[6]]);
+      continue;
+    }
     const footprint=campus.find(p=>p.east===b[0]&&p.north===-b[2]);
     if(!footprint){result.push(b);continue;}
     for(const axis of footprint.wings){
@@ -102,7 +108,8 @@ export function cityMasses(buildings:Building[],ground?:Ground) {
       const seed=Math.sin(X*1.731+Z*3.98)*4312.71;
       const choice=seed-Math.floor(seed);
       const gable=cap===undefined&&!wings && h<18.5 && W<28 && choice<.88;
-      const rise=cap??(gable?Math.min(3.4,W*(.19+choice*.13)):.32);
+      // Keep even the plant-room cap inside the city's 2.1 m roof allowance.
+      const rise=Math.min(y+h+2.1-bottom-height,cap??(gable?W*(.19+choice*.13):.32));
       const overhang=gable?.92:.41;
       roofs.push([X,bottom+height-.02,Z,width+overhang,rise,depth+overhang,angle]);
       pitch.push(gable?choice+.01:cap&&cap>.85?.65+.21*choice:0);

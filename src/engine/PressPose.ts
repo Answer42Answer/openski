@@ -17,6 +17,7 @@ export class PressPose {
   readonly bindings = new BoardBindings();
   readonly patch = new THREE.Vector3();
   private readonly ik = new BoardLeg();
+  private readonly vertical = new THREE.Vector3(0,1,0);
   private readonly a = new THREE.Vector3();
   private readonly b = new THREE.Vector3();
   private readonly joint = new THREE.Vector3();
@@ -41,7 +42,7 @@ export class PressPose {
     const b = inp.butter;
     const weight = inp.buttering;
     const tail = inp.butterVariant === 1;
-    const dir = inp.butterDir ?? 1;
+    const dir = b?.support ?? inp.butterDir ?? 1;
     const active = b?.active ?? (weight > 0);
     this.finished = this.active && !active;
     this.active = active;
@@ -71,7 +72,7 @@ export class PressPose {
       this.left.set(weight, tail, carve*(1-.5*edge), 1+share, press);
       this.right.set(weight, tail, carve*(1+.5*edge), 1-share, press);
     }
-    this.contactZ = (tail ? 1 : -1) * (board ? .405 : .34);
+    this.contactZ = (tail ? 1 : -1)*.53*(b?.contactEnd ?? 1);
     return this.upperBody;
   }
 
@@ -110,11 +111,11 @@ export class PressPose {
     const w = this.upperBody;
     const hip = this.joint.setFromMatrixPosition(rig.bones.Hips.matrixWorld)
       .applyMatrix4(this.inverse.copy(rig.stanceGroup.matrixWorld).invert());
-    body.z = THREE.MathUtils.lerp(body.z-slide, (tail ? .34 : -.34)-hip.z, w);
+    body.z = THREE.MathUtils.lerp(body.z-slide, (tail ? .347 : -.347)-hip.z, w);
     body.y = THREE.MathUtils.lerp(body.y,.825-hip.y,w)-.065*this.absorb;
     // The base centre rides above the supporting edge when rolled.
     body.x = THREE.MathUtils.lerp(body.x, (body.y+hip.y-.032)*Math.tan(hipAngle)-hip.x
-      + .112*Math.sin(bank), balance*(1-w));
+      + .145*Math.sin(bank), balance*(1-w));
     if (tripod) {
       body.x = THREE.MathUtils.lerp(body.x, -.052-hip.x, w);
       body.y = THREE.MathUtils.lerp(body.y, .568-hip.y, w);
@@ -132,14 +133,19 @@ export class PressPose {
     this.ik.place(LeftArm,LeftForeArm,LeftHand,rig.stanceGroup,delta.x,delta.y,delta.z);
   }
 
+  runnerOrigins(l: THREE.Vector3,r: THREE.Vector3,yawL: number,yawR: number) {
+    l.sub(this.a.copy(this.left.sole).applyAxisAngle(this.vertical,yawL));
+    r.sub(this.b.copy(this.right.sole).applyAxisAngle(this.vertical,yawR));
+  }
+
   placeSkis(rig: Legs, l: THREE.Vector3, r: THREE.Vector3, tail: boolean, scissor: boolean, dir: number) {
     const w = this.upperBody;
     const midZ = (l.z + r.z)*.5;
     const midY = (l.y + r.y)*.5;
-    const stagger = (scissor ? -.182 : tail ? .105 : -.092)*dir;
+    const stagger = (scissor ? -.182 : tail ? .16 : -.115)*dir;
     const level = THREE.MathUtils.smoothstep(w,0,.45);
-    this.a.set(0, (midY-l.y)*level, (midZ-l.z+stagger)*w);
-    this.b.set(0, (midY-r.y)*level, (midZ-r.z-stagger)*w);
+    this.a.set((-.15-l.x)*w, (midY-l.y)*level+this.left.sole.y-.03, (midZ-l.z+stagger)*w);
+    this.b.set((.15-r.x)*w, (midY-r.y)*level+this.right.sole.y-.03, (midZ-r.z-stagger)*w);
     const shift = rig.bodyYawGroup.position;
     // The parallel stance has already moved the pelvis. The measured
     // soles include that translation, so solve only the additional reach.

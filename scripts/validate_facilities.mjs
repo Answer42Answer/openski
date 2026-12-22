@@ -1,13 +1,18 @@
 #!/usr/bin/env node
 /**
- * Validates PisteEdges, FacilityRules, NightLighting, and optional facilities.json
- * across all resorts in public/data/resorts/<id>/.
+ * Validates PisteEdges, regional fencing_profiles.json, FacilityRules / NetPlanner,
+ * NightLighting, and per-resort facilities.json across all resorts in public/data/resorts/<id>/.
  *
- * Prints per-resort:
- *  - B-net length per km of groomed run (m/km) and % of total run edge length
- *  - B-net share by hazard reason (dropoff, outside-bend, tower, building, merge, queue)
- *  - Night floodlight mast count and provenance
- *  - Count of any facility placement inside any run (must be 0)
+ * Reports per resort:
+ *  - Regional fencing profile & provenance (rider-reported / inferred, never surveyed)
+ *  - Target band (min–max %) vs actual fenced share (%) overall, Left side %, Right side %, Raw edge %
+ *  - B-net / A-net / C-net lengths (m), net-mounted discs & SLOW banners, orange pads, floodlights
+ *  - Run crossings & inside-run placements (must be 0)
+ *
+ * Fails if:
+ *  - Any resort misses its profile target range by > 5 percentage points
+ *  - Any net crosses a run or any facility placement stands inside any run
+ *  - Any GB/T 43701-2024 B-net/A-net geometry or schema invariant is violated
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer as offlineServer } from 'node:http';
@@ -15,8 +20,20 @@ import path from 'node:path';
 import { gunzipSync, inflateSync } from 'node:zlib';
 import { createServer } from 'vite';
 
-const VALID_REASONS = new Set(['dropoff', 'outside-bend', 'tower', 'building', 'merge', 'queue']);
-const VALID_PROVENANCE = new Set(['surveyed', 'sourced', 'inferred']);
+const VALID_REASONS = new Set([
+  'run-edge',
+  'dropoff',
+  'steep-side',
+  'outside-bend',
+  'tower',
+  'building',
+  'merge',
+  'queue',
+  'carpet',
+  'closure',
+]);
+const VALID_PROVENANCE = new Set(['surveyed', 'sourced', 'rider-reported', 'inferred']);
+const VALID_FENCING_PROVENANCE = new Set(['rider-reported', 'inferred']);
 
 /** Minimal pure-Node 8-bit RGB/RGBA PNG decoder using built-in zlib.inflateSync */
 function decodePngRgba(buf) {
@@ -84,7 +101,69 @@ function decodePngRgba(buf) {
   return { width, height, data: rgba };
 }
 
-function loadResortTerrain(resortDir, resortId) {
+function segmentsCross2D(ax, az, bx, bz, cx, cz, dx, dz) {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const cdx = dx - cx;
+  const cdz = dz - cz;
+  const denom = abx * cdz - abz * cdx;
+  if (Math.abs(denom) < 1e-8) return false;
+  const acx = cx - ax;
+  const acz = cz - az;
+  const t = (acx * cdz - acz * cdx) / denom;
+  const u = (acx * abz - acz * abx) / denom;
+  return t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0;
+}
+
+function buildTrailCrossGrid(trails) {
+  const cellSize = 48;
+  const cells = new Map();
+  for (const tr of trails) {
+    const pts = tr.points;
+    for (let i = 1; i < pts.length; i++) {
+      const ax = pts[i - 1][0];
+      const az = pts[i - 1][2];
+      const bx = pts[i][0];
+      const bz = pts[i][2];
+      if (Math.hypot(bx - ax, bz - az) < 0.05) continue;
+      const seg = { trail: tr.name, ax, az, bx, bz };
+      const minX = Math.floor(Math.min(ax, bx) / cellSize);
+      const maxX = Math.floor(Math.max(ax, bx) / cellSize);
+      const minZ = Math.floor(Math.min(az, bz) / cellSize);
+      const maxZ = Math.floor(Math.max(az, bz) / cellSize);
+      for (let cx = minX; cx <= maxX; cx++) {
+        for (let cz = minZ; cz <= maxZ; cz++) {
+          const k = cx * 65536 + cz;
+          let list = cells.get(k);
+          if (!list) {
+            list = [];
+            cells.set(k, list);
+          }
+          list.push(seg);
+        }
+      }
+    }
+  }
+  return (ax, az, bx, bz) => {
+    const minX = Math.floor(Math.min(ax, bx) / cellSize);
+    const maxX = Math.floor(Math.max(ax, bx) / cellSize);
+    const minZ = Math.floor(Math.min(az, bz) / cellSize);
+    const maxZ = Math.floor(Math.max(az, bz) / cellSize);
+    for (let cx = minX; cx <= maxX; cx++) {
+      for (let cz = minZ; cz <= maxZ; cz++) {
+        const list = cells.get(cx * 65536 + cz);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          if (segmentsCross2D(ax, az, bx, bz, s.ax, s.az, s.bx, s.bz)) return s.trail;
+        }
+      }
+    }
+    return null;
+  };
+}
+
+function loadResortTerrain(resortDir) {
   const meta = JSON.parse(readFileSync(path.join(resortDir, 'terrain_meta.json'), 'utf8'));
   const hmBuf = readFileSync(path.join(resortDir, 'heightmap.bin'));
   const u16 = new Uint16Array(hmBuf.buffer, hmBuf.byteOffset, hmBuf.byteLength / 2);
@@ -140,6 +219,8 @@ function loadResortTerrain(resortDir, resortId) {
     meta,
     baseElev: meta.baseElev,
     valleyBuildingMaxElev: meta.valleyBuildingMaxElev,
+    originLat: meta.originLat,
+    originLon: meta.originLon,
     getHeight(x, z) {
       const u = clamp(((x + half) / ws) * (gs - 1), 0, gs - 1.001);
       const v = clamp(((z + half) / ws) * (gs - 1), 0, gs - 1.001);
@@ -191,7 +272,33 @@ function loadResortTerrain(resortDir, resortId) {
   };
 }
 
-function validateFacilitiesJsonSchema(resortId, fac, trails) {
+function validateFencingProfilesData() {
+  const errors = [];
+  const data = JSON.parse(readFileSync(path.resolve('src/engine/fencing_profiles.json'), 'utf8'));
+  if (data.version !== 1) errors.push('fencing_profiles.json version must be 1');
+  for (const pid of ['xinjiang', 'songhuahu', 'mainland_other', 'japan']) {
+    const p = data.profiles?.[pid];
+    if (!p) {
+      errors.push(`fencing_profiles.json missing profile '${pid}'`);
+      continue;
+    }
+    if (!VALID_FENCING_PROVENANCE.has(p.provenance)) {
+      errors.push(`fencing_profiles.json profile '${pid}' provenance '${p.provenance}' must be rider-reported or inferred (never surveyed)`);
+    }
+    if (!(p.targetMinPct >= 0 && p.targetMaxPct <= 100 && p.targetMinPct < p.targetMaxPct)) {
+      errors.push(`fencing_profiles.json profile '${pid}' invalid target band`);
+    }
+  }
+  const hw = data.hardware;
+  if (!hw || hw.bNet.overlapM < 1.5) errors.push('fencing_profiles.json bNet.overlapM must be >= 1.5 m');
+  if (!hw || hw.bNet.netHeightAboveSnowM < 2.0) errors.push('fencing_profiles.json bNet.netHeightAboveSnowM must be >= 2.0 m');
+  if (!hw || hw.bNet.bottomGapM < 0.02 || hw.bNet.bottomGapM > 0.05) errors.push('fencing_profiles.json bNet.bottomGapM must be 2–5 cm');
+  if (!hw || hw.aNet.heightAboveSnowM < 2.5) errors.push('fencing_profiles.json aNet.heightAboveSnowM must be >= 2.5 m');
+  if (!hw || hw.aNet.behindBNetM < 1.4 || hw.aNet.behindBNetM > 1.6) errors.push('fencing_profiles.json aNet.behindBNetM must be ~1.5 m');
+  return errors;
+}
+
+function validateFacilitiesJsonSchema(resortId, rawText, fac, trails) {
   const errors = [];
   if (fac.version !== 1) errors.push(`${resortId}: facilities.json version must be 1`);
   if (fac.resortId !== resortId) errors.push(`${resortId}: facilities.json resortId '${fac.resortId}' != '${resortId}'`);
@@ -208,6 +315,11 @@ function validateFacilitiesJsonSchema(resortId, fac, trails) {
     }
   }
 
+  // Never cite Koktokay's ambiguous "5000" net quantity as metres
+  if (resortId === 'koktokay' && /\b5,?000\s*(?:m\b|米|metres|meters)/i.test(rawText)) {
+    errors.push(`${resortId}: must not cite ambiguous net quantity '5000' as metres`);
+  }
+
   const matchKey = (k) => {
     const lk = String(k).trim().toLowerCase();
     return trails.some(
@@ -218,6 +330,18 @@ function validateFacilitiesJsonSchema(resortId, fac, trails) {
         (t.osmWays ? t.osmWays.some((w) => String(w) === lk || `tr_${w}` === lk) : false)
     );
   };
+
+  if (fac.fencing) {
+    if (fac.fencing.provenance && !VALID_FENCING_PROVENANCE.has(fac.fencing.provenance)) {
+      errors.push(`${resortId}: fencing.provenance '${fac.fencing.provenance}' must be 'rider-reported' or 'inferred', never 'surveyed'`);
+    }
+    for (const ov of fac.fencing.runOverrides ?? []) {
+      if (!matchKey(ov.trail)) errors.push(`${resortId}: fencing.runOverrides trail '${ov.trail}' not found in resort_data.json`);
+      if (ov.provenance && !VALID_FENCING_PROVENANCE.has(ov.provenance)) {
+        errors.push(`${resortId}: fencing.runOverrides provenance '${ov.provenance}' must be 'rider-reported' or 'inferred'`);
+      }
+    }
+  }
 
   if (!fac.nightSkiing || typeof fac.nightSkiing.enabled !== 'boolean') {
     errors.push(`${resortId}: missing nightSkiing.enabled`);
@@ -261,6 +385,7 @@ try {
   const { PisteEdges } = await server.ssrLoadModule('/src/engine/PisteEdges.ts');
   const { planResortFacilities } = await server.ssrLoadModule('/src/engine/FacilityRules.ts');
 
+  const failures = [...validateFencingProfilesData()];
   const resortsRoot = path.resolve('public/data/resorts');
   const filterArg = process.argv[2];
   const resortIds = readdirSync(resortsRoot)
@@ -268,7 +393,6 @@ try {
     .filter((d) => (!filterArg ? true : d === filterArg || d.includes(filterArg)))
     .sort();
 
-  const failures = [];
   const rows = [];
 
   for (const id of resortIds) {
@@ -280,16 +404,18 @@ try {
     const cityPath = path.join(dir, 'city_data.json');
     const city = existsSync(cityPath) ? JSON.parse(readFileSync(cityPath, 'utf8')) : { buildings: [] };
     const facPath = path.join(dir, 'facilities.json');
-    const facilities = existsSync(facPath) ? JSON.parse(readFileSync(facPath, 'utf8')) : null;
-
-    if (facilities) {
-      failures.push(...validateFacilitiesJsonSchema(id, facilities, rd.trails));
+    let facilities = null;
+    if (existsSync(facPath)) {
+      const rawFac = readFileSync(facPath, 'utf8');
+      facilities = JSON.parse(rawFac);
+      failures.push(...validateFacilitiesJsonSchema(id, rawFac, facilities, rd.trails));
     }
 
-    const terrain = loadResortTerrain(dir, id);
+    const terrain = loadResortTerrain(dir);
     const edges = new PisteEdges(rd.trails, { terrain });
+    const crossesAnyTrail = buildTrailCrossGrid(rd.trails);
 
-    // Check major groomed trails have visible width variation and valid positive widths
+    // Verify PisteEdges positive valid widths
     for (const tr of rd.trails) {
       const samples = edges.samples(tr.id);
       for (const s of samples) {
@@ -321,8 +447,10 @@ try {
       landmarks: rd.landmarks,
       footprints: rd.footprints,
       cityBuildings: city.buildings,
+      resortId: id,
       resortName: rd.resort?.name,
       resortEn: rd.resort?.en,
+      resortLocation: rd.resort?.location,
       terrain,
       facilities,
     });
@@ -331,49 +459,131 @@ try {
       failures.push(`${id}: resort without facilities.json must have 0 lamps and nightProvenance='inferred'`);
     }
 
-    // Check every facility placement against PisteEdges.clearance (must be >= 0: outside all runs!)
+    // Check every facility placement against PisteEdges.clearance AND 2D trail crossings (must be 0!)
     let insideRunCount = 0;
-    const insideExamples = [];
+    let crossingCount = 0;
+    const badExamples = [];
     const checkOutside = (kind, x, z) => {
       const cl = edges.clearance(x, z);
       if (cl < -1e-4) {
         insideRunCount++;
-        if (insideExamples.length < 5) {
-          insideExamples.push(`${kind}@(${x.toFixed(1)},${z.toFixed(1)}) clr=${cl.toFixed(2)}m`);
+        if (badExamples.length < 5) {
+          badExamples.push(`${kind}@(${x.toFixed(1)},${z.toFixed(1)}) clr=${cl.toFixed(2)}m`);
+        }
+      }
+    };
+    const checkSegment = (kind, ax, az, bx, bz) => {
+      for (const f of [0.25, 0.5, 0.75]) {
+        checkOutside(`${kind}-mid`, ax + (bx - ax) * f, az + (bz - az) * f);
+      }
+      const crossedTrail = crossesAnyTrail(ax, az, bx, bz);
+      if (crossedTrail) {
+        crossingCount++;
+        if (badExamples.length < 5) {
+          badExamples.push(`${kind}-crosses-${crossedTrail}`);
         }
       }
     };
 
+    let minBNetOff = Infinity;
+    let maxBNetOff = -Infinity;
+    let overlapIssues = 0;
+    let specIssues = 0;
+
     for (const net of plan.nets) {
       if (!VALID_REASONS.has(net.reason)) {
-        failures.push(`${id}: net on ${net.trailId} missing valid reason ('${net.reason}')`);
+        failures.push(`${id}: net on ${net.trailId} invalid reason '${net.reason}'`);
       }
-      if (net.length < 39.0) {
-        failures.push(`${id}: net on ${net.trailId} shorter than 40 m (${net.length.toFixed(1)} m)`);
-      }
-      for (const sec of [...net.sections, ...net.secondRow]) {
+
+      for (let si = 0; si < net.sections.length; si++) {
+        const sec = net.sections[si];
+        if (sec.heightM < 2.0 - 1e-4 || sec.bottomGapM < 0.02 - 1e-4 || sec.bottomGapM > 0.05 + 1e-4) {
+          specIssues++;
+        }
+        if (si > 0) {
+          const prev = net.sections[si - 1];
+          const overlap = prev.endDist - sec.startDist;
+          if (overlap < 1.48) overlapIssues++;
+          // Verify uphill section (prev) stands strictly on the run side relative to downhill section (sec)
+          const dnStart = sec.points[0];
+          let bestPerpX = prev.points[prev.points.length - 1].x;
+          let bestPerpZ = prev.points[prev.points.length - 1].z;
+          let bestHx = prev.points[prev.points.length - 1].hx;
+          let bestHz = prev.points[prev.points.length - 1].hz;
+          let bestD2 = Infinity;
+          for (let k = 1; k < prev.points.length; k++) {
+            const pa = prev.points[k - 1];
+            const pb = prev.points[k];
+            const abx = pb.x - pa.x;
+            const abz = pb.z - pa.z;
+            const ab2 = Math.max(1e-6, abx * abx + abz * abz);
+            const t = Math.max(0, Math.min(1, ((dnStart.x - pa.x) * abx + (dnStart.z - pa.z) * abz) / ab2));
+            const cx = pa.x + abx * t;
+            const cz = pa.z + abz * t;
+            const d2 = (dnStart.x - cx) ** 2 + (dnStart.z - cz) ** 2;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestPerpX = cx;
+              bestPerpZ = cz;
+              const hx = pa.hx + (pb.hx - pa.hx) * t;
+              const hz = pa.hz + (pb.hz - pa.hz) * t;
+              const hl = Math.hypot(hx, hz) || 1;
+              bestHx = hx / hl;
+              bestHz = hz / hl;
+            }
+          }
+          const hazardDot = (dnStart.x - bestPerpX) * bestHx + (dnStart.z - bestPerpZ) * bestHz;
+          if (hazardDot < 0.04) overlapIssues++;
+        }
+
         for (let i = 0; i < sec.points.length; i++) {
           const p = sec.points[i];
-          checkOutside('net', p.x, p.z);
-          checkOutside('net-pole', p.poleX, p.poleZ);
+          if (p.offsetFromEdge < minBNetOff) minBNetOff = p.offsetFromEdge;
+          if (p.offsetFromEdge > maxBNetOff) maxBNetOff = p.offsetFromEdge;
+          checkOutside('b-net', p.x, p.z);
+          checkOutside('b-pole', p.poleX, p.poleZ);
           if (i > 0) {
             const q = sec.points[i - 1];
-            checkOutside('net-mid', (p.x + q.x) * 0.5, (p.z + q.z) * 0.5);
+            const bay = Math.hypot(p.x - q.x, p.z - q.z);
+            if (bay < 1.4 || bay > 2.3) specIssues++;
+            checkSegment('b-net', q.x, q.z, p.x, p.z);
+          }
+        }
+      }
+
+      for (const aSec of net.secondRow) {
+        if (aSec.heightM < 2.5 - 1e-4) specIssues++;
+        for (let i = 0; i < aSec.points.length; i++) {
+          const p = aSec.points[i];
+          checkOutside('a-net', p.x, p.z);
+          checkOutside('a-post', p.poleX, p.poleZ);
+          if (i > 0) {
+            const q = aSec.points[i - 1];
+            const aBay = Math.hypot(p.x - q.x, p.z - q.z);
+            if (aBay < 1.8 || aBay > 3.2) specIssues++;
+            checkSegment('a-net', q.x, q.z, p.x, p.z);
           }
         }
       }
     }
 
-    for (const ep of plan.edgePoles) checkOutside('edge-pole', ep.x, ep.z);
-    for (const tp of plan.towerPads) checkOutside('tower-pad', tp.x, tp.z);
-    for (const ql of plan.queueLanes) {
-      for (const bar of ql.barriers) {
-        for (let i = 0; i < bar.length; i++) {
-          checkOutside('queue-post', bar[i].x, bar[i].z);
-          if (i > 0) checkOutside('queue-mid', (bar[i].x + bar[i - 1].x) * 0.5, (bar[i].z + bar[i - 1].z) * 0.5);
+    for (const cn of plan.cNets) {
+      for (const sec of cn.sections) {
+        for (let i = 0; i < sec.points.length; i++) {
+          const p = sec.points[i];
+          checkOutside(`c-${cn.kind}`, p.x, p.z);
+          checkOutside(`c-${cn.kind}-pole`, p.poleX, p.poleZ);
+          if (i > 0) {
+            const q = sec.points[i - 1];
+            checkSegment(`c-${cn.kind}`, q.x, q.z, p.x, p.z);
+          }
         }
       }
     }
+
+    for (const nd of plan.netDiscs) checkOutside('net-disc', nd.x, nd.z);
+    for (const ep of plan.edgePoles) checkOutside('edge-pole', ep.x, ep.z);
+    for (const tp of plan.towerPads) checkOutside('tower-pad', tp.x, tp.z);
     for (const sb of plan.slowBanners) checkOutside('slow-banner', sb.x, sb.z);
     for (const mb of plan.mapBoards) checkOutside('map-board', mb.x, mb.z);
     for (const sg of plan.snowGuns) {
@@ -385,79 +595,112 @@ try {
     }
     for (const lm of plan.floodlights) checkOutside('floodlight-mast', lm.x, lm.z);
 
-    if (insideRunCount > 0) {
-      failures.push(`${id}: ${insideRunCount} placements inside a run (${insideExamples.join(', ')})`);
+    if (insideRunCount > 0 || crossingCount > 0) {
+      failures.push(
+        `${id}: ${insideRunCount} inside-run + ${crossingCount} trail-crossing placements (${badExamples.join(', ')})`
+      );
+    }
+    if (overlapIssues > 0) {
+      failures.push(`${id}: ${overlapIssues} B-net section overlap issues (must be >= 1.5 m with uphill on run side)`);
+    }
+    if (specIssues > 0) {
+      failures.push(`${id}: ${specIssues} GB/T 43701-2024 net height/gap/spacing spec issues`);
     }
 
-    const runKm = Math.max(0.001, plan.totalGroomedRunLengthM / 1000);
-    const netPerKm = plan.totalNetLengthM / runKm;
-    const edgeSharePct =
-      plan.totalRunEdgeLengthM > 0 ? (100 * plan.totalNetLengthM) / plan.totalRunEdgeLengthM : 0;
-
-    if ((id === 'jl_songhuahu' || id === 'jp_niseko') && edgeSharePct > 25.0) {
-      failures.push(`${id}: B-net covers ${edgeSharePct.toFixed(1)}% of run edges (must be <= 25%)`);
+    const st = plan.fencingStats;
+    if (!VALID_FENCING_PROVENANCE.has(st.provenance)) {
+      failures.push(`${id}: fencing provenance '${st.provenance}' must be rider-reported or inferred`);
     }
-    if (edgeSharePct > 35.0) {
-      failures.push(`${id}: excessive B-net coverage ${edgeSharePct.toFixed(1)}% (> 35%)`);
+    if (st.bNetLengthM >= 400 && maxBNetOff - minBNetOff < 0.30) {
+      failures.push(
+        `${id}: B-net offset lacks organic wavy variation (min=${minBNetOff.toFixed(2)}m, max=${maxBNetOff.toFixed(2)}m)`
+      );
     }
 
-    const reasonShares = {};
-    for (const r of VALID_REASONS) {
-      reasonShares[r] = plan.totalNetLengthM > 0 ? (100 * plan.netByReasonM[r]) / plan.totalNetLengthM : 0;
+    // Fail if resort misses its regional fencing profile target range by > 5 percentage points!
+    if (st.totalOuterEdgeLengthM >= 60) {
+      if (st.fencedSharePct < st.targetMinPct - 5.0 || st.fencedSharePct > st.targetMaxPct + 5.0) {
+        failures.push(
+          `${id} (${st.profileId}): fenced share ${st.fencedSharePct.toFixed(1)}% (L:${st.leftFencedSharePct.toFixed(1)}% R:${st.rightFencedSharePct.toFixed(1)}%) misses profile ${st.targetMinPct}–${st.targetMaxPct}% by > 5 points`
+        );
+      }
     }
 
     rows.push({
       id,
-      runKm,
-      netPerKm,
-      edgeSharePct,
-      reasonShares,
-      netTotalM: plan.totalNetLengthM,
+      profileId: st.profileId,
+      prov: st.provenance,
+      band: `${st.targetMinPct}-${st.targetMaxPct}%`,
+      runKm: st.totalGroomedRunLengthM / 1000,
+      fencedPct: st.fencedSharePct,
+      leftPct: st.leftFencedSharePct,
+      rightPct: st.rightFencedSharePct,
+      rawPct: st.rawEdgeFencedSharePct,
+      bNetM: st.bNetLengthM,
+      aNetM: st.aNetLengthM,
+      cNetM: st.cNetLengthM,
+      netSigns: `${st.netMountedDiscCount}d/${st.netMountedSlowCount}s`,
+      pads: `${plan.floodlights.length}/${plan.snowGuns.length}/${plan.towerPads.length}/${plan.snowGuns.length}`,
       lamps: plan.floodlights.length,
-      nightProv: plan.nightProvenance,
-      insideRunCount,
+      bad: insideRunCount + crossingCount,
     });
   }
 
   console.log(
     [
-      'Resort ID'.padEnd(24),
-      'Run km'.padStart(7),
-      'Net m/km'.padStart(9),
-      'Edge %'.padStart(7),
-      'Reason Share (drop / bend / twr / bldg / mrg / que)'.padEnd(52),
-      'Lamps'.padStart(14),
-      'InRun'.padStart(6),
+      'Resort ID'.padEnd(22),
+      'Profile'.padEnd(14),
+      'Prov'.padEnd(14),
+      'Band'.padStart(7),
+      'Run km'.padStart(6),
+      'Fence%'.padStart(7),
+      'Left%'.padStart(6),
+      'Right%'.padStart(6),
+      'Raw%'.padStart(6),
+      'B/A/C Net (m)'.padStart(20),
+      'NetSign'.padStart(8),
+      'Lamps'.padStart(5),
+      'Cross'.padStart(5),
     ].join(' | ')
   );
-  console.log('-'.repeat(134));
+  console.log('-'.repeat(156));
 
   for (const r of rows) {
-    const rs = r.reasonShares;
-    const reasonStr =
-      r.netTotalM > 0
-        ? `drop:${rs.dropoff.toFixed(0).padStart(2)}% bend:${rs['outside-bend'].toFixed(0).padStart(2)}% twr:${rs.tower.toFixed(0).padStart(2)}% bld:${rs.building.toFixed(0).padStart(2)}% mrg:${rs.merge.toFixed(0).padStart(2)}% que:${rs.queue.toFixed(0).padStart(2)}%`
-        : 'none (gentle / open)'.padEnd(52);
-    const lampStr = `${String(r.lamps).padStart(3)} (${r.nightProv})`;
+    const netStr = `${Math.round(r.bNetM)}/${Math.round(r.aNetM)}/${Math.round(r.cNetM)}`;
     console.log(
       [
-        r.id.padEnd(24),
-        r.runKm.toFixed(1).padStart(7),
-        r.netPerKm.toFixed(0).padStart(9),
-        `${r.edgeSharePct.toFixed(1)}%`.padStart(7),
-        reasonStr.padEnd(52),
-        lampStr.padStart(14),
-        String(r.insideRunCount).padStart(6),
+        r.id.padEnd(22),
+        r.profileId.padEnd(14),
+        r.prov.padEnd(14),
+        r.band.padStart(7),
+        r.runKm.toFixed(1).padStart(6),
+        `${r.fencedPct.toFixed(1)}%`.padStart(7),
+        `${r.leftPct.toFixed(1)}%`.padStart(6),
+        `${r.rightPct.toFixed(1)}%`.padStart(6),
+        `${r.rawPct.toFixed(1)}%`.padStart(6),
+        netStr.padStart(20),
+        r.netSigns.padStart(8),
+        String(r.lamps).padStart(5),
+        String(r.bad).padStart(5),
       ].join(' | ')
     );
   }
 
-  console.log('-'.repeat(134));
-  const totalInRun = rows.reduce((s, r) => s + r.insideRunCount, 0);
-  const litResorts = rows.filter((r) => r.lamps > 0);
-  console.log(
-    `Validated ${rows.length} resorts | Lit resorts: ${litResorts.map((r) => `${r.id}(${r.lamps})`).join(', ') || 'none'} | Placements inside runs: ${totalInRun}`
+  console.log('-'.repeat(156));
+  const totalBad = rows.reduce((s, r) => s + r.bad, 0);
+  const byProfile = {};
+  for (const r of rows) {
+    const g = (byProfile[r.profileId] ??= { n: 0, sum: 0, min: 100, max: 0 });
+    g.n++;
+    g.sum += r.fencedPct;
+    if (r.fencedPct < g.min) g.min = r.fencedPct;
+    if (r.fencedPct > g.max) g.max = r.fencedPct;
+  }
+  const summaryParts = Object.entries(byProfile).map(
+    ([k, v]) => `${k}(n=${v.n}: avg ${(v.sum / v.n).toFixed(1)}%, range ${v.min.toFixed(1)}–${v.max.toFixed(1)}%)`
   );
+  console.log(`Validated ${rows.length} resorts | Crossings/InRun: ${totalBad}`);
+  console.log(`Profile summary: ${summaryParts.join(' | ')}`);
 
   if (failures.length > 0) {
     console.error(`\nVALIDATION FAILED (${failures.length} issues):`);

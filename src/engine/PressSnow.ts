@@ -1,45 +1,80 @@
 import * as THREE from 'three';
 import type { CarveTracks } from './CarveTracks';
 import type { TerrainField } from './TerrainField';
+import { packSlopeXZ } from './SprayLighting';
+import { SPRAY_KIND_CHIP, SPRAY_KIND_FILAMENT } from './SprayVolume';
 
-type Emit = (p: THREE.Vector3, v: THREE.Vector3, size: number, life: number, age: number, slope: number) => void;
+type Emit = (
+  p: THREE.Vector3,
+  v: THREE.Vector3,
+  sizeAndKind: number,
+  life: number,
+  age: number,
+  slopePack: number
+) => void;
 
-/** One broad, flat scuff at the supporting foot. Use the existing track
- * material, terrain imprint and particle ring, including the mobile budget. */
+/**
+ * Low, broad flatland butter/press scuff at the supporting nose or tail contact patch.
+ * Stamps a wide channel into `CarveTracks` and ejects low tangential scuff filaments & snow chips
+ * into the shared `SprayVolume` ring buffer with zero per-frame allocations.
+ */
 export class PressSnow {
   private readonly last = new THREE.Vector3();
   private readonly pos = new THREE.Vector3();
   private readonly vel = new THREE.Vector3();
   private readonly normal = new THREE.Vector3();
   private connected = false;
+  private rng = 0x6a09e667;
 
   constructor(private readonly emit: Emit) {}
 
-  end(tracks: CarveTracks) {
+  private nextRand(): number {
+    this.rng = (Math.imul(this.rng, 1664525) + 1013904223) >>> 0;
+    return this.rng / 4294967296;
+  }
+
+  public end(tracks: CarveTracks): void {
     if (this.connected) tracks.break();
     this.connected = false;
   }
 
-  stamp(terrain: TerrainField, tracks: CarveTracks, patch: THREE.Vector3, count: number, dt: number) {
-    if (!this.connected || this.last.distanceToSquared(patch)>4) {
+  public stamp(
+    terrain: TerrainField,
+    tracks: CarveTracks,
+    patch: THREE.Vector3,
+    count: number,
+    dt: number
+  ): void {
+    if (!this.connected || this.last.distanceToSquared(patch) > 4) {
       tracks.break();
       this.last.copy(patch);
       this.connected = true;
     }
-    const dx = patch.x-this.last.x, dz = patch.z-this.last.z;
-    const distance = Math.hypot(dx,dz);
-    if (distance > .0001) {
-      // 'snowboard' gives us a single wide channel even in a one-ski scissor.
-      tracks.stamp(patch,Math.atan2(-dx,-dz),'snowboard',.76);
-      const n = terrain.getNormal(patch.x,patch.z,this.normal,.28);
-      for (let i=0;i<count;i++) {
-        const f = (i+.5)/count;
-        const out = (Math.random()-.5)*2.5/distance;
-        const v = this.vel.set(-dz*out, .48+.87*Math.random(), dx*out);
-        const p = this.pos.lerpVectors(patch,this.last,f);
-        p.y += .016;
-        const slope = -(n.x*v.x+n.z*v.z)/Math.max(.3,n.y);
-        this.emit(p,v,.009+.034*Math.random(),.16+.12*Math.random(),dt*f,slope);
+    const dx = patch.x - this.last.x;
+    const dz = patch.z - this.last.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance > 0.0001) {
+      // 'snowboard' stamps a single wide butter scuff channel even in a one-ski press
+      tracks.stamp(patch, Math.atan2(-dx, -dz), 'snowboard', 0.76);
+      const n = terrain.getNormal(patch.x, patch.z, this.normal, 0.28);
+      const ny = Math.max(0.32, n.y);
+      const slopePack = packSlopeXZ(-n.x / ny, -n.z / ny);
+
+      for (let i = 0; i < count; i++) {
+        const f = (i + 0.5) / count;
+        const r0 = this.nextRand();
+        const r1 = this.nextRand();
+        const r2 = this.nextRand();
+        const out = ((r0 - 0.5) * 2.6) / distance;
+        const v = this.vel.set(-dz * out, 0.44 + 0.88 * r1, dx * out);
+        const p = this.pos.lerpVectors(patch, this.last, f);
+        p.y += 0.018;
+
+        const isFilament = r2 < 0.45;
+        const kind = isFilament ? SPRAY_KIND_FILAMENT : SPRAY_KIND_CHIP;
+        const radius = isFilament ? 0.065 + 0.055 * r0 : 0.020 + 0.032 * r0;
+        const life = isFilament ? 0.20 + 0.14 * r1 : 0.18 + 0.14 * r1;
+        this.emit(p, v, kind * 16 + radius, life, dt * f, slopePack);
       }
     }
     this.last.copy(patch);

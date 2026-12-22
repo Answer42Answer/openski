@@ -647,13 +647,13 @@ export class SkiEngine {
     // and the frame turns into white fog. Only real highlights (sparkles, sun glints, lamps, hot sky) bloom.
     if (tod === 'sunset') {
       this.postFX.configureMood(0.20, 1.75, this.atmosphere.sunColor, this.atmosphere.nightFactor);
-      this.vfx.setTint(0xffdfbf, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor);
+      this.vfx.setTint(0xffdfbf, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor, tod);
     } else if (tod === 'night') {
       this.postFX.configureMood(0.32, 0.85, this.atmosphere.sunColor, this.atmosphere.nightFactor);
-      this.vfx.setTint(0xc8dcff, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor);
+      this.vfx.setTint(0xc8dcff, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor, tod);
     } else {
       this.postFX.configureMood(0.12, 2.6, this.atmosphere.sunColor, this.atmosphere.nightFactor);
-      this.vfx.setTint(0xffffff, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor);
+      this.vfx.setTint(0xffffff, this.atmosphere.sunDir, this.atmosphere.sunColor, this.atmosphere.nightFactor, tod);
     }
     this.refreshWeatherAndCrowd();
     this.renderer.shadowMap.needsUpdate = true;
@@ -1685,7 +1685,7 @@ export class SkiEngine {
     this.character.visor?.capture(this.renderer,this.camera,this.character,this.elapsed,
       this.mode==='ski' && !!this.postFX.gtaoPass?.enabled);
     const frustum = this.resortBuilder.prepareView(this.camera,lightView,sceneHeight,sun.shadow.matrix);
-    this.vfx.expose(this.camera,sceneHeight,this.elapsed);
+    this.vfx.expose(this.camera,sceneHeight,this.elapsed,sun.shadow.matrix);
     this.atmosphere.horizonVisibility?.update(frustum,this.camera.position);
     this.crowd.prepareView(this.camera.position, frustum, this.resortBuilder.detailRange,lightView,
       this.mobilePerf?undefined:this.character.container.position,
@@ -1886,6 +1886,13 @@ export class SkiEngine {
       // Surface-aware spray: groomed corduroy throws crisp directional edge fans,
       // while thick off-piste powder erupts towering billowing bow-wave & tail clouds!
       const extraSpray = telemetry.wipedOut ? 1.8 : 0;
+      this.vfx.setRiderDynamics(
+        frame.load,
+        frame.slip,
+        frame.inclination,
+        this.character.press,
+        this.nightPisteLight.intensity
+      );
       this.vfx.update(
         dt,
         this.camera.position,

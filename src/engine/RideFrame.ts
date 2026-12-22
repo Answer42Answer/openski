@@ -64,7 +64,7 @@ export class RideFrame {
     this.surface = p.surface;
     this.coastingAir = p.coastingAir;
     this.absorption = p.absorption;
-    this.terrainContact = p.terrainContact;
+    this.terrainContact = p.terrainContact && !p.braced;
     a.frame = this;
     a.fall = p.fall;
     a.dt = dt;

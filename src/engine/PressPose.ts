@@ -20,7 +20,8 @@ export class PressPose {
   readonly right = new DeckFlex(false);
   readonly bindings = new BoardBindings();
   readonly patch = new THREE.Vector3();
-  private readonly ik = new BoardLeg();
+  readonly duckAngle = THREE.MathUtils.degToRad(12);
+  private readonly ik = new BoardLeg(Math.tan(this.duckAngle));
   private readonly suspension = new VerticalTravel();
   private readonly vertical = new THREE.Vector3(0,1,0);
   private readonly a = new THREE.Vector3();
@@ -84,7 +85,9 @@ export class PressPose {
       this.left.set(weight, tail, carve*(1-.5*edge), 1+share, press,buzz);
       this.right.set(weight, tail, carve*(1+.5*edge), 1-share, press,ripple*Math.sin(this.chatter+1.16));
     }
-    this.contactZ = (tail ? 1 : -1)*.53*(b?.contactEnd ?? 1);
+    // Keep the pivot on the inner end of the pressure patch, just
+    // ahead of the loaded mount. A ski also leads its partner here.
+    this.contactZ = (tail ? 1 : -1)*(board ? .405 : .285)*(b?.contactEnd ?? 1);
     return this.upperBody;
   }
 
@@ -114,7 +117,7 @@ export class PressPose {
   }
 
   placeBoard(rig: Legs, l: THREE.Vector3, r: THREE.Vector3, slide: number,
-             tail: boolean, tripod: boolean, duck: number, hipAngle = 0, balance = 0, bank = 0) {
+             tail: boolean, tripod: boolean, planted: number, hipAngle: number, bank: number, flex: number, ride: number) {
     const {left,right} = this.bindings;
     const body = rig.bodyYawGroup.position;
     this.a.subVectors(left,l);
@@ -124,15 +127,20 @@ export class PressPose {
     const hip = this.joint.setFromMatrixPosition(rig.bones.Hips.matrixWorld)
       .applyMatrix4(this.inverse.copy(rig.stanceGroup.matrixWorld).invert());
     body.z = THREE.MathUtils.lerp(body.z-slide, (tail ? .347 : -.347)-hip.z, w);
-    body.y = THREE.MathUtils.lerp(body.y,.825-hip.y,w)-.065*this.absorb;
+    // Set the pelvis before solving the two pinned legs. The heel edge
+    // needs less knee travel than the toe side, where the cuffs load up.
+    const toe = .5*(Math.hypot(bank,.08)+bank);
+    const height = .94 - .123*flex - .027*toe + .146*(toe-bank);
+    body.y = THREE.MathUtils.lerp(body.y,height-hip.y,ride);
+    body.y = THREE.MathUtils.lerp(body.y,.80-hip.y,w)-.044*this.absorb;
     // The base centre rides above the supporting edge when rolled.
     body.x = THREE.MathUtils.lerp(body.x, (body.y+hip.y-.032)*Math.tan(hipAngle)-hip.x
-      + .145*Math.sin(bank), balance*(1-w));
+      + .145*Math.sin(bank) + ride*(.112*Math.sin(bank)**2-.04*toe), planted*(1-w));
     if (tripod) {
       body.x = THREE.MathUtils.lerp(body.x, -.052-hip.x, w);
       body.y = THREE.MathUtils.lerp(body.y, .568-hip.y, w);
     }
-    this.solve(rig, duck);
+    this.solve(rig, planted);
   }
 
   plantHand(rig: Legs, weight: number) {
@@ -154,7 +162,7 @@ export class PressPose {
     const w = this.upperBody;
     const midZ = (l.z + r.z)*.5;
     const midY = (l.y + r.y)*.5;
-    const stagger = (scissor ? -.182 : tail ? .16 : -.115)*dir;
+    const stagger = (scissor ? -.182 : tail ? .074 : -.064)*dir;
     const level = THREE.MathUtils.smoothstep(w,0,.45);
     this.a.set((-.15-l.x)*w, (midY-l.y)*level+this.left.sole.y-.03, (midZ-l.z+stagger)*w);
     this.b.set((.15-r.x)*w, (midY-r.y)*level+this.right.sole.y-.03, (midZ-r.z-stagger)*w);

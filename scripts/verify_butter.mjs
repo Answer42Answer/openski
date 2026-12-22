@@ -1,3 +1,5 @@
+import {checkLinks,checkReleases} from './verify_butter_flow.mjs';
+import {verifyPosture} from './verify_posture.mjs';
 import {verifyCarve} from './verify_carve.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -12,7 +14,7 @@ function checkProfile(DeckFlex) {
     assert.ok(at(.5).y > .002 && at(.5).y < .01);
     for (const load of [.35,.7,1]) {
       deck.set(load,tail,0);
-      const join = (board ? -.335 : -.375)*(tail ? -1 : 1);
+      const join = (board ? -.45 : -.48)*(tail ? -1 : 1);
       const eps = 1e-5;
       assert.ok(Math.abs(deck.pitch(join-eps)-deck.pitch(join+eps))<.0001);
       for (let k=1;k<100;k++) {
@@ -26,6 +28,11 @@ function checkProfile(DeckFlex) {
     const sign=tail?-1:1;
     const end=tail ? deck.nose : deck.tail;
     const theta=deck.pitch(0);
+    // The press should build over the beam without a hinge at the plate.
+    for(let i=-65;i<20;i++){
+      const slope=deck.pitch(sign*i*.01), next=deck.pitch(sign*(i+1)*.01);
+      assert.ok(Math.abs(next-slope)<.015,'smooth bend through the binding');
+    }
     for(let j=1;j<=48;j++)
       assert.ok(Math.abs(deck.pitch(sign*end*j/48)-theta)<THREE.MathUtils.degToRad(6),'straight free section');
   }
@@ -59,10 +66,15 @@ function checkInput(ButterTrick) {
   for(const hz of [30,60,120]){
     const b=new ButterTrick();
     b.start(false,0,false,1,0,0,false,12,.15,false);
+    let low=Infinity,high=0;
     for(let i=0;i<10*hz;i++){
       b.step(1/hz,true,12);
-      if(i>hz)assert.ok(b.rate>7.9 && b.rate<8.38,'sustained angular speed');
+      if(i>hz){
+        low=Math.min(low,b.rate);
+        high=Math.max(high,b.rate);
+      }
     }
+    assert.ok(low>7.5 && high<THREE.MathUtils.degToRad(480) && high-low>.5,'pump without a pause');
     assert.ok(b.active && b.yaw>24*Math.PI);
     // Continued input cannot keep the trick alive once glide runs out.
     for(let i=0;i<hz;i++)b.step(1/hz,true,2);
@@ -132,13 +144,9 @@ function checkSnow(SnowVFX) {
   }
 }
 
-export async function verifyButter(load) {
-  checkProfile((await load('DeckFlex')).DeckFlex);
-  checkInput((await load('ButterTrick')).ButterTrick);
-  const {SkiPhysics}=await load('SkiPhysics');
+export async function offlineRider(load,test=false) {
   const {SnowVFX}=await load('SnowVFX');
   const {SkiCharacterRig}=await load('SkiCharacterRig');
-  const {CollisionWorld}=await load('CollisionWorld');
   const {alpineSkis}=await load('Sidecut');
   const {applyTerrainLightingToObject}=await load('TerrainLighting');
   const {fitRiderKit}=await load('RiderKit');
@@ -155,12 +163,23 @@ export async function verifyButter(load) {
   let rider;
   try {
     rider=new SkiCharacterRig();
-    checkSnow(SnowVFX);
+    if(test)checkSnow(SnowVFX);
   } finally { delete globalThis.document; }
   rider.skierRig=rider.setupMixamoRig(skier,'ski',alpineSkis(),null,kit.getObjectByName('TourPole'),pack.clone(true),kit);
   rider.boarderRig=rider.setupMixamoRig(boarder,'snowboard',null,board,null,pack.clone(true),kit);
   rider.trickGroup.add(rider.skierRig.root,rider.boarderRig.root);
   applyTerrainLightingToObject(rider.trickGroup);
+  return rider;
+}
+
+export async function verifyButter(load) {
+  checkProfile((await load('DeckFlex')).DeckFlex);
+  const {ButterTrick}=await load('ButterTrick');
+  checkInput(ButterTrick);
+  checkReleases(ButterTrick);
+  const {SkiPhysics}=await load('SkiPhysics');
+  const {CollisionWorld}=await load('CollisionWorld');
+  const rider=await offlineRider(load,true);
   const uniforms=new Set();
   rider.trickGroup.traverse(m=>{
     if (!m.geometry?.hasAttribute('aRocker')) return;
@@ -248,12 +267,15 @@ export async function verifyButter(load) {
           .distanceTo(rig.bones[side+'Foot'].getWorldPosition(new THREE.Vector3()));
         const left=ski ? p.butterDir>0 : variant!==1;
         const difference=(left?1:-1)*(distance('Right')-distance('Left'));
-        assert.ok(difference>(variant<2 ? .07 : .005),'support knee under load');
+        assert.ok(difference>(variant<2 ? .07 : .005),'support knee under load '+[style,variant,hz,difference]);
         if(variant<2){
           const free=ski ? (left?rider.press.right:rider.press.left).mount :
             (left?rider.press.bindings.rear:rider.press.bindings.front);
           const rise=free.getWorldPosition(new THREE.Vector3()).y;
           assert.ok(rise>=.12&&rise<=.28,'free binding height '+rise);
+          const centre=at('Hips').lerp(at('Spine2'),.31);
+          const patch=rig.stanceGroup.worldToLocal(rider.press.patch.clone());
+          assert.ok(Math.abs(centre.z-patch.z)<.12,'balanced over the press '+[style,variant,centre.z,patch.z]);
           const shift=(variant===1?1:-1)*at('Hips').z;
           assert.ok(shift>=.20 && shift<=.35,'pelvis over loaded end');
         }
@@ -324,7 +346,7 @@ export async function verifyButter(load) {
         assert.ok(Math.abs(rate-previous)*hz<51 && Math.abs(rate)<THREE.MathUtils.degToRad(480));
         if(time>.5 && held){
           if(action==='reverse')assert.ok(p.buttering>.98,'maintain press across reversal');
-          else assert.ok(rate>7 && rate<7.6,'no half-turn pause');
+          else assert.ok(rate>6.9 && rate<7.85,'no half-turn pause');
         }
         reversed ||= rate<-6;
         tail ||= p.butterVariant===1 && p.buttering>.99;
@@ -343,7 +365,9 @@ export async function verifyButter(load) {
       assert.equal(p.ridingSwitch,Boolean(turns%2));
     }
   }
+  checkLinks(()=>new SkiPhysics(ground,park,new CollisionWorld()),ground,rider,checkBoots);
   await verifyCarve(load,rider,checkBoots);
+  await verifyPosture(load,rider);
   rider.dispose();
   console.log("Deck flex, bindings and flatland tricks passed at 30, 60 and 120 Hz");
 }

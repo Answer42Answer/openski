@@ -18,6 +18,7 @@ export function verifyFeel(field,spawn,rider,ChaseCamera) {
     assert.ok(edge[8]<-1 && edge[164]>edge[155]+1,'visible response within 80 ms');
     const across=edge.slice(156);
     const loaded=across.findIndex(x=>x>.95*across.at(-1))/120;
+    console.log(style,'edge to edge seconds',loaded.toFixed(3));
     assert.ok(loaded>=.7 && loaded<=1,style+' edge time '+loaded);
     for(let i=1;i<across.length;i++)if(Math.abs(across[i])<5)
       assert.ok(across[i]-across[i-1]>.4,'continuous crossover');
@@ -57,7 +58,7 @@ export function verifyFeel(field,spawn,rider,ChaseCamera) {
         const speed=Math.hypot(p.vel.x,p.vel.z)*3.6;
         const yawAcceleration=p99(derivative(derivative(yaw)));
         assert.ok(speed>=55 && speed<=75,style+' linked speed '+speed);
-        assert.ok(p99(rate)<=170 && p99(derivative(rate))<4060,'body crossover');
+        assert.ok(p99(rate)<=170 && p99(derivative(rate))<=2300,'body crossover '+[style,hz,p99(rate),p99(derivative(rate))]);
         assert.ok(yawAcceleration<=150,'yaw acceleration '+yawAcceleration);
         assert.ok(Math.max(...roll.map(Math.abs))<=1 && p99(derivative(roll))<=4,'bank');
         ref??=p.pos.clone();

@@ -150,6 +150,7 @@ export class PowderLayer {
     this.outer=outer;
     this.data=new Float32Array(n*n*4);
     const texture=this.texture=new THREE.DataTexture(this.data,n,n,THREE.RGBAFormat,THREE.FloatType);
+    texture.needsUpdate=true; // Reserve storage before the first ground-level view.
     geometry.addEventListener('dispose',()=>texture.dispose());
     const mat=terrainMaterial(t,mobile,'bank');
     const compile=mat.onBeforeCompile;

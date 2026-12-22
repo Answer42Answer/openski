@@ -561,6 +561,14 @@ export class CrowdSystem {
     return height;
   }
 
+  prepareShadow(pass:THREE.Scene){
+    if(!this.ready)return;
+    for(const pool of [this.skiInst,this.boardInst]){
+      const meshes=pool.batch.prepareShadow();
+      if(meshes)pass.children.push(...meshes);
+    }
+  }
+
   guestPass(mode:'colour'|'shadow',light?:THREE.Frustum){
     if(!this.ready||!this.group.visible)return;
     this.skiInst.batch.guestPass(mode,light);

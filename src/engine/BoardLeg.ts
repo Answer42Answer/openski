@@ -16,6 +16,8 @@ export class BoardLeg {
   private readonly newLower=new THREE.Quaternion();
   private readonly change=new THREE.Quaternion();
 
+  constructor(private readonly toeSlope = .36) {}
+
   place(upper:THREE.Bone,lower:THREE.Bone,foot:THREE.Bone,stance:THREE.Object3D,
       x:number,y:number,z:number,duck=0,shin?:THREE.Vector3,weight=1){
     if(!upper?.parent||lower?.parent!==upper||foot?.parent!==lower)return;
@@ -41,9 +43,9 @@ export class BoardLeg {
       // The duck stance faces +X across the board. Project the toe
       // direction into the knee plane instead of letting the wider
       // binding spacing drive the knees apart as the pelvis drops.
-      delta.set(1,0,Math.sign(duck)*.36).applyMatrix3(this.linear);
+      delta.set(1,0,Math.sign(duck)*this.toeSlope).applyMatrix3(this.linear);
       delta.addScaledVector(d,-delta.dot(d)).normalize();
-      pole.lerp(delta,.91*Math.abs(duck)).normalize();
+      pole.lerp(delta,Math.abs(duck)).normalize();
     }
     const projection=(u*u-v*v+reach*reach)/(2*reach);
     const height=Math.sqrt(Math.max(0,u*u-projection*projection));

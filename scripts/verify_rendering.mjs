@@ -1,4 +1,5 @@
 // Exercise the same TypeScript as the client without requiring a GPU or extra test dependencies.
+import {verifyWarmup} from './verify_ride_warmup.mjs';
 import {verifyButter} from './verify_butter.mjs';
 import {slopeCoordinate} from './ridge_material.mjs';
 import {gunzipSync, inflateSync} from 'node:zlib';
@@ -2554,6 +2555,7 @@ try {
     assert.equal(tiers.children[5].morphTexture.image.data[7],reach[3]);
     const slab=new THREE.OrthographicCamera(-4,4,4,-4,.1,8);
     const light=new THREE.Frustum().setFromProjectionMatrix(slab.projectionMatrix);
+    await verifyWarmup(load,style,tiers,three);
     three.guestPass('shadow',light);
     assert.deepEqual(tiers.children.filter(o=>o.visible).map(o=>o.count),[1,1]);
     assert.equal(tiers.children[7].geometry,parts[0].geo);

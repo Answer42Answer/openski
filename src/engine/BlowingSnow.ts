@@ -140,7 +140,7 @@ export class BlowingSnow {
       arr[o + 6] = 1;
     }
 
-    this.instBuffer = new THREE.InterleavedBuffer(arr, 8).setUsage(THREE.DynamicDrawUsage);
+    this.instBuffer = new THREE.InstancedInterleavedBuffer(arr, 8).setUsage(THREE.DynamicDrawUsage);
     const hex = buildTrimmedHexQuad();
     this.geo = new THREE.InstancedBufferGeometry();
     this.geo.setAttribute('position', new THREE.BufferAttribute(hex.positions, 3));

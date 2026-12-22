@@ -66,7 +66,7 @@ export class CanopySnowfall {
     private readonly mobilePerf = false
   ) {
     this.capacity = mobilePerf ? CANOPY_CAP_MOBILE : CANOPY_CAP_DESKTOP;
-    this.buffer = new THREE.InterleavedBuffer(new Float32Array(this.capacity * 10), 10).setUsage(
+    this.buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(this.capacity * 10), 10).setUsage(
       THREE.DynamicDrawUsage
     );
 

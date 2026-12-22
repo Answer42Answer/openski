@@ -124,7 +124,7 @@ export class SprayVolume implements SpraySpawnSink {
 
     this.grainNpcCap = mobilePerf ? NPC_GRAIN_CAP_MOBILE : NPC_GRAIN_CAP_DESKTOP;
     this.grainTotalCap = PLAYER_SPRAY_CAP + this.grainNpcCap;
-    this.particles = new THREE.InterleavedBuffer(
+    this.particles = new THREE.InstancedInterleavedBuffer(
       new Float32Array(this.grainTotalCap * 10),
       10
     ).setUsage(THREE.DynamicDrawUsage);
@@ -132,7 +132,7 @@ export class SprayVolume implements SpraySpawnSink {
     this.mistPlayerCap = mobilePerf ? PLAYER_MIST_CAP_MOBILE : PLAYER_MIST_CAP_DESKTOP;
     this.mistNpcCap = mobilePerf ? NPC_MIST_CAP_MOBILE : NPC_MIST_CAP_DESKTOP;
     this.mistTotalCap = this.mistPlayerCap + this.mistNpcCap;
-    this.mistBuffer = new THREE.InterleavedBuffer(
+    this.mistBuffer = new THREE.InstancedInterleavedBuffer(
       new Float32Array(this.mistTotalCap * 10),
       10
     ).setUsage(THREE.DynamicDrawUsage);

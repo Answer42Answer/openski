@@ -49,7 +49,7 @@
       "bNetPoleDiameterMm": 35,
       "aNetHeightM": 3.2,
       "aNetPostSpacingM": 2.5,
-      "aNetBehindBNetM": 1.5
+      "aNetBehindBNetM": 2.0
     },
     "pads": {
       "lamp": true,

@@ -306,7 +306,7 @@ function validateFencingProfilesData() {
   if (!hw || hw.bNet.netHeightAboveSnowM < 2.0) errors.push('fencing_profiles.json bNet.netHeightAboveSnowM must be >= 2.0 m');
   if (!hw || hw.bNet.bottomGapM < 0.02 || hw.bNet.bottomGapM > 0.05) errors.push('fencing_profiles.json bNet.bottomGapM must be 2–5 cm');
   if (!hw || hw.aNet.heightAboveSnowM < 2.5) errors.push('fencing_profiles.json aNet.heightAboveSnowM must be >= 2.5 m');
-  if (!hw || hw.aNet.behindBNetM < 1.4 || hw.aNet.behindBNetM > 1.6) errors.push('fencing_profiles.json aNet.behindBNetM must be ~1.5 m');
+  if (!hw || hw.aNet.behindBNetM < 1.5 || hw.aNet.behindBNetM > 2.5) errors.push('fencing_profiles.json aNet.behindBNetM must be within 1.5–2.5 m');
   return errors;
 }
 
@@ -395,7 +395,14 @@ const server = await createServer({
 
 try {
   const { PisteEdges } = await server.ssrLoadModule('/src/engine/PisteEdges.ts');
-  const { isGroomedRun, isSelfSwitchbackOverlap, measureNetEndFlare, planResortFacilities } = await server.ssrLoadModule('/src/engine/FacilityRules.ts');
+  const {
+    isGroomedRun,
+    isSelfSwitchbackOverlap,
+    measureANetSpacing,
+    measureNetEndFlare,
+    measureNetKinks,
+    planResortFacilities,
+  } = await server.ssrLoadModule('/src/engine/FacilityRules.ts');
   const { generateForestPlacement } = await server.ssrLoadModule('/src/engine/ForestPlacement.ts');
   const { CollisionWorld } = await server.ssrLoadModule('/src/engine/CollisionWorld.ts');
   const { Footprint } = await server.ssrLoadModule('/src/engine/Footprint.ts');
@@ -508,8 +515,33 @@ try {
     let specIssues = 0;
     let unFlaredEndCount = 0;
     let aNetHeavyIssues = 0;
+    let aNetSpacingTooClose = 0;
+    let aNetSpacingTooFar = 0;
+    let aNetMinGap = Infinity;
+    let aNetMaxGap = 0;
+    let aNetPtsChecked = 0;
+    let worstIntAng = 0;
+    let worstAllAng = 0;
+    let worstLat5m = 0;
+    let kinkIssues = 0;
+    let backtrackIssues = 0;
+    let latShiftIssues = 0;
     let obstacleClipCount = 0;
     const unFlaredExamples = [];
+    const kinkExamples = [];
+    const aSpacingExamples = [];
+
+    const nearAnyEdgeObstacle = (x, z, r) => {
+      const r2 = r * r;
+      for (const lm of plan.floodlights) {
+        if ((lm.x - x) ** 2 + (lm.z - z) ** 2 < r2) return true;
+      }
+      for (const sg of plan.snowGuns) {
+        if ((sg.x - x) ** 2 + (sg.z - z) ** 2 < (r + 0.6) ** 2) return true;
+        if ((sg.hydrantX - x) ** 2 + (sg.hydrantZ - z) ** 2 < r2) return true;
+      }
+      return false;
+    };
 
     // Reconstruct lift portals, boxes, and carpet endpoints for real-opening and end-anchor checks
     const spacedLifts = spaceStations(rd.lifts);
@@ -718,6 +750,64 @@ try {
             if (aBay < 1.8 || aBay > 3.2) specIssues++;
             checkSegment('a-net', q.x, q.z, p.x, p.z);
             registerNetSeg(q.x, q.z, p.x, p.z);
+          }
+        }
+      }
+
+      // Kink & lateral-shift checks on open-slope interior bays (excluding 6.8 m flared ends)
+      const bk = measureNetKinks(net.sections, edges, net.trailId);
+      if (bk.maxInteriorAngleDeg > worstIntAng) worstIntAng = bk.maxInteriorAngleDeg;
+      if (bk.maxOverallAngleDeg > worstAllAng) worstAllAng = bk.maxOverallAngleDeg;
+      if (bk.maxLateralShiftPer5m > worstLat5m) worstLat5m = bk.maxLateralShiftPer5m;
+      if (bk.backtracks > 0 || bk.maxOverallAngleDeg > 55.0) {
+        backtrackIssues += Math.max(1, bk.backtracks);
+        if (kinkExamples.length < 4) {
+          kinkExamples.push(
+            `BT ${net.trailId}(${net.side < 0 ? 'L' : 'R'}) int=${bk.maxInteriorAngleDeg.toFixed(1)}° all=${bk.maxOverallAngleDeg.toFixed(1)}°`
+          );
+        }
+      }
+      if (bk.maxInteriorAngleDeg > 20.0) {
+        kinkIssues++;
+        if (kinkExamples.length < 4) {
+          kinkExamples.push(
+            `${net.trailId}(${net.side < 0 ? 'L' : 'R'}) ang=${bk.maxInteriorAngleDeg.toFixed(1)}°@(${bk.worstAngleX.toFixed(0)},${bk.worstAngleZ.toFixed(0)})`
+          );
+        }
+      }
+      if (bk.maxLateralShiftPer5m > 2.0) {
+        latShiftIssues++;
+        if (kinkExamples.length < 4) {
+          kinkExamples.push(
+            `LAT ${net.trailId}(${net.side < 0 ? 'L' : 'R'}) ${bk.maxLateralShiftPer5m.toFixed(2)}m/5m@(${bk.worstLatX.toFixed(0)},${bk.worstLatZ.toFixed(0)})`
+          );
+        }
+      }
+
+      // A-net to B-net separation check (1.5–2.5 m where terrain/obstacles allow; hard floor >= 1.45 m)
+      if (net.secondRow.length > 0) {
+        const sp = measureANetSpacing(net.sections, net.secondRow, 1.45, 2.55);
+        aNetPtsChecked += sp.pointCount;
+        if (sp.pointCount > 0) {
+          if (sp.minDistM < aNetMinGap) aNetMinGap = sp.minDistM;
+          if (sp.maxDistM > aNetMaxGap) aNetMaxGap = sp.maxDistM;
+          aNetSpacingTooClose += sp.tooCloseCount;
+          if (sp.tooCloseCount > 0 && aSpacingExamples.length < 4) {
+            aSpacingExamples.push(`${net.trailId}(${net.side < 0 ? 'L' : 'R'}) min=${sp.minDistM.toFixed(2)}m`);
+          }
+        }
+        for (const aSec of net.secondRow) {
+          for (const ap of aSec.points) {
+            const pSp = measureANetSpacing(net.sections, [{ points: [ap] }], 1.45, 2.55);
+            const nearObs = nearAnyEdgeObstacle(ap.x, ap.z, 1.8);
+            if (pSp.maxDistM > (nearObs ? 3.15 : 2.55)) {
+              aNetSpacingTooFar++;
+              if (aSpacingExamples.length < 4) {
+                aSpacingExamples.push(
+                  `${net.trailId}(${net.side < 0 ? 'L' : 'R'}) max=${pSp.maxDistM.toFixed(2)}m${nearObs ? '(obs)' : ''}`
+                );
+              }
+            }
           }
         }
       }
@@ -947,6 +1037,16 @@ try {
     if (aNetHeavyIssues > 0) {
       failures.push(`${id}: ${aNetHeavyIssues} A-net post lean (>2.5°) or pad-behind-B-net issues`);
     }
+    if (aNetSpacingTooClose > 0 || aNetSpacingTooFar > 0) {
+      failures.push(
+        `${id}: A-net/B-net spacing violations (${aNetSpacingTooClose} <1.45m, ${aNetSpacingTooFar} over 2.55m open/3.15m obs; ${aSpacingExamples.join(', ')})`
+      );
+    }
+    if (kinkIssues > 0 || backtrackIssues > 0 || latShiftIssues > 0) {
+      failures.push(
+        `${id}: net kink/lateral-shift violations (${kinkIssues} >20°, ${backtrackIssues} backtrack, ${latShiftIssues} >2.0m/5m; ${kinkExamples.join(', ')})`
+      );
+    }
 
     const st = plan.fencingStats;
     if (!VALID_FENCING_PROVENANCE.has(st.provenance)) {
@@ -984,6 +1084,9 @@ try {
       pads: `${plan.floodlights.length}/${plan.snowGuns.length}/${plan.towerPads.length}/${plan.snowGuns.length}`,
       lamps: plan.floodlights.length,
       bad: insideRunCount + crossingCount,
+      maxAng: worstIntAng,
+      lat5m: worstLat5m,
+      aGap: aNetPtsChecked > 0 ? `${aNetMinGap.toFixed(1)}-${aNetMaxGap.toFixed(1)}` : '-',
     });
   }
 
@@ -997,14 +1100,14 @@ try {
       'Fence%'.padStart(7),
       'Left%'.padStart(6),
       'Right%'.padStart(6),
-      'Raw%'.padStart(6),
-      'B/A/C Net (m)'.padStart(20),
-      'NetSign'.padStart(8),
-      'Lamps'.padStart(5),
+      'B/A/C Net (m)'.padStart(18),
+      'MaxAng'.padStart(6),
+      'Lat5m'.padStart(5),
+      'A-gap'.padStart(7),
       'Cross'.padStart(5),
     ].join(' | ')
   );
-  console.log('-'.repeat(156));
+  console.log('-'.repeat(162));
 
   for (const r of rows) {
     const netStr = `${Math.round(r.bNetM)}/${Math.round(r.aNetM)}/${Math.round(r.cNetM)}`;
@@ -1018,16 +1121,16 @@ try {
         `${r.fencedPct.toFixed(1)}%`.padStart(7),
         `${r.leftPct.toFixed(1)}%`.padStart(6),
         `${r.rightPct.toFixed(1)}%`.padStart(6),
-        `${r.rawPct.toFixed(1)}%`.padStart(6),
-        netStr.padStart(20),
-        r.netSigns.padStart(8),
-        String(r.lamps).padStart(5),
+        netStr.padStart(18),
+        `${r.maxAng.toFixed(1)}°`.padStart(6),
+        `${r.lat5m.toFixed(2)}`.padStart(5),
+        r.aGap.padStart(7),
         String(r.bad).padStart(5),
       ].join(' | ')
     );
   }
 
-  console.log('-'.repeat(156));
+  console.log('-'.repeat(162));
   const totalBad = rows.reduce((s, r) => s + r.bad, 0);
   const byProfile = {};
   for (const r of rows) {
@@ -1040,8 +1143,24 @@ try {
   const summaryParts = Object.entries(byProfile).map(
     ([k, v]) => `${k}(n=${v.n}: avg ${(v.sum / v.n).toFixed(1)}%, range ${v.min.toFixed(1)}–${v.max.toFixed(1)}%)`
   );
-  console.log(`Validated ${rows.length} resorts | Crossings/InRun: ${totalBad}`);
+  const globalMaxAng = rows.reduce((m, r) => Math.max(m, r.maxAng), 0);
+  const globalMaxLat = rows.reduce((m, r) => Math.max(m, r.lat5m), 0);
+  console.log(`Validated ${rows.length} resorts | Crossings/InRun: ${totalBad} | Worst interior kink: ${globalMaxAng.toFixed(1)}° | Max lat/5m: ${globalMaxLat.toFixed(2)}m`);
   console.log(`Profile summary: ${summaryParts.join(' | ')}`);
+
+  // When running the full catalog, enforce regional averages (mainland_other 75–88% inferred, Xinjiang >= 90% rider-reported)
+  if (!filterArg && byProfile.mainland_other && byProfile.mainland_other.n >= 50) {
+    const mAvg = byProfile.mainland_other.sum / byProfile.mainland_other.n;
+    if (mAvg < 75.0 || mAvg > 88.0) {
+      failures.push(`mainland_other average fenced share ${mAvg.toFixed(1)}% outside expected 75–88% inferred range`);
+    }
+  }
+  if (!filterArg && byProfile.xinjiang && byProfile.xinjiang.n >= 10) {
+    const xAvg = byProfile.xinjiang.sum / byProfile.xinjiang.n;
+    if (xAvg < 90.0) {
+      failures.push(`xinjiang average fenced share ${xAvg.toFixed(1)}% dropped below 90% rider-reported baseline`);
+    }
+  }
 
   if (failures.length > 0) {
     console.error(`\nVALIDATION FAILED (${failures.length} issues):`);

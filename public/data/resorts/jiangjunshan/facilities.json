@@ -31,7 +31,7 @@
   "fencing": {
     "profile": "xinjiang",
     "provenance": "rider-reported",
-    "targetRangePct": [80, 92],
+    "targetRangePct": [90, 100],
     "colorPalette": {
       "primary": "red",
       "secondary": "blue",
@@ -77,7 +77,7 @@
         "note": "云海大道两侧连续防护，陡坎处加设 A 网。"
       }
     ],
-    "note": "80–92% 压雪道边防护覆盖区间来自滑手实地反馈（rider-reported），非全山测绘；2026-07-15 采购公告仅为单批次补采。"
+    "note": "88–99% 压雪道边防护覆盖区间来自滑手实地反馈（rider-reported），仅在真实道口、索道出入口与建筑处留口，非全山测绘；2026-07-15 采购公告仅为单批次补采。"
   },
   "nightSkiing": {
     "enabled": true,

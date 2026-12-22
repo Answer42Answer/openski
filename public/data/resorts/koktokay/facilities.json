@@ -19,7 +19,7 @@
   "fencing": {
     "profile": "xinjiang",
     "provenance": "rider-reported",
-    "targetRangePct": [80, 92],
+    "targetRangePct": [90, 100],
     "colorPalette": {
       "primary": "red",
       "secondary": "blue",
@@ -59,7 +59,7 @@
         "note": "可可托海大道双侧连续防护，陡坎外侧加设 A 网。"
       }
     ],
-    "note": "新疆压雪雪道双侧基本全覆盖（80–92%，rider-reported）；野雪道（黑钻道、大小狼王山谷等 backcountry）保持开放不围网。"
+    "note": "新疆压雪雪道双侧基本全覆盖（88–99%，rider-reported，仅在真实道口、索道与建筑处留口）；野雪道（黑钻道、大小狼王山谷等 backcountry）保持开放不围网。"
   },
   "nightSkiing": {
     "enabled": false,

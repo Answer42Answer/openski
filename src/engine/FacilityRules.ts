@@ -3,12 +3,16 @@ import { Footprint } from './Footprint';
 import { fitSupports, spaceStations } from './LiftSupports';
 import {
   isGroomedRun,
+  isSelfSwitchbackOverlap,
+  measureNetEndFlare,
   planResortNetting,
   resolveFencingProfile,
   type CNetPlacement,
+  type EdgeObstacleRef,
   type FencingProfileId,
   type FencingProvenance,
   type FencingStats,
+  type GateEdgePoleRef,
   type JunctionSiteRef,
   type LiftPortalRef,
   type NetColor,
@@ -29,9 +33,11 @@ import type { TerrainField } from './TerrainField';
 
 export type {
   CNetPlacement,
+  EdgeObstacleRef,
   FencingProfileId,
   FencingProvenance,
   FencingStats,
+  GateEdgePoleRef,
   NetColor,
   NetDiscAttachment,
   NetKind,
@@ -43,7 +49,7 @@ export type {
   ResortFencingConfig,
   RunFencingOverride,
 };
-export { isGroomedRun, resolveFencingProfile };
+export { isGroomedRun, isSelfSwitchbackOverlap, measureNetEndFlare, resolveFencingProfile };
 
 export type FacilityProvenance = 'surveyed' | 'sourced' | 'rider-reported' | 'inferred';
 
@@ -554,7 +560,8 @@ export function planNightFloodlights(input: FacilityRuleInputs): {
           const px = sp.x + rx * side * (edgeW + 2.8);
           const pz = sp.z + rz * side * (edgeW + 2.8);
 
-          if (input.edges.clearance(px, pz) < 1.8) continue;
+          // Keep lamp masts comfortably back from run edges so B-nets can pass cleanly in front on the run side
+          if (input.edges.clearance(px, pz) < 2.0) continue;
           if (input.isNearParkFeature?.(px, pz, 8.5)) continue;
           if (pointInAnyBox(boxes, px, pz, 1.8)) continue;
           if (tooCloseToExistingMast(px, pz, 28)) continue;
@@ -631,6 +638,79 @@ export function planResortFacilities(input: FacilityRuleInputs): ResortFacilityP
   const { towers, boxes, liftPortals } = extractTowersAndStructures(input, spacedLifts);
   const junctions = detectTrailJunctions(edges, trails);
 
+  // Plan floodlights and snow guns BEFORE netting so nets pass cleanly in front of them
+  // (on the run side) or wrap around them without ever running through a mast, gun, or hydrant.
+  const nightPlan = planNightFloodlights({ ...input, lifts: spacedLifts, liftsAlreadySpaced: true });
+
+  const snowGuns: SnowGunPlacement[] = [];
+  const snowCfg = facilities?.snowmaking;
+  const snowMode = snowCfg?.mode ?? 'groomed';
+  if (snowMode !== 'none') {
+    const gunSpacing = clamp(snowCfg?.spacingM ?? 135, 75, 240);
+    const prefSide: PisteSide = snowCfg?.side ?? 1;
+    const maxElev = snowCfg?.maxElevationM ?? Infinity;
+    const baseElev = terrain.baseElev ?? 0;
+
+    const snowTrails = trails.filter((tr) => {
+      if (!isGroomedRun(tr) || tr.length < 280) return false;
+      if (snowMode === 'listed') {
+        return (snowCfg?.runs ?? []).some((k) => matchTrailKey(tr, k));
+      }
+      return tr.featured || tr.length >= 650;
+    });
+
+    for (const tr of snowTrails) {
+      const samples = edges.samples(tr.id);
+      if (samples.length < 6) continue;
+      const totalLen = samples[samples.length - 1].dist;
+
+      for (let d = 58.0; d <= totalLen - 42.0; d += gunSpacing) {
+        const sp = interpolateSampleAtDist(samples, d);
+        const spHyd = interpolateSampleAtDist(samples, Math.max(12, d - 1.8));
+        const rx = -sp.tz;
+        const rz = sp.tx;
+        const edgeW = prefSide < 0 ? sp.left : sp.right;
+        const edgeWHyd = prefSide < 0 ? spHyd.left : spHyd.right;
+
+        const gx = sp.x + rx * prefSide * (edgeW + 3.4);
+        const gz = sp.z + rz * prefSide * (edgeW + 3.4);
+        const gy = terrain.getHeight(gx, gz);
+        if (gy + baseElev > maxElev) continue;
+
+        const hx = spHyd.x + rx * prefSide * (edgeWHyd + 2.8);
+        const hz = spHyd.z + rz * prefSide * (edgeWHyd + 2.8);
+
+        if (edges.clearance(gx, gz) < 2.2 || edges.clearance(hx, hz) < 2.0) continue;
+        if (pointInAnyBox(boxes, gx, gz, 1.8) || pointInAnyBox(boxes, hx, hz, 1.5)) continue;
+        if (input.isNearParkFeature?.(gx, gz, 10.0)) continue;
+        if (snowGuns.some((sg) => Math.hypot(sg.x - gx, sg.z - gz) < 38.0)) continue;
+
+        const inwardYaw = Math.atan2(-rx * prefSide, -rz * prefSide);
+        snowGuns.push({
+          trailId: tr.id,
+          side: prefSide,
+          x: gx,
+          y: gy,
+          z: gz,
+          yaw: inwardYaw,
+          hydrantX: hx,
+          hydrantY: terrain.getHeight(hx, hz),
+          hydrantZ: hz,
+          hydrantYaw: inwardYaw,
+        });
+      }
+    }
+  }
+
+  const edgeObstacles: EdgeObstacleRef[] = [];
+  for (const lm of nightPlan.masts) {
+    edgeObstacles.push({ x: lm.x, z: lm.z, radius: 0.44, kind: 'lamp' });
+  }
+  for (const sg of snowGuns) {
+    edgeObstacles.push({ x: sg.x, z: sg.z, radius: 0.98, kind: 'gun' });
+    edgeObstacles.push({ x: sg.hydrantX, z: sg.hydrantZ, radius: 0.28, kind: 'hydrant' });
+  }
+
   const netPlan = planResortNetting({
     edges,
     trails,
@@ -640,6 +720,7 @@ export function planResortFacilities(input: FacilityRuleInputs): ResortFacilityP
     towers,
     liftPortals,
     junctions,
+    edgeObstacles,
     resortId: input.resortId ?? facilities?.resortId,
     resortName: input.resortName,
     resortEn: input.resortEn,
@@ -677,8 +758,21 @@ export function planResortFacilities(input: FacilityRuleInputs): ResortFacilityP
     else netDiscDistsByTrail.set(nd.trailId, [nd.dist]);
   }
 
-  // Piste edge marker poles on unfenced run stretches (Ø <= 50 mm, 2 m above snow, European orange bands)
+  // Piste edge marker poles on unfenced run stretches + gate edge poles at intentional openings
   const edgePoles: EdgePolePlacement[] = [];
+  for (const gp of netPlan.gateEdgePoles) {
+    edgePoles.push({
+      trailId: gp.trailId,
+      trailName: gp.trailName,
+      difficulty: gp.difficulty,
+      side: gp.side,
+      dist: gp.dist,
+      x: gp.x,
+      y: gp.y,
+      z: gp.z,
+      yaw: gp.yaw,
+    });
+  }
   for (const trail of trails) {
     if (!isGroomedRun(trail) || trail.pisteType === 'ski_jump') continue;
     const samples = edges.samples(trail.id);
@@ -809,67 +903,6 @@ export function planResortFacilities(input: FacilityRuleInputs): ResortFacilityP
     }
   }
 
-  // Snow guns and paired hydrants along ONE consistent side of snowmaking runs (both fitted with orange crash pads!)
-  const snowGuns: SnowGunPlacement[] = [];
-  const snowCfg = facilities?.snowmaking;
-  const snowMode = snowCfg?.mode ?? 'groomed';
-  if (snowMode !== 'none') {
-    const gunSpacing = clamp(snowCfg?.spacingM ?? 135, 75, 240);
-    const prefSide: PisteSide = snowCfg?.side ?? 1;
-    const maxElev = snowCfg?.maxElevationM ?? Infinity;
-    const baseElev = terrain.baseElev ?? 0;
-
-    const snowTrails = trails.filter((tr) => {
-      if (!isGroomedRun(tr) || tr.length < 280) return false;
-      if (snowMode === 'listed') {
-        return (snowCfg?.runs ?? []).some((k) => matchTrailKey(tr, k));
-      }
-      return tr.featured || tr.length >= 650;
-    });
-
-    for (const tr of snowTrails) {
-      const samples = edges.samples(tr.id);
-      if (samples.length < 6) continue;
-      const totalLen = samples[samples.length - 1].dist;
-
-      for (let d = 58.0; d <= totalLen - 42.0; d += gunSpacing) {
-        const sp = interpolateSampleAtDist(samples, d);
-        const spHyd = interpolateSampleAtDist(samples, Math.max(12, d - 1.8));
-        const rx = -sp.tz;
-        const rz = sp.tx;
-        const edgeW = prefSide < 0 ? sp.left : sp.right;
-        const edgeWHyd = prefSide < 0 ? spHyd.left : spHyd.right;
-
-        const gx = sp.x + rx * prefSide * (edgeW + 3.4);
-        const gz = sp.z + rz * prefSide * (edgeW + 3.4);
-        const gy = terrain.getHeight(gx, gz);
-        if (gy + baseElev > maxElev) continue;
-
-        const hx = spHyd.x + rx * prefSide * (edgeWHyd + 2.8);
-        const hz = spHyd.z + rz * prefSide * (edgeWHyd + 2.8);
-
-        if (edges.clearance(gx, gz) < 2.1 || edges.clearance(hx, hz) < 1.8) continue;
-        if (pointInAnyBox(boxes, gx, gz, 1.8) || pointInAnyBox(boxes, hx, hz, 1.5)) continue;
-        if (input.isNearParkFeature?.(gx, gz, 10.0)) continue;
-        if (snowGuns.some((sg) => Math.hypot(sg.x - gx, sg.z - gz) < 38.0)) continue;
-
-        const inwardYaw = Math.atan2(-rx * prefSide, -rz * prefSide);
-        snowGuns.push({
-          trailId: tr.id,
-          side: prefSide,
-          x: gx,
-          y: gy,
-          z: gz,
-          yaw: inwardYaw,
-          hydrantX: hx,
-          hydrantY: terrain.getHeight(hx, hz),
-          hydrantZ: hz,
-          hydrantYaw: inwardYaw,
-        });
-      }
-    }
-  }
-
   // At most ONE start arch per resort, with every pillar strictly outside all runs
   let startArch: StartArchPlacement | null = null;
   if (facilities?.startArch?.enabled !== false) {
@@ -964,8 +997,6 @@ export function planResortFacilities(input: FacilityRuleInputs): ResortFacilityP
       if (startArch) break;
     }
   }
-
-  const nightPlan = planNightFloodlights({ ...input, lifts: spacedLifts, liftsAlreadySpaced: true });
 
   return {
     provenance: facilities?.provenance ?? netPlan.stats.provenance,

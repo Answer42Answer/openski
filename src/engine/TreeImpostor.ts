@@ -4,28 +4,14 @@ import { patchMaterialWithTerrainLight } from './TerrainLighting';
 import {
   FOREST_LOD_FADE_GLSL,
   FOREST_SNOW_GLSL,
+  FOREST_RIM_GLSL,
   FOREST_TINT_GLSL,
   forestTreeHash01,
 } from './ForestShading';
 import type { SpeciesGeometrySet } from './TreeSpecies';
 
-/**
- * High-resolution, zero-smear hemi-octahedral tree impostor baker & single-draw Far LOD renderer (C2).
- *
- * Key upgrades over C1:
- * - Exact power-of-two 4x4 slot grid on 4096x4096 desktop (2048x2048 mobile) with an 8x8
- *   hemi-octahedral view table (64 view angles, ~13 deg apart -> 128x128 square POT cells on desktop,
- *   64x64 on mobile). Zero non-POT mipmap bleed across cell boundaries, zero baking aspect squash!
- * - Crisp 1-tap dominant view with narrow-seam 2-tap blend (eliminates sideways 3-view smearing
- *   and cuts fragment texture bandwidth by ~65%).
- * - Regular-octagon billboard polygon circumscribed around the unit sphere projection (clips 17.2%
- *   empty corner overdraw in the vertex shader) + elevation-corrected vertical scale (zero overhead smear).
- * - Multi-pass edge dilation with dark evergreen fallback + Castano mip-alpha coverage preservation.
- * - Shares exact `applyForestSnowClumps` and `forestTreeTint` from ForestShading.ts so Near, Mid,
- *   and Far match in color, snow coverage, windward accumulation, and brightness.
- * - Zero-Bayer staggered alpha-to-coverage cross-fade (invisible at 1:1 pixels with 4x MSAA).
- */
-
+// The far batch uses the same four crown shapes as the 3D trees. Each
+// instance is a cropped quad, oriented toward the camera and relit in world space.
 export const IMPOSTOR_OCT_GRID = 8; // 8x8 = 64 upper-hemisphere view angles per silhouette
 
 /** Encode a unit upper-hemisphere direction (y >= 0) into hemi-octahedral UV in [0, 1]^2. */
@@ -66,11 +52,13 @@ export function computeImpostorLayout(
 ): ImpostorAtlasLayout {
   const targetSize = mobilePerf ? 2048 : 4096;
   const atlasSize = Math.min(targetSize, maxTexSize >= 4096 ? 4096 : 2048);
-  // Exact 4x4 power-of-two slot grid: 16 slots of 1024x1024 (desktop) or 512x512 (mobile)
-  const slotCols = 4;
+  // Five-species forests previously remapped the fourth silhouette to
+  // the first at the switch. Use 96x128 cells there (48x64 on mobile).
+  // Integer, mip-aligned cells fit all twenty shapes in the existing RTs.
+  const slotCols = Math.max(4, speciesCount);
   const slotRows = 4;
-  const variantsPerSpecies = Math.max(1, Math.min(4, Math.floor((slotCols * slotRows) / Math.max(1, speciesCount))));
-  const slotW = atlasSize / slotCols;
+  const variantsPerSpecies = 4;
+  const slotW = Math.floor(16 / slotCols) * (atlasSize / 16);
   const slotH = atlasSize / slotRows;
   const cellW = slotW / IMPOSTOR_OCT_GRID;
   const cellH = slotH / IMPOSTOR_OCT_GRID;
@@ -156,16 +144,11 @@ void main() {
 
   // Drooping undersides stay rich shadowed deep winter evergreen (never frosted/white underside!)
   if (!gl_FrontFacing && isCard > 0.5) {
-    n = normalize(vec3(-n.x * 0.45, min(n.y * 0.22, -0.22), -n.z * 0.45));
-    if (isCard < 1.5) {
-      baseRgb *= vec3(0.42, 0.52, 0.48);
-    }
-  } else if (isCard > 0.5 && isCard < 1.5 && vTreeData.x < 0.12) {
-    // Dedicated dark under-bough evergreen skirt card
-    baseRgb *= vec3(0.46, 0.56, 0.52);
+    n = normalize(vec3(-n.x * .45, min(n.y * .22, -.22), -n.z * .45));
   }
+  baseRgb = forestNeedles(baseRgb, isCard, vTreeData.x, n.y);
 
-  // Subtle neutral windward = 0.52 in tree-local bake; world-space windward bias is applied dynamically at runtime!
+  // Average wind exposure across orientations for the baked stand.
   vec4 snowRes = applyForestSnowClumps(
     baseRgb,
     n,
@@ -176,7 +159,7 @@ void main() {
     uSnowLoad,
     0.52
   );
-  vec3 finalRgb = snowRes.rgb;
+  vec3 finalRgb = snowRes.rgb * mix(1., clamp(vColor.g * 1.10, .38, 1.), snowRes.a);
   float snowMask = snowRes.a;
 
   // Gently round normal slightly toward dome crest on thick clumped snow pillows
@@ -192,7 +175,7 @@ void main() {
 }
 `;
 
-// Multi-pass 5x5 alpha-dilation shader clamped strictly inside each POT 128x128 (or 64x64) cell!
+// Multi-pass 5x5 dilation, clamped to each view cell.
 // Eliminates both black fringes AND pale cyan background bleed across all mipmap levels.
 const DILATE_VERT = /* glsl */ `
 varying vec2 vUv;
@@ -274,34 +257,6 @@ export interface ImpostorBakeSpec {
   treeCoverage: boolean;
 }
 
-/** Build a regular octagon circumscribed around the unit disk x^2 + y^2 <= 1 (17.2% less raster area than a square!). */
-function createOctagonBillboardGeometry(): THREE.BufferGeometry {
-  const k = Math.tan(Math.PI / 8); // ~0.41421356
-  const verts = [
-    -k, -1, 0,
-     k, -1, 0,
-     1, -k, 0,
-     1,  k, 0,
-     k,  1, 0,
-    -k,  1, 0,
-    -1,  k, 0,
-    -1, -k, 0,
-  ];
-  const normals = new Float32Array(8 * 3);
-  for (let i = 0; i < 8; i++) normals[i * 3 + 1] = 1;
-  const uvs = new Float32Array(8 * 2);
-  for (let i = 0; i < 8; i++) {
-    uvs[i * 2] = verts[i * 3] * 0.5 + 0.5;
-    uvs[i * 2 + 1] = verts[i * 3 + 1] * 0.5 + 0.5;
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7]);
-  return geo;
-}
-
 export class TreeImpostorSystem {
   public readonly layout: ImpostorAtlasLayout;
   public readonly mesh: THREE.InstancedMesh;
@@ -342,7 +297,9 @@ export class TreeImpostorSystem {
     speciesIdx: Uint8Array,
     variantIdx: Uint8Array,
     snowLoad: Uint8Array,
-    tintHash: Uint8Array
+    tintHash: Uint8Array,
+    leanX: Float32Array,
+    leanZ: Float32Array
   ) {
     this.spec = spec;
     this.layout = computeImpostorLayout(spec.speciesSets.length, spec.mobilePerf);
@@ -374,8 +331,8 @@ export class TreeImpostorSystem {
       uAtlasSize: { value: atlasSize },
       uSlotCols: { value: slotCols },
       uOctGrid: { value: octGrid },
-      uMidEndMin: { value: spec.mobilePerf ? 62 : 82 },
-      uMidEndMax: { value: spec.mobilePerf ? 67 : 88 },
+      uMidEndMin: { value: spec.mobilePerf ? 55 : 68 },
+      uMidEndMax: { value: spec.mobilePerf ? 67 : 84 },
       uVeryFarStart: { value: spec.mobilePerf ? 1550 : 2800 },
       uVeryFarEnd: { value: spec.mobilePerf ? 2050 : 3500 },
       uSunDir: { value: new THREE.Vector3(-0.6, 0.35, 0.7).normalize() },
@@ -383,12 +340,12 @@ export class TreeImpostorSystem {
       uFrustum: { value: frustumPlanes },
     };
 
-    const octGeo = createOctagonBillboardGeometry();
+    const quadGeo = new THREE.PlaneGeometry(2, 2);
 
     // Pre-pack static per-instance attributes ONCE at load (zero runtime CPU overhead!)
     const cap = Math.max(1, treeCount);
-    const impGeom = new Float32Array(cap * 4); // (radiusW, radiusH, yaw, slotId)
-    const impLook = new Float32Array(cap * 4); // (tintNorm, snowNorm, unused, treeHash01)
+    const impGeom = new Float32Array(cap * 4); // (radiusW, radiusH, yaw, slotId + half crop)
+    const impLook = new Float32Array(cap * 4); // (tintNorm, snowNorm, root offset, treeHash01)
     const matArr = new Float32Array(cap * 16);
 
     for (let i = 0; i < treeCount; i++) {
@@ -404,7 +361,12 @@ export class TreeImpostorSystem {
 
       const o16 = i * 16;
       matArr[o16] = 1;
+      // Small-angle YXZ trunk lean in the otherwise identity basis.
+      // Shear the quad at its foot so the tree keeps its pose at handoff.
+      const c = Math.cos(yaw[i]), s = Math.sin(yaw[i]);
+      matArr[o16 + 4] = s * leanX[i] - c * leanZ[i];
       matArr[o16 + 5] = 1;
+      matArr[o16 + 6] = c * leanX[i] + s * leanZ[i];
       matArr[o16 + 10] = 1;
       matArr[o16 + 12] = tx[i];
       matArr[o16 + 13] = cy;
@@ -415,16 +377,16 @@ export class TreeImpostorSystem {
       impGeom[o4] = rW;
       impGeom[o4 + 1] = rH;
       impGeom[o4 + 2] = yaw[i];
-      impGeom[o4 + 3] = spI * variantsPerSpecies + vI;
+      impGeom[o4 + 3] = spI * variantsPerSpecies + vI + .5 * b.widthRatio;
 
       impLook[o4] = tintHash[i] / 255;
       impLook[o4 + 1] = snowLoad[i] / 255;
-      impLook[o4 + 2] = 0;
+      impLook[o4 + 2] = b.centerY * sy;
       impLook[o4 + 3] = forestTreeHash01(i);
     }
 
-    octGeo.setAttribute('aImpGeom', new THREE.InstancedBufferAttribute(impGeom, 4));
-    octGeo.setAttribute('aImpLook', new THREE.InstancedBufferAttribute(impLook, 4));
+    quadGeo.setAttribute('aImpGeom', new THREE.InstancedBufferAttribute(impGeom, 4));
+    quadGeo.setAttribute('aImpLook', new THREE.InstancedBufferAttribute(impLook, 4));
 
     const allowSeamBlend = !spec.mobilePerf;
     const mat = new THREE.MeshLambertMaterial({
@@ -483,17 +445,14 @@ export class TreeImpostorSystem {
         vec3 toCam = cameraPosition - center;
         float dist = length(toCam);
         float jitter = (aImpLook.w - 0.5) * 3.0;
-        float effDist = dist + jitter;
+        // Match the 3D fade at the trunk base, including on steep slopes.
+        float effDist = length(toCam + vec3(0., aImpLook.z, 0.)) + jitter;
         vTreeDist = effDist;
         vImpYaw = aImpGeom.z;
-        vImpLook = vec3(aImpLook.x, aImpLook.y, aImpLook.w);
+        vImpLook = vec3(aImpLook.xy, position.y * .5 + .5);
 
         // GPU distance + 6-plane frustum culling (culled billboards collapse outside clip space -> 0 fragments!)
-        ${useCoverage
-          ? `bool keep = (effDist >= uMidEndMin - 1.5) && (effDist <= uVeryFarEnd + maxR);`
-          : `float midSplit = 0.5 * (uMidEndMin + uMidEndMax);
-             bool keep = (effDist >= midSplit) && (effDist <= uVeryFarEnd + maxR);`
-        }
+        bool keep = effDist >= uMidEndMin && effDist <= uVeryFarEnd + maxR;
         if (keep) {
           float padR = maxR * 1.15;
           for (int k = 0; k < 6; k++) {
@@ -526,7 +485,10 @@ export class TreeImpostorSystem {
                effRadH *= farShrink;`
             : ''
           }
-          transformed = rightW * (position.x * radW) + upW * (position.y * effRadH);
+          float crop = 2. * fract(aImpGeom.w);
+          transformed = rightW * (position.x * radW * crop) + upW * (position.y * effRadH);
+
+          transformed.xz += instanceMatrix[1].xz * aImpLook.z;
 
           // Rotate view direction into tree-local space (-yaw around Y)
           float cy = cos(vImpYaw), sy = sin(vImpYaw);
@@ -565,17 +527,17 @@ export class TreeImpostorSystem {
           if (w2 > domW) { altC = domC; altW = domW; domC = c2; domW = w2; }
           else if (w2 > altW) { altC = c2; altW = w2; }
 
-          float slotIdx = floor(aImpGeom.w + 0.5);
+          float slotIdx = floor(aImpGeom.w);
           float slotCol = mod(slotIdx, uSlotCols);
           float slotRow = floor(slotIdx / uSlotCols + 0.0001);
           vec2 slotOrigin = vec2(slotCol, slotRow) * uSlotUv;
 
-          vec2 quadUv = position.xy * 0.5 + 0.5;
+          vec2 quadUv = position.xy * vec2(.5 * crop, .5) + .5;
           vUvDom = octCellUv(slotOrigin, domC, quadUv);
           vUvAlt = octCellUv(slotOrigin, altC, quadUv);
           ${allowSeamBlend
             ? `float seamRatio = altW / max(0.001, domW + altW);
-               vBlendAlt = domW > 0.68 ? 0.0 : smoothstep(0.30, 0.50, seamRatio) * 0.5;`
+               vBlendAlt = smoothstep(0.26, 0.50, seamRatio) * 0.5;`
             : `vBlendAlt = 0.0;`
           }
         }
@@ -609,19 +571,25 @@ export class TreeImpostorSystem {
 
         ${FOREST_LOD_FADE_GLSL}
         ${FOREST_TINT_GLSL}
+        ${FOREST_RIM_GLSL}
       `)
         .replace('#include <map_fragment>', /* glsl */ `
           if (vCulled > 0.5) discard;
 
           // Sample dominant albedo FIRST and discard empty billboard space BEFORE uImpNormal & lighting!
-          vec4 sDom = texture2D(uImpAlbedo, vUvDom);
+          // Both views use the same derivatives. Evaluate them before
+          // divergent alpha tests so fine silhouettes stay mip-stable.
+          float stand = smoothstep(78., 219., vTreeDist);
+          vec2 dx = dFdx(vUvDom) * (1. + .65 * stand);
+          vec2 dy = dFdy(vUvDom) * (1. + .65 * stand);
+          vec4 sDom = textureGrad(uImpAlbedo, vUvDom, dx, dy);
           float impAlpha = sDom.a;
           vec3 impRgb = sDom.rgb;
           float altMix = 0.0;
 
           ${allowSeamBlend ? /* glsl */ `
             if (vBlendAlt > 0.01) {
-              vec4 sAlt = texture2D(uImpAlbedo, vUvAlt);
+              vec4 sAlt = textureGrad(uImpAlbedo, vUvAlt, dx, dy);
               float w0 = sDom.a * (1.0 - vBlendAlt);
               float w1 = sAlt.a * vBlendAlt;
               impAlpha = w0 + w1;
@@ -632,55 +600,50 @@ export class TreeImpostorSystem {
             }
           ` : ''}
 
-          // Castano alpha-mip coverage preservation: keeps distant conifer tips crisp & full across mips!
-          vec2 dxTex = dFdx(vUvDom * uAtlasSize);
-          vec2 dyTex = dFdy(vUvDom * uAtlasSize);
-          float mipEst = max(0.0, 0.5 * log2(max(dot(dxTex, dxTex), dot(dyTex, dyTex))));
-          impAlpha = clamp(impAlpha * (1.0 + min(mipEst, 3.5) * 0.30), 0.0, 1.0);
-
+          // Retain crown coverage at high mips without magnifying every
+          // subpixel twig into a hard, opaque speck.
+          float footprint2 = max(dot(dx,dx), dot(dy,dy)) * uAtlasSize * uAtlasSize;
+          float mip = clamp(.5 * log2(max(1., footprint2)), 0., 3.5);
+          impAlpha = min(1., impAlpha * (1. + .16 * mip));
+          float lodFade = forestFadeIn(vTreeDist, uMidEndMin, uMidEndMax);
           #ifdef ALPHA_TO_COVERAGE
-            float lodFade = forestFadeIn(vTreeDist, uMidEndMin, uMidEndMax)
-                          * forestFadeOut(vTreeDist, uVeryFarStart, uVeryFarEnd);
-            if (lodFade < 0.02 || impAlpha < 0.14) discard;
-            float finalA = clamp((impAlpha - 0.12) * 1.48, 0.0, 1.0) * lodFade;
+            float finalA = impAlpha * lodFade * forestFadeOut(vTreeDist, uVeryFarStart, uVeryFarEnd);
+            if (finalA < .075) discard;
           #else
-            if (impAlpha < 0.36) discard;
-            float finalA = impAlpha;
+            if (impAlpha * lodFade < .31) discard;
+            float finalA = 1.;
           #endif
 
-          // Only fetch uImpNormal for surviving opaque/edge tree pixels!
-          vec4 impNormPack = texture2D(uImpNormal, vUvDom);
-          ${allowSeamBlend ? /* glsl */ `
-            if (altMix > 0.02) {
-              impNormPack = mix(impNormPack, texture2D(uImpNormal, vUvAlt), altMix);
-            }
-          ` : ''}
-
-          // Decode baked tree-local normal & rotate by instance yaw into world space
-          vec3 locN = normalize(impNormPack.rgb * 2.0 - 1.0);
-          float nCy = cos(vImpYaw), nSy = sin(vImpYaw);
-          vec3 impWorldN = normalize(vec3(
-            locN.x * nCy + locN.z * nSy,
-            locN.y,
-            -locN.x * nSy + locN.z * nCy
-          ));
-
-          // Decode gamma-2 albedo back to linear light + matched per-tree tint + world windward snow modulation!
-          impRgb = impRgb * impRgb;
-          impRgb *= forestTreeTint(vImpLook.x);
-
-          // Subtle world-space windward/per-tree snow brightness match (zero pop from Mid -> Far!)
-          float impSnowMask = impNormPack.a;
-          float windDot = dot(normalize(impWorldN.xz + vec2(0.0001)), vec2(-0.64, -0.768));
-          float snowDelta = clamp((vImpLook.y - 0.52) * 0.45 + windDot * 0.20, -0.22, 0.30) * smoothstep(0.12, 0.65, impWorldN.y);
-          if (snowDelta > 0.0) {
-            impRgb = mix(impRgb, vec3(0.80, 0.85, 0.91), snowDelta * (0.35 + 0.65 * impSnowMask));
-          } else {
-            impRgb *= 1.0 + snowDelta * impSnowMask * 0.45;
+          // The nearest stands retain branch normals. At distance, smoothly
+          // approach a sky-facing canopy and retire both normal samples.
+          float crown = smoothstep(.18, .90, vImpLook.z);
+          vec3 impWorldN = vec3(0., 1., 0.);
+          float impSnowMask = vImpLook.y * crown;
+          if (vTreeDist < 300.) {
+            vec4 impNormPack = textureGrad(uImpNormal, vUvDom, dx, dy);
+            ${allowSeamBlend ? /* glsl */ `
+              if (altMix > .02) {
+                impNormPack = mix(impNormPack, textureGrad(uImpNormal, vUvAlt, dx, dy), altMix);
+              }
+            ` : ''}
+            vec3 locN = impNormPack.rgb * 2. - 1.;
+            float nCy = cos(vImpYaw), nSy = sin(vImpYaw);
+            vec3 branch = vec3(locN.x*nCy + locN.z*nSy, locN.y, locN.z*nCy - locN.x*nSy);
+            float farMix = smoothstep(180., 300., vTreeDist);
+            vec3 canopy = vec3(0., .48 + .43*crown, 0.);
+            vec3 average = mix(branch, canopy, mix(.76*stand, 1., farMix));
+            impWorldN = normalize(average + vec3(0., .018, 0.));
+            impSnowMask = mix(impNormPack.a, impSnowMask, farMix);
           }
-
-          // Match MeshStandardMaterial (1 - F0 = 0.96) diffuse calibration so Far matches Near & Mid identically
-          diffuseColor *= vec4(impRgb * 0.96, finalA);
+          impRgb *= impRgb;
+          impRgb *= 1. + (vImpLook.y - .68) * .44 * impSnowMask;
+          // Preserve warm bare stems and cool evergreen interiors. Only
+          // snow-bearing upper crowns converge toward the snow colour.
+          float evergreen = smoothstep(.22, .48, vImpLook.y);
+          vec3 body = mix(vec3(.116,.108,.103), vec3(.032,.062,.065), evergreen);
+          vec3 mantle = vec3(.36,.42,.48) * (crown * vImpLook.y);
+          impRgb = mix(impRgb, body + mantle, .80 * stand);
+          diffuseColor *= vec4(impRgb * forestTreeTint(vImpLook.x), finalA);
         `)
         .replace('#include <alphatest_fragment>', /* glsl */ `
           // Alpha test & A2C fade already handled right after albedo fetch above!
@@ -693,18 +656,17 @@ export class TreeImpostorSystem {
           #include <lights_fragment_end>
           #ifdef TERRAIN_IRRADIANCE
             vec3 impViewDirW = normalize(cameraPosition - vTlWorldPos);
-            float impBack = pow(max(dot(-impViewDirW, uSunDir), 0.0), 3.4);
-            reflectedLight.directDiffuse += mix(diffuseColor.rgb * 1.2, vec3(0.92, 0.95, 1.0), impSnowMask * 0.45)
-              * uSunColor * tlSunVis * (0.09 * impBack);
+            reflectedLight.directDiffuse += forestRim(impViewDirW, impWorldN, diffuseColor.rgb, impSnowMask)
+              * tlSunVis;
           #endif
         `);
     };
     mat.customProgramCacheKey = () =>
-      `forestImpostorC2|${allowSeamBlend ? '2tap' : '1tap'}|${spec.treeCoverage ? 'a2c' : 'cut'}`;
+      `forestImpostorC3|${allowSeamBlend ? '2tap' : '1tap'}|${spec.treeCoverage ? 'a2c' : 'cut'}`;
     patchMaterialWithTerrainLight(mat);
     this.material = mat;
 
-    const mesh = new THREE.InstancedMesh(octGeo, mat, cap);
+    const mesh = new THREE.InstancedMesh(quadGeo, mat, cap);
     mesh.instanceMatrix = new THREE.InstancedBufferAttribute(matArr, 16);
     mesh.count = treeCount;
     mesh.visible = treeCount > 0;
@@ -722,7 +684,7 @@ export class TreeImpostorSystem {
   }
 
   /**
-   * Bake all active species x silhouettes into exact POT 8x8 hemi-octahedral cells ONCE at load.
+   * Bake all active species x silhouettes into 8x8 hemi-octahedral cells ONCE at load.
    */
   public bake(renderer: THREE.WebGLRenderer): void {
     if (this.baked) return;
@@ -740,7 +702,7 @@ export class TreeImpostorSystem {
 
     const atlasSize = this.albedoRT.width;
     const { slotCols, slotRows, variantsPerSpecies, octGrid } = this.layout;
-    const slotW = atlasSize / slotCols;
+    const slotW = this.layout.slotW * (atlasSize / this.layout.atlasSize);
     const slotH = atlasSize / slotRows;
     const cellW = slotW / octGrid;
     const cellH = slotH / octGrid;
@@ -802,14 +764,15 @@ export class TreeImpostorSystem {
 
     renderer.shadowMap.autoUpdate = false;
     renderer.autoClear = false;
-    renderer.setScissorTest(true);
+    // r172 scales setViewport/setScissor by the drawing pixel ratio,
+    // including during offscreen passes. Atlas coordinates are physical pixels.
+    const px = 1 / renderer.getPixelRatio();
 
     // Render Mode 0 (Albedo+Alpha) and Mode 1 (Object-Space Normal+SnowMask)
     for (const [mode, target] of [[0, tempAlbedo], [1, tempNormal]] as const) {
       bakeMat.uniforms.uMode.value = mode;
       renderer.setRenderTarget(target);
-      renderer.setViewport(0, 0, atlasSize, atlasSize);
-      renderer.setScissor(0, 0, atlasSize, atlasSize);
+      renderer.setScissorTest(false);
       renderer.setClearColor(0x000000, 0);
       renderer.clear(true, true, false);
 
@@ -847,8 +810,7 @@ export class TreeImpostorSystem {
 
               const vx = slotX + ix * cellW;
               const vy = slotY + iy * cellH;
-              renderer.setViewport(vx, vy, cellW, cellH);
-              renderer.setScissor(vx, vy, cellW, cellH);
+              renderer.setViewport(vx * px, vy * px, cellW * px, cellH * px);
               renderer.render(bakeScene, ortho);
             }
           }
@@ -856,7 +818,7 @@ export class TreeImpostorSystem {
       }
     }
 
-    // 2-Pass 5x5 Alpha-Bleed Dilation (4 px halo inside every POT cell -> clean mipmaps, zero cyan/black fringes!)
+    // Two dilation passes fill a four-pixel margin inside each cell.
     const dilateMat = new THREE.ShaderMaterial({
       vertexShader: DILATE_VERT,
       fragmentShader: DILATE_FRAG,
@@ -877,7 +839,6 @@ export class TreeImpostorSystem {
     });
     const quad = new FullScreenQuad(dilateMat);
     renderer.setScissorTest(false);
-    renderer.setViewport(0, 0, atlasSize, atlasSize);
 
     // Albedo Pass 1: tempAlbedo -> pingRT (1..2 px dilation; pingRT.a = 1.0 original, 0.45 ring-1, 0.0 outer)
     renderer.setRenderTarget(pingRT);

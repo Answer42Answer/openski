@@ -17,10 +17,19 @@ export class NetContact {
   private readonly bow = { value: new Vector4(0,0,0,0) };
   fallImpact = 0;
   load = 0;
+  walking = false;
   get engaged() { return this.elapsed>0; }
+
+  // The closest geometric side may be behind a stretched net.
+  releaseNormal(out: Vector3) {
+    if(!this.engaged)return 0;
+    out.set(this.sideX,0,this.sideZ);
+    return Math.max(0,.9-this.gap);
+  }
 
   reset() {
     this.elapsed = this.entry = this.direct = this.fallImpact = this.load = 0;
+    this.walking=false;
     this.bow.value.set(0,0,0,0);
   }
 
@@ -80,6 +89,9 @@ export class NetContact {
       this.direct=MathUtils.smoothstep(incidence,.35,.9);
       this.reach=this.radius-.58*MathUtils.smoothstep(incidence,.73,.9);
     }
+    // Walking with equipment aligned along a queue needs shoulder
+    // clearance. Preserve the full spring travel of a loaded catch.
+    if(this.walking && this.entry<4)this.reach=Math.min(this.reach,.42);
     const depth=this.reach-this.gap;
     if(depth<=0) {
       this.elapsed=this.entry=this.direct=this.load=0;

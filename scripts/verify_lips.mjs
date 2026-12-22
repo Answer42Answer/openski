@@ -13,6 +13,18 @@ function vertical(track,hz) {
   return [Math.sqrt(sum/(track.length-2)),low,high];
 }
 
+export async function buildPark(load,g,park,trails){
+  const {getTileableNoiseLUT}=await load('TerrainField');
+  g.shaderUniforms.uNoiseTex={value:getTileableNoiseLUT()};
+  g.shaderUniforms.uSnowUse={value:.52};
+  const original=globalThis.fetch;
+  g.paintedSnow=new THREE.MeshLambertMaterial();
+  try {
+    globalThis.fetch=async url=>new Response(readFileSync('public/models/'+url.split('/').pop()));
+    await park.build(trails);
+  } finally {globalThis.fetch=original;}
+}
+
 export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
   const {TerrainParkSystem}=await load('TerrainParkSystem');
   const {SkiPhysics}=await load('SkiPhysics');
@@ -21,15 +33,7 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
   const {buildSafetyNets}=await load('NetRenderer');
   const file=name=>JSON.parse(readFileSync('public/data/resorts/jiangjunshan/'+name+'.json'));
   const data=file('resort_data'),park=new TerrainParkSystem(g),world=new CollisionWorld();
-  const {getTileableNoiseLUT}=await load('TerrainField');
-  g.shaderUniforms.uNoiseTex={value:getTileableNoiseLUT()};
-  g.shaderUniforms.uSnowUse={value:.52};
-  const original=globalThis.fetch;
-  g.paintedSnow=new THREE.MeshLambertMaterial();
-  try {
-    globalThis.fetch=async url=>new Response(readFileSync('public/models/'+url.split('/').pop()));
-    await park.build(data.trails);
-  } finally {globalThis.fetch=original;}
+  await buildPark(load,g,park,data.trails);
   const plan=planResortFacilities({...data,resortId:'jiangjunshan',edges:g.pisteEdges,facilities:file('facilities'),
     terrain:{...g.meta,getHeight:g.getBaseHeight.bind(g),sampleSplat:g.sampleSplat,sampleWinterCover:g.sampleWinterCover},
     isNearParkFeature:park.isNearFeature.bind(park)});

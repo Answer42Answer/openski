@@ -166,21 +166,28 @@ export class CollisionWorld {
     list.push({ x, z, r, kind });
   }
 
-  public nearFence(x:number,z:number,radius:number){
+  public nearFence(x:number,z:number,radius:number,away?:THREE.Vector3){
+    let best=radius*radius;
     const s=this.cellSize;
     for(let i=Math.floor((x-radius)/s);i<=Math.floor((x+radius)/s);i++){
       for(let j=Math.floor((z-radius)/s);j<=Math.floor((z+radius)/s);j++){
         const runs=this.fenceCells.get(this.key(i,j));
         if(!runs)continue;
-        for(const seg of runs){
+        for(let k=0;k<runs.length;k++){
+          const seg=runs[k];
           const dx=seg.bx-seg.ax,dz=seg.bz-seg.az;
           const u=x-seg.ax,v=z-seg.az;
           const t=THREE.MathUtils.clamp((u*dx+v*dz)/Math.max(.0001,dx*dx+dz*dz),0,1);
-          if((u-t*dx)**2+(v-t*dz)**2<radius*radius)return true;
+          const rx=u-t*dx,rz=v-t*dz,d=rx*rx+rz*rz;
+          if(d>=best)continue;
+          if(!away)return true;
+          best=d;
+          if(d>1e-10)away.set(rx,0,rz).normalize();
+          else away.set(dz,0,-dx).normalize();
         }
       }
     }
-    return false;
+    return best<radius*radius;
   }
 
   public addFenceSegment(ax: number, az: number, bx: number, bz: number): void {

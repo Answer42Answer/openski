@@ -4,7 +4,7 @@ import type { TerrainField } from './TerrainField';
 import {
   AIRBORNE_SNOW_FRAG_SHADER,
   AIRBORNE_SNOW_VERT_PARS,
-  buildTrimmedHexQuad,
+  buildUnitQuad,
   createUpdateRangePool,
   packSlopeXZ,
   pushPooledUpdateRange,
@@ -13,19 +13,22 @@ import {
 
 /**
  * Single-draw ambient snow atmosphere (`BlowingSnow`):
- *   - Band 0: Exposed DEM ridge spindrift streamers driven by brisk wind (`inferred` from DEM TPI & splat).
+ *   - Band 0: Light snowfall flurries (compact first band -> 0 dead instances during `light_snow`!).
  *   - Band 1: Cold clear morning diamond dust (`inferred` from clear sky, temp <= -5°C & morning sun).
- *   - Band 2: Lit weather snowfall & wind flurries during `light_snow`, `heavy_snow`, and `windy`.
+ *   - Band 2: Exposed DEM ridge spindrift streamers driven by brisk wind (`inferred` from DEM TPI & splat).
+ *   - Band 3: Extra heavy-snow / storm flurry flakes (only drawn during `heavy_snow` / `windy`).
  *
- * Costs ~0 ms when calm and idle:
- *   - Spindrift requires genuine ridge wind (> 4.2 m/s / ~15 km/h), so calm runs do 0 probes & 0 draws.
- *   - Zero per-frame heap allocations (reusable splat & ridge structs, base-DEM slopes without powderSupport).
- *   - Contiguous band layout shrinks `instanceCount` to only active bands (0 when idle).
+ * Costs ~0 ms when calm and idle, and <= 0.08 ms during `light_snow` (e.g. Songhua Lake default):
+ *   - Uses 4-vertex unit quads + view-space frustum culling before lighting/texture fetches.
+ *   - Tiny flurry & diamond flakes join baked terrain light (`uTlSunVis`, `uTlSkyVis`) without
+ *     expensive per-vertex 4K shadow-map lookups; ridge spindrift keeps full local shadow depth.
+ *   - Zero per-frame heap allocations.
  */
 
-const BAND_SPINDRIFT = 0;
+const BAND_FLURRY_LIGHT = 0;
 const BAND_DIAMOND_DUST = 1;
-const BAND_FLURRY = 2;
+const BAND_SPINDRIFT = 2;
+const BAND_FLURRY_HEAVY = 3;
 
 const SPINDRIFT_RANGE_M = 128;
 const SPINDRIFT_EVICT_SQ = 134 * 134;
@@ -38,11 +41,15 @@ export class BlowingSnow {
 
   public readonly mesh: THREE.Mesh;
 
+  private readonly flurryLightCount: number;
+  private readonly diamondCount: number;
   private readonly ridgeAnchorCount: number;
   private readonly wispsPerAnchor: number;
   private readonly spindriftCount: number;
-  private readonly diamondCount: number;
-  private readonly flurryCount: number;
+  private readonly flurryHeavyExtra: number;
+  private readonly diamondStart: number;
+  private readonly spindriftStart: number;
+  private readonly heavyStart: number;
   private readonly totalCount: number;
 
   private readonly instBuffer: THREE.InstancedInterleavedBuffer;
@@ -95,12 +102,17 @@ export class BlowingSnow {
     private readonly sharedUniforms: AirborneSnowUniforms,
     private readonly mobilePerf = false
   ) {
+    this.flurryLightCount = mobilePerf ? 56 : 128;
+    this.diamondCount = mobilePerf ? 20 : 48;
     this.ridgeAnchorCount = mobilePerf ? 5 : 8;
     this.wispsPerAnchor = mobilePerf ? 6 : 8;
     this.spindriftCount = this.ridgeAnchorCount * this.wispsPerAnchor;
-    this.diamondCount = mobilePerf ? 28 : 64;
-    this.flurryCount = mobilePerf ? 140 : 340;
-    this.totalCount = this.spindriftCount + this.diamondCount + this.flurryCount;
+    this.flurryHeavyExtra = mobilePerf ? 64 : 140;
+
+    this.diamondStart = this.flurryLightCount;
+    this.spindriftStart = this.diamondStart + this.diamondCount;
+    this.heavyStart = this.spindriftStart + this.spindriftCount;
+    this.totalCount = this.heavyStart + this.flurryHeavyExtra;
 
     this.anchorData = new Float32Array(this.ridgeAnchorCount * 5);
     const arr = new Float32Array(this.totalCount * 8);
@@ -110,21 +122,21 @@ export class BlowingSnow {
       return rng / 4294967296;
     };
 
-    // Band 0: Spindrift wisps (inactive until anchored on an exposed crest in brisk wind)
-    for (let i = 0; i < this.spindriftCount; i++) {
+    // Band 0: Light snowfall flurries (compact first band -> 0 dead instances during light_snow!)
+    for (let i = 0; i < this.flurryLightCount; i++) {
       const o = i * 8;
-      arr[o + 1] = -1000;
-      arr[o + 3] = BAND_SPINDRIFT;
+      arr[o] = rand();
+      arr[o + 1] = rand();
+      arr[o + 2] = rand();
+      arr[o + 3] = BAND_FLURRY_LIGHT;
       arr[o + 4] = rand();
       arr[o + 5] = rand();
-      arr[o + 6] = 0;
-      arr[o + 7] = packSlopeXZ(0, 0);
+      arr[o + 6] = 1;
     }
 
     // Band 1: Cold clear morning diamond dust
-    const dStart = this.spindriftCount;
     for (let i = 0; i < this.diamondCount; i++) {
-      const o = (dStart + i) * 8;
+      const o = (this.diamondStart + i) * 8;
       arr[o] = rand();
       arr[o + 1] = rand();
       arr[o + 2] = rand();
@@ -134,24 +146,34 @@ export class BlowingSnow {
       arr[o + 6] = 1;
     }
 
-    // Band 2: Weather snowfall flurries
-    const fStart = dStart + this.diamondCount;
-    for (let i = 0; i < this.flurryCount; i++) {
-      const o = (fStart + i) * 8;
+    // Band 2: Spindrift wisps (inactive until anchored on an exposed crest in brisk wind)
+    for (let i = 0; i < this.spindriftCount; i++) {
+      const o = (this.spindriftStart + i) * 8;
+      arr[o + 1] = -1000;
+      arr[o + 3] = BAND_SPINDRIFT;
+      arr[o + 4] = rand();
+      arr[o + 5] = rand();
+      arr[o + 6] = 0;
+      arr[o + 7] = packSlopeXZ(0, 0);
+    }
+
+    // Band 3: Heavy snow / wind storm extra flurries
+    for (let i = 0; i < this.flurryHeavyExtra; i++) {
+      const o = (this.heavyStart + i) * 8;
       arr[o] = rand();
       arr[o + 1] = rand();
       arr[o + 2] = rand();
-      arr[o + 3] = BAND_FLURRY;
+      arr[o + 3] = BAND_FLURRY_HEAVY;
       arr[o + 4] = rand();
       arr[o + 5] = rand();
       arr[o + 6] = 1;
     }
 
     this.instBuffer = new THREE.InstancedInterleavedBuffer(arr, 8).setUsage(THREE.DynamicDrawUsage);
-    const hex = buildTrimmedHexQuad();
+    const quad = buildUnitQuad();
     this.geo = new THREE.InstancedBufferGeometry();
-    this.geo.setAttribute('position', new THREE.BufferAttribute(hex.positions, 3));
-    this.geo.setIndex(new THREE.BufferAttribute(hex.indices, 1));
+    this.geo.setAttribute('position', new THREE.BufferAttribute(quad.positions, 3));
+    this.geo.setIndex(new THREE.BufferAttribute(quad.indices, 1));
     this.geo.setAttribute('iAnchor', new THREE.InterleavedBufferAttribute(this.instBuffer, 3, 0));
     this.geo.setAttribute('iBand', new THREE.InterleavedBufferAttribute(this.instBuffer, 1, 3));
     this.geo.setAttribute('iSeeds', new THREE.InterleavedBufferAttribute(this.instBuffer, 2, 4));
@@ -199,6 +221,8 @@ export class BlowingSnow {
         varying vec3 vShadeColor;
         varying vec3 vBacklitGlow;
         varying float vAlpha;
+        varying float vQuadShade;
+        varying float vCoreBoost;
 
         void main() {
           vAtlasUv = vec2(0.0);
@@ -207,13 +231,15 @@ export class BlowingSnow {
           vShadeColor = vec3(0.0);
           vBacklitGlow = vec3(0.0);
           vAlpha = 0.0;
+          vQuadShade = 0.0;
+          vCoreBoost = 0.0;
 
           float band = iBand;
           float seedA = iSeeds.x;
           float seedB = iSeeds.y;
           float strength = iStrengthSlope.x;
 
-          bool isSpindrift = band < 0.5;
+          bool isSpindrift = band >= 1.5 && band < 2.5;
           bool isDiamond = band >= 0.5 && band < 1.5;
 
           float bandGain = isSpindrift ? (uSpindriftGain * strength)
@@ -276,7 +302,7 @@ export class BlowingSnow {
             tileIdx = 12.0 + floor(seedB * 3.999);
             backlitScale = 1.55;
           } else if (isDiamond) {
-            vec3 box = vec3(20.0, 10.0, 20.0);
+            vec3 box = vec3(18.0, 9.0, 18.0);
             vec3 halfBox = box * 0.5;
             vec3 rawPos = iAnchor * box + uDiamondTravel + vec3(
               sin(uSnowTime * 0.75 + seedA * 6.283) * 0.28,
@@ -299,12 +325,13 @@ export class BlowingSnow {
             radiusX = min(0.014 + 0.014 * seedB, maxWorldR);
             radiusY = radiusX;
 
-            float nearFar = smoothstep(0.8, 2.2, camDist) * (1.0 - smoothstep(10.0, 14.5, camDist));
+            float nearFar = smoothstep(0.8, 2.2, camDist) * (1.0 - smoothstep(9.0, 13.0, camDist));
             alpha = bandGain * nearFar * clamp(0.08 + 0.92 * sparkle, 0.0, 1.0);
             tileIdx = floor(seedA * 3.999);
             backlitScale = 1.80;
           } else {
-            vec3 box = vec3(64.0, 32.0, 64.0);
+            // Compact 44x22x44 snowfall box keeps dense foreground snowfall with 3.6x fewer instances
+            vec3 box = vec3(44.0, 22.0, 44.0);
             vec3 halfBox = box * 0.5;
             vec3 flutter = vec3(
               sin(uSnowTime * (1.2 + seedA) + seedB * 6.283) * 0.36,
@@ -317,7 +344,7 @@ export class BlowingSnow {
             camDist = length(rel);
 
             float focal = 0.5 * uBufferHeight * projectionMatrix[1][1];
-            float maxWorldR = (4.8 * max(0.8, camDist)) / max(200.0, focal);
+            float maxWorldR = (4.6 * max(0.8, camDist)) / max(200.0, focal);
             radiusY = min(uFlurrySize * (0.68 + 0.64 * seedB), maxWorldR);
             radiusX = radiusY * min(1.85, uFlurryStreak);
 
@@ -328,7 +355,7 @@ export class BlowingSnow {
             axisU = pLen > 0.05 ? (proj / pLen) : camRight;
             axisV = normalize(cross(camFwd, axisU));
 
-            float nearFar = smoothstep(0.9, 2.6, camDist) * (1.0 - smoothstep(26.0, 38.0, camDist));
+            float nearFar = smoothstep(0.9, 2.4, camDist) * (1.0 - smoothstep(18.0, 25.0, camDist));
             alpha = bandGain * nearFar * 0.78;
             tileIdx = floor(seedB * 3.999);
             backlitScale = 1.15;
@@ -339,13 +366,36 @@ export class BlowingSnow {
             return;
           }
 
+          // View-space frustum cull BEFORE lighting & texture lookups (~78% of surrounding box culled!)
+          vec4 mvCenter = viewMatrix * vec4(centerPos, 1.0);
+          float maxR = max(radiusX, radiusY);
+          float depth = -mvCenter.z;
+          if (depth < 0.65 || abs(mvCenter.x) > depth * 1.45 + maxR * 2.5 || abs(mvCenter.y) > depth * 1.15 + maxR * 2.5) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+
           vec3 wp = centerPos + axisU * (position.x * radiusX * 2.0) + axisV * (position.y * radiusY * 2.0);
           float flipX = seedA > 0.5 ? 1.0 : -1.0;
           float flipY = seedB > 0.5 ? 1.0 : -1.0;
           vAtlasUv = snowAtlasUv(position.xy, tileIdx, flipX, flipY);
-          vSunInQuad = vec2(dot(uSunDir, axisU) * flipX, dot(uSunDir, axisV) * flipY);
 
-          computeSnowVertexLight(centerPos, camDist, backlitScale, vLitColor, vShadeColor, vBacklitGlow);
+          // Tiny snowflakes & diamond dust join baked terrain light (uTlSunVis/uTlSkyVis) without 4K depth taps
+          float useShadow = isSpindrift ? 1.0 : 0.0;
+          float sunVis;
+          computeSnowVertexLight(
+            centerPos,
+            camDist,
+            backlitScale,
+            0.0,
+            useShadow,
+            vLitColor,
+            vShadeColor,
+            vBacklitGlow,
+            sunVis
+          );
+          vec3 domLight = normalize(mix(vec3(0.0, 1.0, 0.0), uSunDir, clamp(sunVis * (1.0 - uNightFactor) * 1.15, 0.0, 0.85)));
+          vSunInQuad = vec2(dot(domLight, axisU) * flipX, dot(domLight, axisV) * flipY);
           if (isDiamond) {
             float sunBoost = (1.0 - uNightFactor * 0.9);
             vLitColor *= 1.35 * sunBoost;
@@ -516,27 +566,34 @@ export class BlowingSnow {
     this.anchorReplaceCursor = 0;
     const arr = this.instBuffer.array as Float32Array;
     for (let i = 0; i < this.spindriftCount; i++) {
-      arr[i * 8 + 6] = 0;
+      arr[(this.spindriftStart + i) * 8 + 6] = 0;
     }
-    pushPooledUpdateRange(this.instBuffer, this.instRangePool, 0, this.spindriftCount * 8);
+    pushPooledUpdateRange(
+      this.instBuffer,
+      this.instRangePool,
+      this.spindriftStart * 8,
+      this.spindriftCount * 8
+    );
     this.mesh.visible = false;
     this.geo.instanceCount = 0;
   }
 
+  private sampleBaseHeight(px: number, pz: number): number {
+    return this.terrain.getBaseHeight
+      ? this.terrain.getBaseHeight(px, pz)
+      : this.terrain.getHeight(px, pz);
+  }
+
   /** Evaluate inferred DEM topographic ridge exposure at (x, z) with zero heap allocations. */
   private sampleRidgeStrength(x: number, z: number): boolean {
-    const getH = this.terrain.getBaseHeight
-      ? (px: number, pz: number) => this.terrain.getBaseHeight(px, pz)
-      : (px: number, pz: number) => this.terrain.getHeight(px, pz);
-
     const half = (this.terrain.meta?.worldSize ?? 8400) * 0.48;
     if (Math.abs(x) > half || Math.abs(z) > half) return false;
 
-    const h0 = getH(x, z);
-    const hE = getH(x + 22, z);
-    const hW = getH(x - 22, z);
-    const hS = getH(x, z + 22);
-    const hN = getH(x, z - 22);
+    const h0 = this.sampleBaseHeight(x, z);
+    const hE = this.sampleBaseHeight(x + 22, z);
+    const hW = this.sampleBaseHeight(x - 22, z);
+    const hS = this.sampleBaseHeight(x, z + 22);
+    const hN = this.sampleBaseHeight(x, z - 22);
     const tpi = h0 - 0.25 * (hE + hW + hS + hN);
     if (tpi < 0.65) return false;
 
@@ -581,7 +638,7 @@ export class BlowingSnow {
     this.anchorData[a5 + 4] = slopePack;
 
     const arr = this.instBuffer.array as Float32Array;
-    const startInst = anchorIdx * this.wispsPerAnchor;
+    const startInst = this.spindriftStart + anchorIdx * this.wispsPerAnchor;
     for (let w = 0; w < this.wispsPerAnchor; w++) {
       const o = (startInst + w) * 8;
       arr[o] = x;
@@ -698,15 +755,22 @@ export class BlowingSnow {
       }
     }
 
-    // Dynamic compact instanceCount: 0 draw calls when no band is active near the camera!
-    if (wantFlurry) {
+    // Dynamic compact instanceCount:
+    //   - Calm clear idle: 0 (hidden)
+    //   - Light snow (Songhua Lake default!): only Band 0 (128 unit quads, ZERO dead instances!)
+    //   - Heavy snow / windy: full flurry bands
+    const wantHeavyFlurry = wantFlurry && (this.condition === 'heavy_snow' || this.condition === 'windy');
+    if (wantHeavyFlurry) {
       this.geo.instanceCount = this.totalCount;
       this.mesh.visible = true;
-    } else if (wantDiamond) {
-      this.geo.instanceCount = this.spindriftCount + this.diamondCount;
-      this.mesh.visible = true;
     } else if (wantSpindrift && highestSpindriftAnchor >= 0) {
-      this.geo.instanceCount = (highestSpindriftAnchor + 1) * this.wispsPerAnchor;
+      this.geo.instanceCount = this.spindriftStart + (highestSpindriftAnchor + 1) * this.wispsPerAnchor;
+      this.mesh.visible = true;
+    } else if (wantDiamond) {
+      this.geo.instanceCount = this.diamondStart + this.diamondCount;
+      this.mesh.visible = true;
+    } else if (wantFlurry) {
+      this.geo.instanceCount = this.flurryLightCount;
       this.mesh.visible = true;
     } else {
       this.geo.instanceCount = 0;

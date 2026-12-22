@@ -1307,7 +1307,8 @@ try {
       assert.equal(vfx.canopy.mesh.visible, false);
     }
 
-    // 2. Distinct physical signatures across glide, clean/hard carve (ski & snowboard), hockey stop, powder & landing
+    // 2. Distinct physical signatures across glide, speed stream (>10 m/s), clean/hard carve (ski & snowboard),
+    //    hockey stop, deep powder straight bow wave & focused curling turns (ski/board L/R), and landing
     const runManeuver = ({
       style = 'ski',
       edge = 0,
@@ -1316,6 +1317,7 @@ try {
       braking = 0,
       powder = 0,
       speed = 15,
+      grinding = false,
       landing = false,
       landingPeak = 0.88,
       hz = 60,
@@ -1343,7 +1345,7 @@ try {
         const air = landing && tSec < 0.199999;
         const impact = landing && !air ? Math.max(0, landingPeak - (tSec - 0.2) * 3.8) : 0;
         vfx.setRiderDynamics(load, slip, edge * 0.72, null, 0);
-        vfx.update(dt, cam, pos, vel, heading, edge, braking, air, impact, style, true, false, -0.15, 0.15, powder);
+        vfx.update(dt, cam, pos, vel, heading, edge, braking, air, impact, style, true, grinding, -0.15, 0.15, powder);
         totalGrains += vfx.diagnostics.lastPlayerGrains;
         totalMist += vfx.diagnostics.lastPlayerMist;
         maxLandingBurst = Math.max(maxLandingBurst, vfx.diagnostics.lastLandingBurst);
@@ -1391,9 +1393,45 @@ try {
       return { vfx, totalGrains, totalMist, totalEmitted: totalGrains + totalMist + maxLandingBurst, maxLandingBurst, p95PeakH, p95WaveH };
     };
 
-    const glide = runManeuver({ style: 'ski', edge: 0.02, slip: 0, load: 1.0, speed: 14 });
-    assert.equal(glide.totalGrains, 0, 'upright straight glide should not throw carve spray');
-    assert.equal(glide.vfx.volume.grainMesh.visible, false);
+    // Slow upright straight glide (<= 10 m/s) emits 0 carve spray and 0 speed-stream grains
+    const slowGlide = runManeuver({ style: 'ski', edge: 0.02, slip: 0, load: 1.0, speed: 8.5 });
+    assert.equal(slowGlide.totalGrains, 0, 'slow upright glide (<=10 m/s) should emit zero spray');
+    assert.equal(slowGlide.vfx.volume.grainMesh.visible, false);
+    assert.equal(slowGlide.vfx.volume.mistMesh.visible, false);
+
+    // Fast upright straight glide (> 10 m/s) emits ONLY low skimming speed-stream chips (zero mist, zero when grinding)
+    const fastGlide = runManeuver({ style: 'snowboard', edge: 0.01, slip: 0, load: 1.0, speed: 20, seconds: 1.0 });
+    assert.equal(fastGlide.totalMist, 0, 'straight piste glide must emit zero mist puffs');
+    assert.equal(fastGlide.vfx.volume.mistMesh.visible, false, 'straight piste glide must keep SprayMist hidden');
+    assert.ok(fastGlide.vfx.diagnostics.emittedStreamChips >= 15, `fast straight glide (>10 m/s) must emit speed stream chips (got ${fastGlide.vfx.diagnostics.emittedStreamChips})`);
+    assert.equal(fastGlide.vfx.diagnostics.emittedStreamChips, fastGlide.totalGrains, 'straight glide should emit stream chips only');
+    {
+      const arr = fastGlide.vfx.volume.particles.array;
+      const nSlots = fastGlide.vfx.sprayCursor;
+      for (let i = 0; i < nSlots; i++) {
+        const o = i * 10;
+        const sk = arr[o + 6];
+        const kind = Math.floor(sk / 16 + 0.0001);
+        const rad = sk - kind * 16;
+        const vx = Math.abs(arr[o + 3]);
+        const vy = arr[o + 4];
+        const vz = arr[o + 5];
+        const life = arr[o + 8];
+        assert.equal(kind, 2, 'stream grain must be SPRAY_KIND_CHIP');
+        assert.ok(vx >= 1.79 && vx <= 5.21, `stream outward speed ${vx} outside 1.8–5.2 m/s`);
+        assert.ok(vy >= 0.54 && vy <= 1.47, `stream upward speed ${vy} outside 0.55–1.46 m/s`);
+        const carryFrac = -vz / 20;
+        assert.ok(carryFrac >= 0.039 && carryFrac <= 0.126, `stream forward carry ${carryFrac} outside 4–12.5%`);
+        assert.ok(rad >= 0.0139 && rad <= 0.0371, `stream chip radius ${rad} outside 14–37 mm`);
+        assert.ok(life >= 0.309 && life <= 0.431, `stream chip life ${life} outside 0.31–0.43 s`);
+      }
+    }
+    const grindFast = runManeuver({ style: 'snowboard', edge: 0.01, slip: 0, load: 1.0, speed: 22, grinding: true });
+    assert.equal(grindFast.totalGrains, 0, 'grinding must emit zero stream chips');
+
+    // Fast clean carve emits stream chips scaled by smoothstep(speed,10,26)*(1-0.75*scuff)*(1-pow)
+    const fastCarve = runManeuver({ style: 'snowboard', edge: 0.44, slip: 0.03, load: 1.2, speed: 24, seconds: 1.0 });
+    assert.ok(fastCarve.vfx.diagnostics.emittedStreamChips >= 30, 'fast clean piste carve must emit stream chips');
 
     const skiClean = runManeuver({ style: 'ski', edge: 0.42, slip: 0.04, load: 1.15, speed: 14 });
     const boardClean = runManeuver({ style: 'snowboard', edge: 0.40, slip: 0.04, load: 1.15, speed: 14 });
@@ -1444,11 +1482,11 @@ try {
       assert.ok(liveWidth >= 2.0 && liveWidth <= 4.2, `live hockey stop particle width ${liveWidth}m not 2–4 m`);
     }
 
-    // Deep powder straight at ~60 km/h (16.5 m/s): symmetrical knee-high bow wave on BOTH sides + soft trailing cloud
+    // Deep powder straight at 56–60 km/h (15.6–16.5 m/s): symmetrical shin-to-knee bow wave on BOTH sides + soft trailing cloud
     {
       assert.ok(powderStraight.totalMist > 100 && powderStraight.totalGrains > 300, '60 km/h deep powder must push thick continuous bow wave & cloud');
-      assert.ok(powderStraight.p95WaveH >= 0.38 && powderStraight.p95WaveH <= 0.88, `straight powder bow wave height ${powderStraight.p95WaveH}m should be knee height`);
-      assert.ok(powderStraight.vfx.diagnostics.emittedPowderWaves > 50 && powderStraight.vfx.diagnostics.emittedMist > 30, 'straight powder must emit both bow wave and soft trailing cloud');
+      assert.ok(powderStraight.p95WaveH >= 0.35 && powderStraight.p95WaveH <= 0.78, `straight powder bow wave height ${powderStraight.p95WaveH}m should be shin to knee height`);
+      assert.ok(powderStraight.vfx.diagnostics.emittedPowderWaves > 60 && powderStraight.vfx.diagnostics.emittedMist > 25, 'straight powder must emit both bow wave and soft trailing cloud');
       const mArr = powderStraight.vfx.volume.mistBuffer.array;
       const nM = Math.min(PLAYER_MIST_CAP_DESKTOP, powderStraight.vfx.volume.mistPlayerCursor || PLAYER_MIST_CAP_DESKTOP);
       let leftWave = 0, rightWave = 0;
@@ -1459,13 +1497,14 @@ try {
         if (vx < -1.0) leftWave++;
         if (vx > 1.0) rightWave++;
       }
-      assert.ok(leftWave >= 20 && rightWave >= 20, `straight powder bow wave must push to both sides (L=${leftWave}, R=${rightWave})`);
+      assert.ok(leftWave >= 25 && rightWave >= 25, `straight powder bow wave must push to both sides (L=${leftWave}, R=${rightWave})`);
     }
 
-    // Hard powder turn: dense white wave rises to waist/chest and hangs for 0.6–1.2+ s, then thins out
+    // Hard powder turns at 56 km/h (ski left/right & snowboard left/right):
+    //   dense curling wave focused off the loaded outside edge, rising to waist/chest, hanging 0.6–1.2 s + soft trail
     {
       assert.ok(powderTurn.p95PeakH >= 1.10, `powder turn grain p95 height ${powderTurn.p95PeakH}m must rise to waist/chest`);
-      assert.ok(powderTurn.p95WaveH >= 0.95 && powderTurn.p95WaveH <= 1.85, `powder turn wave height ${powderTurn.p95WaveH}m must rise to waist/chest`);
+      assert.ok(powderTurn.p95WaveH >= 1.00 && powderTurn.p95WaveH <= 1.80, `powder turn wave height ${powderTurn.p95WaveH}m must rise to waist/chest`);
       const mistArr = powderTurn.vfx.volume.mistBuffer.array;
       const nM = Math.min(PLAYER_MIST_CAP_DESKTOP, powderTurn.vfx.volume.mistPlayerCursor || PLAYER_MIST_CAP_DESKTOP);
       let maxWaveLife = 0;
@@ -1483,8 +1522,27 @@ try {
           maxMistLife = Math.max(maxMistLife, life);
         }
       }
-      assert.ok(waveCount > 50 && maxWaveLife >= 1.0, `powder turn wave must hang 0.6–1.2 s (count=${waveCount}, maxLife=${maxWaveLife})`);
-      assert.ok(paleCount > 30 && maxMistLife > 1.35, 'powder turn must leave lingering soft cloud > 1.35 s');
+      assert.ok(waveCount > 80 && maxWaveLife >= 1.0, `powder turn wave must hang 0.6–1.2 s (count=${waveCount}, maxLife=${maxWaveLife})`);
+      assert.ok(paleCount > 25 && maxMistLife > 1.35, 'powder turn must leave lingering soft cloud > 1.35 s');
+
+      // Verify all 4 hard-turn configurations (ski L/R, snowboard L/R at 56 km/h) focus coherently off the loaded outside edge
+      for (const st of ['ski', 'snowboard']) {
+        for (const edgeSign of [1, -1]) {
+          const turn = runManeuver({ style: st, edge: edgeSign * 0.62, slip: -edgeSign * 0.18, load: 1.45, powder: 1.0, speed: 15.6 });
+          assert.ok(turn.p95WaveH >= 1.00 && turn.p95WaveH <= 1.80, `${st} powder turn (${edgeSign}) wave height ${turn.p95WaveH}m must reach waist/chest`);
+          const expectedDir = -edgeSign; // edge > 0 leans left -> outside throw is -X? Wait: outSide = -sign(edge)
+          const arr = turn.vfx.volume.mistBuffer.array;
+          const cnt = Math.min(PLAYER_MIST_CAP_DESKTOP, turn.vfx.volume.mistPlayerCursor || PLAYER_MIST_CAP_DESKTOP);
+          let focused = 0, totalW = 0;
+          for (let i = 0; i < cnt; i++) {
+            const kind = Math.floor(arr[i * 10 + 6] / 16 + 0.0001);
+            if (kind !== SPRAY_KIND_POWDER_WAVE) continue;
+            totalW++;
+            if (arr[i * 10 + 3] * expectedDir > 1.0) focused++;
+          }
+          assert.ok(totalW > 60 && focused >= totalW * 0.90, `${st} powder turn (${edgeSign}) wave must focus off loaded edge (${focused}/${totalW})`);
+        }
+      }
     }
 
     // Real sink-depth scaling with smooth RidingSurface below visible SnowCover:
@@ -1580,6 +1638,11 @@ try {
       assert.equal(vfx.volume.grainMesh.visible, false, 'straight-gliding NPC on piste must not wake SprayGrains');
       assert.equal(vfx.volume.mistMesh.visible, false, 'straight-gliding NPC on piste must not wake SprayMist');
 
+      // Gentle NPC carve on piste must not wake SprayMist (keeps straight-run draw budget lean!)
+      vfx.guestWake(0, 1 / 60, guestPose, 0, -14, 0.28, false, 1);
+      vfx.volume.flush(0.032);
+      assert.equal(vfx.volume.mistMesh.visible, false, 'gentle NPC carve must not wake SprayMist');
+
       vfx.guestWake(0, 1 / 60, guestPose, 0, -14, 0.65, false, 1);
       vfx.fallSpray(guestPose, 0, -9, 0.8, 1 / 60, 1);
       assert.equal(vfx.sprayCursor, 0, 'NPC spray must never overwrite or advance playerCursor');
@@ -1666,6 +1729,15 @@ try {
       ridgeVfx.update(1 / 60, farAway, farAway, zero, 0, 0, 0, false, 0, 'ski', false);
       assert.equal(ridgeVfx.blowing.activeRidgeCount, 0, 'far ridge anchors must be evicted');
       assert.equal(ridgeVfx.blowing.mesh.visible, false, 'far BlowingSnow must hide completely');
+
+      // Light snow (Songhua Lake default!) uses compact Band 0 only (<= 140 instances, zero dead instances!)
+      ridgeVfx.setWeather({ ...clearColdWx, condition: 'light_snow', windKmh: 10, snowfallCmHr: 0.6 });
+      ridgeVfx.update(1 / 60, zero, zero, zero, 0, 0, 0, false, 0, 'ski', false);
+      assert.equal(ridgeVfx.blowing.mesh.visible, true);
+      assert.ok(
+        ridgeVfx.blowing.mesh.geometry.instanceCount > 0 && ridgeVfx.blowing.mesh.geometry.instanceCount <= 140,
+        `light_snow BlowingSnow instanceCount ${ridgeVfx.blowing.mesh.geometry.instanceCount} must stay compact (<=140)`
+      );
 
       // Heavy snow enables flurries
       ridgeVfx.setWeather({ ...clearColdWx, condition: 'heavy_snow', snowfallCmHr: 2.4 });

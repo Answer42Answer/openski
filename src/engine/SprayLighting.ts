@@ -115,7 +115,7 @@ export function createUpdateRangePool(capacity = 4): BufferUpdateRange[] {
   return Array.from({ length: capacity }, () => ({ start: 0, count: 0 }));
 }
 
-/** Zero-allocation pooled replacement for `addUpdateRange` with bounded range count. */
+/** Zero-allocation pooled replacement for `addUpdateRange` with alias-safe bounded range count. */
 export function pushPooledUpdateRange(
   attr: THREE.BufferAttribute | THREE.InterleavedBuffer,
   pool: BufferUpdateRange[],
@@ -137,23 +137,41 @@ export function pushPooledUpdateRange(
     }
   }
   if (ranges.length < pool.length) {
-    const slot = pool[ranges.length];
-    slot.start = start;
-    slot.count = count;
-    ranges.push(slot);
-  } else {
-    let minS = start;
-    let maxE = end;
-    for (let i = 0; i < ranges.length; i++) {
-      minS = Math.min(minS, ranges[i].start);
-      maxE = Math.max(maxE, ranges[i].start + ranges[i].count);
+    // Pick an unused slot from pool (safe even after Three.js in-place sort/merge!)
+    let slot: BufferUpdateRange | null = null;
+    for (let p = 0; p < pool.length; p++) {
+      const cand = pool[p];
+      let used = false;
+      for (let i = 0; i < ranges.length; i++) {
+        if (ranges[i] === cand) {
+          used = true;
+          break;
+        }
+      }
+      if (!used) {
+        slot = cand;
+        break;
+      }
     }
-    ranges.length = 1;
-    const slot = pool[0];
-    slot.start = minS;
-    slot.count = maxE - minS;
-    ranges[0] = slot;
+    if (slot) {
+      slot.start = start;
+      slot.count = count;
+      ranges.push(slot);
+      attr.needsUpdate = true;
+      return;
+    }
   }
+  let minS = start;
+  let maxE = end;
+  for (let i = 0; i < ranges.length; i++) {
+    minS = Math.min(minS, ranges[i].start);
+    maxE = Math.max(maxE, ranges[i].start + ranges[i].count);
+  }
+  ranges.length = 1;
+  const slot = pool[0];
+  slot.start = minS;
+  slot.count = maxE - minS;
+  ranges[0] = slot;
   attr.needsUpdate = true;
 }
 
@@ -225,21 +243,27 @@ export const AIRBORNE_SNOW_VERT_PARS = /* glsl */ `
   }
 
   /**
-   * Compute lit-face color, cool shadow-belly color, and backlit Mie rim glow in vertex stage.
-   * Uses the same Lambert RECIPROCAL_PI + live hemiSky + locally-shadow-gated bounce budget as
-   * TerrainMaterial so spray inside tree or mountain shadows matches the shadowed snow around it
-   * (never brighter or flat grey-white), while sunlit backlit spray glows luminously.
+   * Compute lit-face color, cool self-shadowed belly color, backlit Mie rim glow, and sun visibility.
+   * Joins the exact baked terrain-light masks (uTlSunVis, uTlSkyVis) and optional 1-tap shadow map.
+   *
+   * When powderMode > 0 (deep powder waves & breaking crests), internal self-shadowing deepens the
+   * cool-blue underside belly (0.54x) while unoccluded zenith skylight lifts ONLY the top/crest
+   * (~1.30x), making dense curling powder waves cleanly sculpted and readable in mountain shade
+   * without any global brightness boost.
    */
   void computeSnowVertexLight(
     vec3 worldPos,
     float camDist,
     float backlitScale,
+    float powderMode,
+    float useLocalShadow,
     out vec3 litCol,
     out vec3 shadeCol,
-    out vec3 rimGlow
+    out vec3 rimGlow,
+    out float outSunVis
   ) {
     vec4 macro = sampleMacroSnowLight(worldPos.xz);
-    float localShadow = sampleLocalSnowShadow(worldPos, macro.x);
+    float localShadow = useLocalShadow > 0.5 ? sampleLocalSnowShadow(worldPos, macro.x) : 1.0;
 
     if (uTlDebug > 0.5) {
       vec3 dbg = uTlDebug < 1.5 ? vec3(macro.x * localShadow)
@@ -248,42 +272,54 @@ export const AIRBORNE_SNOW_VERT_PARS = /* glsl */ `
       litCol = dbg;
       shadeCol = dbg;
       rimGlow = vec3(0.0);
+      outSunVis = macro.x * localShadow;
       return;
     }
 
     float sunVis = macro.x * localShadow;
     float skyVis = macro.y;
     float bounce = macro.z;
+    outSunVis = sunVis;
 
     vec3 viewDir = (worldPos - cameraPosition) / max(0.001, camDist);
     float daylight = 1.0 - smoothstep(0.28, 0.94, uNightFactor);
     float sunGate = daylight * sunVis;
     float solarElev = smoothstep(0.06, 0.42, max(0.0, uSunDir.y));
 
-    // Dual-lobe Henyey-Greenstein forward scattering:
-    //   broad silver-lining lobe (g=0.55) + tight backlit glow peak (g=0.78)
-    float cosTheta = clamp(dot(viewDir, uSunDir), -1.0, 1.0);
-    float dBroad = max(0.24, 1.3025 - 1.10 * cosTheta);
-    float hgBroad = 0.174 / (dBroad * sqrt(dBroad));
-    float dTight = max(0.11, 1.6084 - 1.56 * cosTheta);
-    float hgTight = 0.098 / (dTight * sqrt(dTight));
-    float miePhase = 0.48 * hgBroad + 0.38 * hgTight;
-    float retro = pow(max(0.0, -cosTheta), 1.6) * 0.18;
+    // Dual-lobe Henyey-Greenstein forward scattering (skipped cheaply when in full shadow)
+    float miePhase = 0.0;
+    float retro = 0.0;
+    if (sunGate > 0.005) {
+      float cosTheta = clamp(dot(viewDir, uSunDir), -1.0, 1.0);
+      float dBroad = max(0.24, 1.3025 - 1.10 * cosTheta);
+      float hgBroad = 0.174 / (dBroad * sqrt(dBroad));
+      float dTight = max(0.11, 1.6084 - 1.56 * cosTheta);
+      float hgTight = 0.098 / (dTight * sqrt(dTight));
+      miePhase = 0.48 * hgBroad + 0.38 * hgTight;
+      retro = pow(max(0.0, -cosTheta), 1.6) * 0.18;
+    }
 
     // Exact shadow-matched indirect light (mirrors TerrainMaterial's RECIPROCAL_PI * albedo budget).
-    // Attenuate macro snow bounce inside local tree/rider shadows so shaded spray never lifts above
-    // the shadowed piste snow around it.
     vec3 skyIrrad = uHemiSky * (uHemiIntensity * skyVis);
     vec3 valleyFill = vec3(0.24, 0.29, 0.37) * daylight;
     float localBounceGate = 0.26 + 0.74 * localShadow;
     vec3 groundBounce = uSunColor * (uSunIntensity * bounce * 0.052 * localBounceGate * daylight);
     vec3 sunsetHorizon = vec3(1.10, 0.50, 0.16) * (uAlpineSun.w * (0.20 + 0.80 * localShadow) * skyVis * 0.34);
 
-    // Lambert snow reflectance (1 / PI * freshSnowAlbedo) calibrated to match shadowed snow:
-    // sky-facing crests sit just above compacted shadowed piste in cool alpine blue (~1.08x),
-    // undersides sit just below (~0.88x) — never glowing flat grey-white in shadow!
-    vec3 shadowLit = (skyIrrad + valleyFill + groundBounce + sunsetHorizon) * (0.31831 * 1.15);
-    vec3 shadowBelly = shadowLit * vec3(0.76, 0.80, 0.88);
+    vec3 shadowLitBase = (skyIrrad + valleyFill + groundBounce + sunsetHorizon) * (0.31831 * 1.15);
+
+    // Sculptural shade contrast for deep powder waves: unoccluded zenith skylight & fresh aerated
+    // multiple-scattering white on the sky-facing top/crest, balanced against a darker cool-blue
+    // self-shadowed belly underneath — keeps average luminance grounded with zero global boost!
+    float skyVisTop = mix(skyVis, min(1.12, skyVis + 0.20), 0.72 * powderMode);
+    float skyLuma = dot(uHemiSky, vec3(0.26, 0.60, 0.14));
+    vec3 aeratedSky = mix(uHemiSky, vec3(skyLuma * 1.10), 0.30 * powderMode);
+    vec3 topIrrad = aeratedSky * (uHemiIntensity * skyVisTop)
+                  + valleyFill * (1.0 + 0.12 * powderMode)
+                  + groundBounce
+                  + sunsetHorizon;
+    vec3 shadowLit = mix(shadowLitBase, topIrrad * (0.31831 * 1.34), powderMode);
+    vec3 shadowBelly = shadowLitBase * mix(vec3(0.76, 0.80, 0.88), vec3(0.54, 0.61, 0.74), powderMode);
 
     // Night skiing stadium floodlights near the rider
     vec3 nightLamp = vec3(0.0);
@@ -296,9 +332,7 @@ export const AIRBORNE_SNOW_VERT_PARS = /* glsl */ `
     vec3 sunTint = mix(uSunColor, uTintColor * uSunColor, 0.35);
     vec3 sunDirect = sunTint * (uSunIntensity * (0.25 + 0.23 * solarElev) * (0.31831 * 0.92) * sunGate);
 
-    // In shadow (sunGate == 0): litCol == shadowLit (matches surrounding shadowed snow!), rimGlow == 0.
-    // In sun (sunGate > 0): crisp white sunlit crests, airy cool-blue undersides, radiant backlit glow!
-    shadeCol = shadowBelly + sunDirect * 0.28 + nightLamp * 0.42;
+    shadeCol = shadowBelly + sunDirect * mix(0.28, 0.22, powderMode) + nightLamp * 0.42;
     litCol = shadowLit + sunDirect * (1.0 + retro) + nightLamp;
     rimGlow = sunTint * (uSunIntensity * 0.31831 * miePhase * backlitScale * 0.56 * sunGate);
 
@@ -330,7 +364,7 @@ export const AIRBORNE_SNOW_VERT_PARS = /* glsl */ `
 
 /**
  * Ultra-lean shared fragment shader for grains, clumps, sheet/powder puffs, canopy snow & spindrift.
- * Executes 1 cached 256x256 atlas lookup + baked 3D normal lighting + backlit thin-rim glow.
+ * Executes 1 cached 256x256 atlas lookup + baked 3D normal & macro vertical self-shadowing + Mie glow.
  */
 export const AIRBORNE_SNOW_FRAG_SHADER = /* glsl */ `
   uniform sampler2D uSnowAtlas;
@@ -340,18 +374,27 @@ export const AIRBORNE_SNOW_FRAG_SHADER = /* glsl */ `
   varying vec3 vShadeColor;
   varying vec3 vBacklitGlow;
   varying float vAlpha;
+  varying float vQuadShade;
+  varying float vCoreBoost;
 
   void main() {
     if (vAlpha <= 0.005) discard;
     vec4 tex = texture2D(uSnowAtlas, vAtlasUv);
-    float alpha = clamp(tex.r * vAlpha, 0.0, 0.96);
+    // Strengthen opaque interior core on powder waves while keeping feathery outer margins soft
+    float mask = mix(tex.r, smoothstep(0.06, 0.66, tex.r), vCoreBoost);
+    float alpha = clamp(mask * vAlpha, 0.0, 0.97);
     if (alpha <= 0.008) discard;
 
-    // Baked 3D micro-normal (B, A): crisp on grains/clumps, very gentle on clouds so overlapping puffs merge
+    // Baked 3D micro-normal (B, A) + wave-level self-shadowing (darker belly, sky-lit crest)
     vec2 n2 = tex.ba * 2.0 - 1.0;
-    float litMix = clamp(0.48 + 0.52 * dot(n2, vSunInQuad) + 0.14 * (1.0 - tex.g), 0.0, 1.0);
+    float bellyOccl = tex.g * max(0.0, -vQuadShade) * 0.36;
+    float litMix = clamp(
+      0.46 + 0.44 * dot(n2, vSunInQuad) + 0.58 * vQuadShade - bellyOccl + 0.12 * (1.0 - tex.g),
+      0.0,
+      1.0
+    );
     // Thin feathery rims (low tex.g) transmit backlit Mie sun glow most strongly
-    vec3 col = mix(vShadeColor, vLitColor, litMix) + vBacklitGlow * (1.0 - tex.g * 0.76);
+    vec3 col = mix(vShadeColor, vLitColor, litMix) + vBacklitGlow * (1.0 - tex.g * 0.74);
     gl_FragColor = vec4(col, alpha);
   }
 `;

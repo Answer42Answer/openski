@@ -565,7 +565,7 @@ export class SkiEngine {
     // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
     applyTerrainLightingToObject(this.scene);
     emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
-    await this.postFX.precompile();
+    await this.postFX.precompile(this.character.container);
     if (this.disposed) return;
     // Warm the actual colour, depth, shadow and post-processing draws
     // before starting the simulation clock.
@@ -2033,7 +2033,6 @@ export class SkiEngine {
     this.terrain.ruttedSnow.dispose();
     this.terrain.powderRelief.dispose();
     if (this.terrain.splatTexture) this.terrain.splatTexture.dispose();
-    if (this.terrain.snowNormalMap) this.terrain.snowNormalMap.dispose();
     this.character.dispose();
     this.controls.dispose();
     this.postFX.dispose();

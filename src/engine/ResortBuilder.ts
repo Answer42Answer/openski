@@ -14,6 +14,7 @@ import { StaticVisibility } from './StaticVisibility';
 import * as THREE from 'three';
 import { groundWear } from './District';
 import { terrainLightUniforms } from './TerrainLighting';
+import { sayramIce } from './FrozenWater';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CityData, LiftCategory, LiftData, ResortData, TrailData } from '../types';
 import { DIFFICULTY_INFO, getLiftSpec } from '../types';
@@ -886,43 +887,10 @@ export class ResortBuilder {
           this.buildWindFlag(fx, this.terrain.getBaseHeight(fx, fz), fz, fxOff % 16 === 0 ? 0x161c26 : 0xe63b2e);
         }
       } else if (lm.id.includes('sayram') || lm.name.includes('赛里木湖')) {
-        // Authentic 2073m Frozen Sapphire Sayram Lake ("大西洋最后一滴眼泪 · 蓝冰湖面") stretching across the NW basin!
         const lakeElevY = 2073.5 - this.terrain.meta.baseElev;
         const lakeGeo = new THREE.PlaneGeometry(13500, 11500, 1, 1);
         lakeGeo.rotateX(-Math.PI / 2);
-        const lakeMat = new THREE.ShaderMaterial({
-          uniforms: {
-            uSunColor: this.terrain.shaderUniforms.uSunColor,
-          },
-          vertexShader: `
-            varying vec3 vWPos;
-            void main() {
-              vec4 wp = modelMatrix * vec4(position, 1.0);
-              vWPos = wp.xyz;
-              gl_Position = projectionMatrix * viewMatrix * wp;
-            }
-          `,
-          fragmentShader: `
-            uniform vec3 uSunColor;
-            varying vec3 vWPos;
-            void main() {
-              float dShore = smoothstep(-2100.0, -3400.0, vWPos.x) * smoothstep(-1350.0, -2450.0, vWPos.z);
-              float dOuter = 1.0 - smoothstep(4200.0, 6600.0, length(vWPos.xz - vec2(-6800.0, -5600.0)));
-              float alpha = dShore * dOuter * 0.94;
-              if (alpha < 0.01) discard;
-              float wave = sin(vWPos.x * 0.0045 + cos(vWPos.z * 0.0038) * 2.2) * 0.5 + 0.5;
-              float crack = pow(max(1.0 - abs(sin(vWPos.x * 0.012 + wave * 2.4) * cos(vWPos.z * 0.011 - wave * 1.9)), 0.0), 18.0);
-              vec3 deepSapphire = vec3(0.04, 0.19, 0.42);
-              vec3 glacierCyan = vec3(0.18, 0.48, 0.78);
-              vec3 iceCol = mix(deepSapphire, glacierCyan, wave * 0.65 + 0.2) + vec3(0.75, 0.88, 0.98) * crack * 0.42;
-              iceCol += uSunColor * 0.10;
-              gl_FragColor = vec4(iceCol, alpha);
-            }
-          `,
-          transparent: true,
-          depthWrite: false,
-        });
-        const lakeMesh = new THREE.Mesh(lakeGeo, lakeMat);
+        const lakeMesh = new THREE.Mesh(lakeGeo, sayramIce());
         lakeMesh.position.set(-7200, lakeElevY, -5800);
         lakeMesh.renderOrder = -1;
         this.group.add(lakeMesh);

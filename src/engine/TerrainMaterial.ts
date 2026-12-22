@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TerrainField } from './TerrainField';
 import { patchMaterialWithTerrainLight } from './TerrainLighting';
+import { frozenWater } from './FrozenWater';
 import { winterGround } from './WinterCover';
 
 // A cliff can rise on either axis. Cross-fade wall scans in world
@@ -55,7 +56,7 @@ const uniforms = /* glsl */ `
     #ifdef SNOW_MOBILE
       return textureLod(uTrailFlowMap,uv,0.);
     #else
-    if (distanceM>=13.) return textureLod(uTrailFlowMap,uv,0.);
+    if (distanceM>=16.) return textureLod(uTrailFlowMap,uv,0.);
     ivec2 size = textureSize(uTrailFlowMap,0);
     vec2 p = clamp(uv*vec2(size)-.5,vec2(0.),vec2(size-1));
     ivec2 i = ivec2(p), j = min(i+1,size-1);
@@ -68,6 +69,7 @@ const uniforms = /* glsl */ `
     #endif
   }
 
+  ${frozenWater}
   ${winterGround()}
   ${wallScan}
 `;
@@ -90,7 +92,9 @@ const surface = /* glsl */ `
   float span2 = max(dot(dx,dx),dot(dy,dy));
   float pitch = ${finisherPitch};
   float lateral = flow.g;
-  float cycles = fwidth(lateral) / pitch;
+  // A diagonal pattern can still be resolved on *both* axes when the
+  // sum of the two frequencies exceeds half a cycle per pixel.
+  float footprint = max(abs(dFdx(lateral)),abs(dFdy(lateral)));
   float nearWeight = 1.-smoothstep(18.,94.,camD);
 
   // Two independent scales of the packed relief. B is the crest, A
@@ -119,6 +123,20 @@ const surface = /* glsl */ `
 
   float ice = polish;
   float sparkle = 0.;
+  // Inferred 4.5 m alternating tiller passes. The broad changes in nap
+  // and sheen survive long after individual teeth have been filtered out.
+  // Signed distance follows bends in the mapped run. Suppress the seam
+  // where the nearest centreline switches at a junction.
+  if (run>.15 && camD<215.) {
+    float pass = smoothstep(.15,.86,run)*(1.-.78*worn)
+      *(1.-smoothstep(116.,215.,camD))*(1.-smoothstep(.64,1.96,footprint));
+    float nap = sin((PI/4.5)*lateral+.34*(drift.a-.5));
+    float width = .19+.48*footprint;
+    float overlap = (1.-smoothstep(.025,width,abs(nap)))*(.19/width);
+    relief += across*(pass*(.021*nap+.023*overlap));
+    col *= 1.+pass*(.043*nap+.058*overlap);
+    ice += .063*pass*(1.+nap);
+  }
   // The district layer also packs distant canopy into R (at most
   // 74/255) and crown height into G. Keep its tint without sampling
   // road ruts and packed snow under trees.
@@ -191,13 +209,13 @@ const surface = /* glsl */ `
 
       // Band-limit the fundamental before Nyquist. No height march or
       // hard crest colour switch. Grooves disappear first on scraped lanes.
-      float comb = smoothstep(.38,.94,run)*(1.-smoothstep(.14,.45,cycles))
-        *(1.-smoothstep(3.2,12.,camD))*(1.-crushed)*(1.-.94*worn)
-        *(1.-smoothstep(.028,.165,abs(marks)));
+      float comb = smoothstep(.29,.84,run)*(1.-smoothstep(.27,.5,footprint/pitch))
+        *(1.-smoothstep(9.,16.,camD))*(1.-crushed)*(1.-.91*worn*worn)
+        *(1.-smoothstep(.025,.152,abs(marks)*aging));
       if (comb>.001) {
-        float phase = (6.2831853/pitch)*lateral + .69*dust + .87*roll.a;
-        relief += across*(.075*comb*cos(phase));
-        col *= 1.-.034*comb*sin(phase);
+        float phase = (6.2831853/pitch)*lateral + .52*dust + .87*roll.a;
+        relief += across*(.13*comb*cos(phase));
+        col *= 1.-.096*comb*sin(phase);
       }
     }
     #ifndef SNOW_MOBILE
@@ -209,7 +227,7 @@ const surface = /* glsl */ `
         cell += dot(cell,cell.yx+33.33);
         float seed = fract(cell.x*cell.y);
         vec2 f = fract(p)-.5;
-        sparkle = smoothstep(.969,.999,seed)*(1.-smoothstep(.001,.062,dot(f,f)))
+        sparkle = smoothstep(.947,.992,seed)*(1.-smoothstep(.003,.076,dot(f,f)))
           *(1.-smoothstep(.000025,.00049,span2))*(1.-smoothstep(4.,10.,camD));
       }
     #endif
@@ -273,11 +291,10 @@ const surroundings = /* glsl */ `
     if (land.a>.76) {
       float lake = smoothstep(.76,.94,land.a);
       float crack = 1.-abs(sin(xz.x*.016+roll.a*4.2)*cos(xz.y*.014-drift.a*3.8));
-      vec3 water = mix(vec3(.06,.22,.42),vec3(.24,.54,.78),roll.a*.58+.22)
-        +vec3(.62,.78,.92)*pow(crack,16.)*.32;
+      vec3 water = frostAlbedo(roll.a*.58+.22,pow(crack,16.));
       vec3 deck = mix(vec3(.34,.39,.46),vec3(.082,.107,.137),smoothstep(.21,.69,road));
       col = mix(col,mix(water,deck,smoothstep(.108,.33,road)),lake*.95);
-      ice = max(ice,lake);
+      ice = max(ice,lake*(.46-.28*roll.a));
       relief *= 1.-lake*.92;
     }
   }
@@ -326,7 +343,19 @@ const lighting = /* glsl */ `
   float aspect = dot(snowNormal.xz,uSunDir.xz);
   float skyShape = clamp(1.+.54*aspect+.23*(tlExposure-.5),.69,1.29);
   irradiance *= mix(1.,skyShape,daylight);
-  irradiance += daylight*vec3(.24,.255,.285)*(.78+.22*baseN.y);
+  // Diffuse return from the surrounding snow persists in hollows
+  // where the zenith light is partly occluded.
+  float valley = max(0.,1.-tlSkyVis)*(1.-rock);
+  irradiance += daylight*vec3(.284,.332,.398)*(.78+.22*baseN.y)*(1.+1.21*valley)/tlSkyVis;
+  if (uAlpineSun.w>.0) {
+    // The warm sky above the setting sun is visible even with the
+    // disc behind a ridge. Integrate a narrow horizon band over the
+    // sun-facing sides of small wind rolls. Keep the lee sides cool.
+    float facing = dot(relief,uSunDir.xz)+.10*aspect+.049*crest;
+    float horizon = smoothstep(-.046,.092,facing)*uAlpineSun.w;
+    horizon *= (.38+.62*tlSkySample.b)*(1.-trees*.74)*(1.-rock*.75);
+    irradiance += vec3(1.97,.91,.26)*horizon;
+  }
   #include <lights_fragment_end>
 
   #if NUM_DIR_LIGHTS > 0
@@ -340,8 +369,8 @@ const lighting = /* glsl */ `
     float transmission = phase*phase*rim*(.037+.059*powder)*(1.-rock);
     float mirror = saturate(2.*lightCos*mu-dot(geometryViewDir,directLight.direction));
     float reflection = pow(mirror,24.)*(.014+.29*ice)*(.19+.81*rim);
-    float glint = sparkle*(.16+.84*mirror)*smoothstep(.01,.23,lightCos);
-    reflectedLight.directDiffuse += directLight.color*daylight*(transmission+reflection+.48*glint);
+    float glint = sparkle*(.36+.64*mirror)*smoothstep(.01,.23,lightCos);
+    reflectedLight.directDiffuse += directLight.color*daylight*(transmission+reflection+.89*glint);
   #endif
 
   if (uNightFactor>.48) {
@@ -353,8 +382,8 @@ const lighting = /* glsl */ `
   }
 `;
 
-export function terrainMaterial(t: TerrainField, mobile: boolean) {
-  const mat = new THREE.MeshLambertMaterial();
+export function terrainMaterial(t: TerrainField, mobile: boolean, painted = false) {
+  const mat = new THREE.MeshLambertMaterial({vertexColors:painted});
   mat.customProgramCacheKey = () => mobile ? 'snow-mobile' : 'snow-desktop';
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, t.shaderUniforms, {
@@ -374,7 +403,7 @@ export function terrainMaterial(t: TerrainField, mobile: boolean) {
       vWorldNorm = inverseTransformDirection(transformedNormal,viewMatrix);`);
     shader.fragmentShader = (mobile ? '#define SNOW_MOBILE\n' : '') + shader.fragmentShader
       .replace('#include <common>', '#include <common>\n'+uniforms)
-      .replace('#include <color_fragment>', surface+surroundings)
+      .replace('#include <color_fragment>', surface+surroundings+'\n#include <color_fragment>')
       .replace('#include <normal_fragment_maps>', `
         vec3 snowNormal = normalize(baseN+vec3(relief.x,0.,relief.y));
         normal = mat3(viewMatrix)*snowNormal;`)

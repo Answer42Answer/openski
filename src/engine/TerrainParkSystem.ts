@@ -82,7 +82,7 @@ export interface RailFeature {
  * 2. The underlying terrain triangles strictly inside the kicker (Δh > 0.35m) are gently recessed via
  *    TerrainField.applyKickerUnderbedClearance(), while perimeter vertices stay untouched -> ZERO z-fighting
  *    and ZERO terrain triangles poking through the jump!
- * 3. Uses a matching high-res corduroy snow PBR shader with alpha-feathered edge fade (zero hard border line!)
+ * 3. Shares the run's snow material up to the painted lip.
  * 4. Exports isNearFeature(x, z) so ResortBuilder NEVER places guardrails, trees, or cannons intersecting a kicker or rail!
  */
 export class TerrainParkSystem {
@@ -285,7 +285,7 @@ export class TerrainParkSystem {
     }
 
     if(this.surfaces.length){
-      this.ramps=new RampBatch(this.surfaces,this.rampMaterial());
+      this.ramps=new RampBatch(this.surfaces,this.terrain.parkSnow);
       this.group.add(this.ramps.mesh);
       this.surfaces.length=0;
     }
@@ -693,7 +693,6 @@ export class TerrainParkSystem {
     // Build ultra-crisp 3D U-shaped sculpted snow halfpipe mesh (56 cross-section vertices -> glassy smooth circular walls!)
     const segW = 56;
     const positions: number[] = [];
-    const uvs: number[] = [];
     const colors: number[] = [];
     const indices: number[] = [];
 
@@ -722,7 +721,6 @@ export class TerrainParkSystem {
         const skirtSink = isXBorder || isZBorder ? -0.30 : deckBlend < 0.06 ? -0.14 : 0.02;
 
         positions.push(wx, surfaceY + skirtSink, wz);
-        uvs.push(lx, sp.s);
 
         // Authentic FIS / Olympic Halfpipe visual paint & alpine transition shading:
         const isCopingLine = !isNatural && wallEnv > 0.45 && Math.abs(absLat - effLipLat) < 0.48;
@@ -748,20 +746,8 @@ export class TerrainParkSystem {
         } else if (isWallStripe) {
           // Subtle blue depth-perception ticks every 16m along curved halfpipe walls
           colors.push(0.55, 0.73, 0.94);
-        } else if (absLat <= effFlatHalfW) {
-          // Flat bottom snow (cool crisp alpine white-blue shadow inside the trough)
-          colors.push(0.85, 0.90, 0.96);
-        } else if (absLat <= effLipLat) {
-          // Curved quarter-pipe walls: smooth brightness gradient rising up toward the sunlit coping lip!
-          const wallU = (absLat - effFlatHalfW) / wallRadius;
-          const shade = THREE.MathUtils.lerp(0.82, 0.95, wallU);
-          colors.push(shade * 0.97, shade * 1.0, Math.min(1, shade * 1.05));
-        } else if (absLat <= effLipLat + deckW) {
-          // Top coping snow deck
-          colors.push(0.92, 0.94, 0.98);
         } else {
-          // Outer snow embankment blending back to mountainside
-          colors.push(0.83, 0.87, 0.93);
+          colors.push(1, 1, 1);
         }
       }
     }
@@ -779,25 +765,11 @@ export class TerrainParkSystem {
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     geo.setIndex(indices);
     geo.computeVertexNormals();
 
-    const pipeNormal = this.terrain.snowNormalMap ? this.terrain.snowNormalMap.clone() : null;
-    if (pipeNormal) {
-      pipeNormal.repeat.set(0.06, 0.06);
-      pipeNormal.needsUpdate = true;
-    }
-
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: isNatural ? 0.94 : 0.82,
-      metalness: 0.0,
-      normalMap: pipeNormal,
-      normalScale: new THREE.Vector2(0.35, 0.35),
-    });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(geo, this.terrain.parkSnow);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.group.add(mesh);
@@ -956,82 +928,6 @@ export class TerrainParkSystem {
     return { onLip: false, launchTan: 0, kicker: null };
   }
 
-  private rampMaterial(){
-    const rampNormal = this.terrain.snowNormalMap ? this.terrain.snowNormalMap.clone() : null;
-    if (rampNormal) {
-      rampNormal.repeat.set(0.08, 0.08);
-      rampNormal.needsUpdate = true;
-    }
-
-    // SOLID OPAQUE MATTE GROOMED CORDUROY SNOW (roughness 0.86, zero plastic/ice sheen!)
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.0,
-      normalMap: rampNormal,
-      normalScale: new THREE.Vector2(0.45, 0.45),
-      transparent: false,
-      depthWrite: true,
-    });
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uSunDir = this.terrain.shaderUniforms.uSunDir;
-      shader.uniforms.uSunColor = this.terrain.shaderUniforms.uSunColor;
-      shader.uniforms.uNightFactor = this.terrain.shaderUniforms.uNightFactor;
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          varying vec3 vKWorldPos;
-          varying vec3 vKWorldNorm;
-          varying vec2 vKLocalXZ;`
-        )
-        .replace(
-          '#include <worldpos_vertex>',
-          `#include <worldpos_vertex>
-          vec4 kwp = modelMatrix * vec4(transformed, 1.0);
-          vKWorldPos = kwp.xyz;
-          vKWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
-          vKLocalXZ = uv;`
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          uniform vec3 uSunDir;
-          uniform vec3 uSunColor;
-          uniform float uNightFactor;
-          varying vec3 vKWorldPos;
-          varying vec3 vKWorldNorm;
-          varying vec2 vKLocalXZ;`
-        )
-        .replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-          // Matching groomed "面条雪" corduroy ribs running straight up the kicker takeoff & down the landing!
-          float kCamD = length(cameraPosition - vKWorldPos);
-          float kCordPhase = vKLocalXZ.x * 27.0;
-          float kCordAA = (1.0 - smoothstep(0.45, 1.65, fwidth(kCordPhase))) * (1.0 - smoothstep(10.0, 50.0, kCamD));
-          float kCordTone = mix(0.5, sin(kCordPhase) * 0.5 + 0.5, kCordAA);
-          diffuseColor.rgb *= mix(0.91, 1.05, kCordTone);`
-        )
-        .replace(
-          '#include <dithering_fragment>',
-          `// Match TerrainField's subtle golden backlit subsurface snow transmission + Night Park Stadium Floodlights!
-          vec3 kToCam = cameraPosition - vKWorldPos;
-          vec3 kViewDir = kToCam / max(length(kToCam), 0.001);
-          float kBacklit = pow(max(dot(-kViewDir, uSunDir), 0.0001), 5.0);
-          float kRim = pow(max(1.0 - max(dot(vKWorldNorm, kViewDir), 0.0), 0.0001), 3.0);
-          float kSSS = kBacklit * (0.20 + 0.60 * kRim) * (1.0 - uNightFactor * 0.85);
-          float kStadium = smoothstep(0.48, 0.95, uNightFactor);
-          vec3 kFlood = diffuseColor.rgb * vec3(0.96, 0.91, 0.82) * 0.68 * kStadium;
-          gl_FragColor.rgb = clamp(gl_FragColor.rgb + uSunColor * kSSS * 0.10 + kFlood, vec3(0.0), vec3(6.0));
-          #include <dithering_fragment>`
-        );
-    };
-
-    return mat;
-  }
-
   private createSmoothSnowKicker(k: KickerFeature): void {
     this.kickers.push(k);
 
@@ -1043,7 +939,6 @@ export class TerrainParkSystem {
 
     const geo = new THREE.BufferGeometry();
     const positions: number[] = [];
-    const uvs: number[] = [];
     const colors: number[] = [];
     const indices: number[] = [];
 
@@ -1062,8 +957,6 @@ export class TerrainParkSystem {
         // Inside the rideable jump surface (dy > 0.05), blend smoothly to exact baseY + dy + 0.015m!
         const skirtSink = isXBorder || isZBorder ? -0.22 : THREE.MathUtils.lerp(-0.12, 0.015, THREE.MathUtils.smoothstep(dy, 0.0, 0.28));
         positions.push(wx, baseY + dy + skirtSink, wz);
-        // Encode local cross-jump meters in uv.x so combed corduroy ribs run straight along every jump!
-        uvs.push(lx, lz);
 
         const absX = Math.abs(lx);
         const halfW = k.width * 0.5;
@@ -1077,18 +970,8 @@ export class TerrainParkSystem {
         } else if (isEdgeStripe || isKnuckleLine) {
           // Crisp FIS Cobalt-Blue side rails & landing knuckle marker lines
           colors.push(0.16, 0.45, 0.82);
-        } else if (absX > halfW) {
-          // Sculpted side snow-berm flank: slightly cooler alpine shadow blue-grey so the jump has unmistakable 3D volume & thickness!
-          const flankT = THREE.MathUtils.clamp((absX - halfW) / Math.max(0.1, k.skirtW), 0, 1);
-          const shade = THREE.MathUtils.lerp(0.72, 0.80, flankT);
-          colors.push(shade * 0.94, shade * 0.98, Math.min(1, shade * 1.06));
-        } else if (lz > 0 && lz < k.tableLen) {
-          // Elevated tabletop deck slightly brighter
-          colors.push(0.90, 0.93, 0.97);
         } else {
-          // Crisp groomed snow ramp & landing deck with subtle depth shading near approach base
-          const rampShade = THREE.MathUtils.lerp(0.83, 0.90, THREE.MathUtils.clamp(dy / Math.max(0.5, k.peakHeight), 0, 1));
-          colors.push(rampShade * 0.98, rampShade * 1.0, Math.min(1, rampShade * 1.04));
+          colors.push(1, 1, 1);
         }
       }
     }
@@ -1107,7 +990,6 @@ export class TerrainParkSystem {
     }
 
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     geo.setIndex(indices);
     geo.computeVertexNormals();

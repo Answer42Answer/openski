@@ -8,7 +8,7 @@ import { DoorTraffic,pisteWearMap } from './PisteWear';
 import { assetUrl } from '../utils/assetUrl';
 import * as THREE from 'three';
 import type { TerrainMeta, TrailData } from '../types';
-import { createHighResSnowNormalMap, snowRelief } from './PBRTextures';
+import { snowRelief } from './PBRTextures';
 import { terrainMaterial } from './TerrainMaterial';
 import type { HeightFieldSource } from './TerrainLightBaker';
 import {
@@ -44,7 +44,16 @@ export class TerrainField {
   public readonly scree = new THREE.Texture();
   public readonly ruttedSnow = new THREE.Texture();
   public readonly powderRelief = new THREE.Texture();
-  public snowNormalMap!: THREE.Texture;
+  private snow?: THREE.MeshLambertMaterial;
+  private paintedSnow?: THREE.MeshLambertMaterial;
+  get snowMaterial() {
+    return this.snow ??= terrainMaterial(this, this.mobilePerf);
+  }
+  // The park shares the terrain's world-space relief, imprints and light.
+  // Its per-vertex colours carry only the dye at lips and guide lines.
+  get parkSnow() {
+    return this.paintedSnow ??= terrainMaterial(this, this.mobilePerf, true);
+  }
   public mesh!: THREE.Mesh;
   public shaderUniforms: {
     uSplatMap: { value: THREE.Texture | null };
@@ -741,9 +750,7 @@ export class TerrainField {
     }
     geom.computeVertexNormals();
 
-    this.snowNormalMap = createHighResSnowNormalMap();
-    const mat = terrainMaterial(this, this.mobilePerf);
-    const mesh = new THREE.Mesh(geom, mat);
+    const mesh = new THREE.Mesh(geom, this.snowMaterial);
     mesh.receiveShadow = true;
     mesh.castShadow = false;
     mesh.name = 'JiangjunshanTerrain';

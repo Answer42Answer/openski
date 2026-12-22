@@ -45,7 +45,7 @@ export class SkiJumpSystem {
   public build(trails: TrailData[]): void {
     const concreteMat = new THREE.MeshStandardMaterial({ color: 0xe6ebf2, roughness: 0.72, metalness: 0.08 });
     const steelDarkMat = new THREE.MeshStandardMaterial({ color: 0x1e2632, roughness: 0.42, metalness: 0.78 });
-    const trackSnowMat = new THREE.MeshStandardMaterial({ color: 0xf1f6fc, roughness: 0.78, metalness: 0.0 });
+    const trackSnowMat = this.terrain.snowMaterial;
     const grooveMat = new THREE.MeshStandardMaterial({ color: 0x8eb3d9, roughness: 0.48, metalness: 0.08 });
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x9ac6e8,
@@ -408,14 +408,13 @@ export class SkiJumpSystem {
       // 6. Authentic 720yun (`step_38_shot_3.png`) Stepped Snow Retaining Terraces along K95 right flank,
       //    Concrete Chute Retaining Walls, & Outrun Base Utility/Green Shelter Buildings!
       const retainMat = new THREE.MeshStandardMaterial({ color: 0x565e68, roughness: 0.88 });
-      const terraceSnowMat = new THREE.MeshStandardMaterial({ color: 0xedf2f9, roughness: 0.90 });
       for (let stepIdx = 0; stepIdx < 7; stepIdx++) {
         const sDist = 18 + stepIdx * 17;
         const latOff = -17.5 - stepIdx * 1.1;
         const tx = h.lipX + h.fx * sDist + h.rx * latOff;
         const tz = h.lipZ + h.fz * sDist + h.rz * latOff;
         const ty = this.terrain.getBaseHeight(tx, tz);
-        const bench = new THREE.Mesh(new THREE.BoxGeometry(11.0, 2.4, 15.5), terraceSnowMat);
+        const bench = new THREE.Mesh(new THREE.BoxGeometry(11.0, 2.4, 15.5), trackSnowMat);
         bench.position.set(tx, ty + 0.6, tz);
         bench.rotation.y = yaw;
         bench.receiveShadow = true;

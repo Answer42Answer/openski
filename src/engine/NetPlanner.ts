@@ -1,7 +1,23 @@
 import type { Difficulty, LiftData, TrailData } from '../types';
 import { Footprint } from './Footprint';
+import {
+  ObstacleGrid,
+  applyIntentionalEndFlares,
+  deflectPolylineAroundObstacles,
+  isSelfSwitchbackOverlap,
+  measureNetEndFlare,
+  projectOutsideRun,
+  removePolylineBacktracks,
+  smoothOutwardOffsetSpikes,
+  smoothPolylineAndNormals,
+  type EdgeObstacleRef,
+  type PolyPoint2D,
+} from './NetGeometry';
 import { PisteEdges, type PisteEdgeTerrain, type PisteSample, type PisteSide } from './PisteEdges';
 import fencingProfilesRaw from './fencing_profiles.json';
+
+export type { EdgeObstacleRef };
+export { isSelfSwitchbackOverlap, measureNetEndFlare };
 
 export type NetKind = 'A' | 'B' | 'C';
 export type NetColor = 'red' | 'blue' | 'orange';
@@ -138,8 +154,25 @@ export interface NetSection {
   heightM: number;
   bottomGapM: number;
   meshPitchM: number;
+  /** True for A-net rows that stand behind a B-net (when true, A-net posts carry no crash pads). */
+  protectedByBNet?: boolean;
+  /** True only when an A-net post is directly exposed to the run without a B-net in front. */
+  paddedPosts?: boolean;
   /** Sampled at pole spacing (B: 1.5–2.2 m, A: 2–3 m, C: ~2 m); consecutive B-net sections overlap >= 1.5 m */
   points: NetVertex[];
+}
+
+export interface GateEdgePoleRef {
+  trailId: string;
+  trailName: string;
+  difficulty: Difficulty;
+  side: PisteSide;
+  dist: number;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  kind: 'marked-gate' | 'opening-mouth';
 }
 
 export interface NetPlacement {
@@ -258,6 +291,8 @@ export interface NetPlannerInputs {
   towers: readonly TowerSiteRef[];
   liftPortals: readonly LiftPortalRef[];
   junctions: readonly JunctionSiteRef[];
+  /** Edge obstacles (lamp posts, snow guns, hydrants) that nets must pass in front of or wrap around. */
+  edgeObstacles?: readonly EdgeObstacleRef[];
   resortId?: string;
   resortName?: string;
   resortEn?: string;
@@ -286,6 +321,7 @@ export interface NetPlanResult {
   netByReasonM: Record<NetReason, number>;
   netDiscs: NetDiscAttachment[];
   slowBanners: SlowBannerPlan[];
+  gateEdgePoles: GateEdgePoleRef[];
   netPoleCells: Map<string, [number, number][]>;
 }
 
@@ -740,6 +776,8 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
   });
   const hw = profile.hardware;
   const crossIndex = new TrailCrossIndex(trails);
+  const obstacleGrid = new ObstacleGrid(input.edgeObstacles ?? []);
+  const crossesAnyTrailFn = (ax: number, az: number, bx: number, bz: number) => crossIndex.crossesAnyTrail(ax, az, bx, bz);
 
   // Pre-index lift towers in 32 m cells
   const towerCells = new Map<string, TowerSiteRef[]>();
@@ -818,7 +856,7 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
     const isSuppressedTrail = legacySuppressed.has(trail.id) || override?.mode === 'none';
     const isBeginner = trail.difficulty === 'novice' || trail.difficulty === 'easy';
     const isExpertOrAdv = trail.difficulty === 'advanced' || trail.difficulty === 'expert';
-    const endApron = totalLen >= 160 ? 6.0 : 3.0;
+    const endApron = totalLen >= 160 ? 4.0 : 2.5;
 
     // Collect marked off-piste gate distances from per-run overrides
     const gateDists: number[] = (override?.offPisteGates ?? []).map((f) => clamp(f, 0.08, 0.92) * totalLen);
@@ -864,10 +902,12 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
         const ex = sp.x + sx * edgeW;
         const ez = sp.z + sz * edgeW;
 
-        // Exterior groomed edge test: true outer boundary must have >= 0.40 m clearance from every other run
-        // (narrow slivers < 0.40 m between touching parallel runs are shared skiable snow, not exterior fence edges)
+        // Exterior groomed edge test: true outer boundary must have >= 0.38 m clearance from every other run
+        // AND must not lie inside a tight 180-degree self-switchback hairpin of the same trail!
         const otherClr = edges.clearance(ex + sx * 0.55, ez + sz * 0.55, trail.id);
-        const isExterior = otherClr >= 0.38;
+        const selfSwitchback =
+          otherClr >= 0.38 && isSelfSwitchbackOverlap(samples, d, ex + sx * 0.55, ez + sz * 0.55, 0.45, sp.tx, sp.tz);
+        const isExterior = otherClr >= 0.38 && !selfSwitchback;
         if (k > 0 && isExterior) {
           const segDs = d - rawMeta[k - 1].dist;
           if (side < 0) leftOuterEdgeLengthM += segDs;
@@ -878,15 +918,16 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
         const inGate = gateDists.some((gd) => Math.abs(d - gd) <= 7.0);
         const probeX = ex + sx * 0.9;
         const probeZ = ez + sz * 0.9;
-        const inPark = Boolean(input.isNearParkFeature?.(probeX, probeZ, 9.5));
         const inLift = nearLiftAccess(probeX, probeZ);
         const inBox = pointInAnyBox(boxes, probeX, probeZ, 0.65);
 
-        const isOpening = !isExterior || inEndApron || inGate || inPark || inLift || inBox;
+        // Never open a run edge just because a roller or park feature sits inside the run;
+        // projectOutsideRun below nudges the net cleanly outside any skirt instead.
+        const isOpening = !isExterior || inEndApron || inGate || inLift || inBox;
         rawMeta[k] = { dist: d, sp, sx, sz, edgeW, ex, ez, isExterior, isOpening };
       }
 
-      // Pass 2: Distance along run to nearest opening (for smooth entry/opening flares!)
+      // Pass 2: Distance along run to nearest opening (for subtle approach easing before terminal flare)
       const distToOpen = new Float32Array(count);
       distToOpen.fill(999);
       let acc = 999;
@@ -902,7 +943,8 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
         if (acc < distToOpen[k]) distToOpen[k] = acc;
       }
 
-      // Pass 3: Wavy organic offset following PisteEdges (0.5–2 m), closing in on narrow traverses, flaring at entries
+      // Pass 3: Wavy organic offset following PisteEdges (0.5–2 m), closing in on narrow traverses,
+      // with 2D clearance-gradient rescue around concave inside bends and abrupt width steps
       const stations: EdgeStation[] = new Array(count);
       const sideSuppressed =
         isSuppressedTrail ||
@@ -919,40 +961,52 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
         const runW = m.sp.left + m.sp.right;
         const hIn = terrain.getHeight(m.sp.x - m.sx * 6.0, m.sp.z - m.sz * 6.0);
         const hEdge = terrain.getHeight(m.ex + m.sx * 0.8, m.ez + m.sz * 0.8);
-        const hOut = terrain.getHeight(m.ex + m.sx * 7.8, m.ez + m.sz * 7.8);
+        const hOut7 = terrain.getHeight(m.ex + m.sx * 7.8, m.ez + m.sz * 7.8);
+        const hOut11 = terrain.getHeight(m.ex + m.sx * 11.8, m.ez + m.sz * 11.8);
         const crossDeg = (Math.atan2(Math.abs(hIn - hEdge), 6.8) * 180) / Math.PI;
-        const dropDeg = (Math.atan2(hEdge - hOut, 7.0) * 180) / Math.PI;
+        const dropDeg7 = (Math.atan2(hEdge - hOut7, 7.0) * 180) / Math.PI;
+        const dropDeg11 = (Math.atan2(hEdge - hOut11, 11.0) * 180) / Math.PI;
+        const dropDeg = Math.max(dropDeg7, dropDeg11);
         const inDownDeg = (Math.atan2(hIn - hEdge, 6.8) * 180) / Math.PI;
         const breakDeg = dropDeg - Math.max(0, inDownDeg);
 
-        // Close in on narrow traverses (< 20 m or steep cross-slope), relax on wider runs, gently wavy, flare at entries
+        // Close in on narrow traverses (< 20 m or steep cross-slope), relax on wider runs, gently wavy
         const narrowT = clamp((21.0 - runW) / 11.0, 0, 1) * 0.72 + clamp((crossDeg - 11.0) / 16.0, 0, 0.45);
         const baseOff = 1.24 - 0.50 * clamp(narrowT, 0, 1);
         const wave = 0.24 * Math.sin(m.dist * 0.145 + phase1) + 0.13 * Math.cos(m.dist * 0.068 + phase2);
-        const flareT = distToOpen[k] < 18.0 ? Math.pow(1 - distToOpen[k] / 18.0, 2) : 0;
-        const flare = 0.50 * flareT;
+        const flareT = distToOpen[k] < 16.0 ? Math.pow(1 - distToOpen[k] / 16.0, 2) : 0;
+        const flare = 0.35 * flareT;
         const targetOff = clamp(baseOff + wave + flare, hw.bNetOffsetMinM, hw.bNetOffsetMaxM);
 
         let px = m.ex + m.sx * targetOff;
         let pz = m.ez + m.sz * targetOff;
+        let hxOut = m.sx;
+        let hzOut = m.sz;
         let finalOff = targetOff;
         let fenceable = false;
 
         if (!m.isOpening) {
-          for (const nudge of [0, 0.22, 0.48, 0.78, 1.15, -0.15]) {
-            const tryOff = clamp(targetOff + nudge, hw.bNetOffsetMinM, hw.bNetOffsetMaxM);
-            const tx = m.ex + m.sx * tryOff;
-            const tz = m.ez + m.sz * tryOff;
-            const poleX = tx + m.sx * 0.055;
-            const poleZ = tz + m.sz * 0.055;
-            if (edges.clearance(tx, tz) < 0.30 || edges.clearance(poleX, poleZ) < 0.32) continue;
-            if (pointInAnyBox(boxes, tx, tz, 0.65) || pointInAnyBox(boxes, poleX, poleZ, 0.65)) continue;
-            if (input.isNearParkFeature?.(tx, tz, 9.0)) continue;
-            px = tx;
-            pz = tz;
-            finalOff = tryOff;
+          const proj = projectOutsideRun(
+            edges,
+            trail.id,
+            m.ex,
+            m.ez,
+            m.sx,
+            m.sz,
+            targetOff,
+            hw.bNetOffsetMinM,
+            hw.bNetOffsetMaxM,
+            0.28,
+            boxes,
+            input.isNearParkFeature
+          );
+          if (proj.ok) {
+            px = proj.x;
+            pz = proj.z;
+            hxOut = proj.hx;
+            hzOut = proj.hz;
+            finalOff = proj.offset;
             fenceable = true;
-            break;
           }
         }
 
@@ -1016,11 +1070,12 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
           }
         }
 
-        // 3. Drop-off / gully embankment / steep rocks & trees -> A-net + B-net 1.5 m in front!
+        // 3. Drop-off / gully embankment / steep rocks & trees -> ALWAYS fenced (never open side!),
+        //    with A-net 1.5 m behind B-net on steep drop-offs!
         if (reason === 'run-edge') {
           const steepDrop =
-            dropDeg >= (isBeginner ? 21.0 : 18.5) ||
-            (dropDeg >= (isBeginner ? 17.5 : 15.5) && breakDeg >= 8.5);
+            dropDeg >= (isBeginner ? 19.5 : 18.0) ||
+            (dropDeg >= (isBeginner ? 16.5 : 15.0) && breakDeg >= 7.5);
           const rockyOrTreedSteep =
             !isBeginner && dropDeg >= 16.5 && (rockSplat > 0.25 || (isExpertOrAdv && forestSplat > 0.35));
           if (steepDrop || rockyOrTreedSteep) {
@@ -1071,9 +1126,9 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
           }
         }
 
-        // Forest glade attenuation (e.g. Songhua Lake post-2016 opened forest edges & Japan open trees)
+        // Forest glade attenuation (e.g. Songhua Lake post-2016 opened forest edges & Mainland wooded glades)
         if (!tier1Hazard && profile.openForestGlades && forestSplat >= profile.forestOpenMinSplat) {
-          priority -= profile.id === 'songhuahu' ? 30 : 18;
+          priority -= profile.id === 'songhuahu' ? (trail.featured ? 8 : 26) : 20;
         }
         // Featured main arteries carry slightly higher priority
         if (trail.featured && !tier1Hazard) priority += 6;
@@ -1101,8 +1156,8 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
           x: px,
           y: terrain.getHeight(px, pz),
           z: pz,
-          hx: m.sx,
-          hz: m.sz,
+          hx: hxOut,
+          hz: hzOut,
           tx: m.sp.tx,
           tz: m.sp.tz,
           offset: finalOff,
@@ -1114,20 +1169,26 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
           priority,
           forestSplat,
           forced,
-          suppressed: sideSuppressed && !forced,
+          suppressed: sideSuppressed && !forced && reason !== 'dropoff',
         };
       }
 
-      // Break chords that would cross any trail centerline or dip inside a run.
-      // Where a coarse OSM bend causes a PisteEdges box corner to skim a midpoint (< 0.25 m)
-      // on otherwise open snow, nudge the local station outward within [0.55, 1.95] m before breaking.
+      // Smooth outward offset transitions around sharp inside-bend projections before chord checks
+      smoothOutwardOffsetSpikes(stations, edges, boxes, input.isNearParkFeature);
+      for (let k = 0; k < count; k++) {
+        if (stations[k].fenceable) stations[k].y = terrain.getHeight(stations[k].x, stations[k].z);
+      }
+
+      // Verify consecutive station chords never cross a trail centerline or dip inside a run.
+      // When a tight concave bend or abrupt width step skims a midpoint, push the station cleanly
+      // outward along its normal or clearance gradient instead of punching a gap!
       for (let k = 1; k < count; k++) {
         const prev = stations[k - 1];
         const cur = stations[k];
         if (!prev.fenceable || !cur.fenceable) continue;
         const testChord = (ax: number, az: number, bx: number, bz: number): boolean => {
           const ch = Math.hypot(bx - ax, bz - az);
-          if (ch > 9.5 || crossIndex.crossesAnyTrail(ax, az, bx, bz)) return false;
+          if (ch > 18.0 || crossIndex.crossesAnyTrail(ax, az, bx, bz)) return false;
           const checks = ch > 4.0 ? [0.2, 0.4, 0.6, 0.8] : [0.25, 0.5, 0.75];
           for (let ci = 0; ci < checks.length; ci++) {
             const f = checks[ci];
@@ -1137,15 +1198,14 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
         };
         if (!testChord(prev.x, prev.z, cur.x, cur.z)) {
           let rescued = false;
-          for (const extra of [0.28, 0.55]) {
-            if (cur.offset + extra > hw.bNetOffsetMaxM) break;
+          for (const extra of [0.30, 0.65, 1.15, 1.75, 2.50, 3.50, 5.00, 7.00]) {
             const nx = cur.x + cur.hx * extra;
             const nz = cur.z + cur.hz * extra;
             if (
-              edges.clearance(nx, nz) >= 0.28 &&
-              edges.clearance(nx + cur.hx * 0.055, nz + cur.hz * 0.055) >= 0.28 &&
-              !pointInAnyBox(boxes, nx, nz, 0.65) &&
-              !input.isNearParkFeature?.(nx, nz, 9.0) &&
+              edges.clearance(nx, nz) >= 0.26 &&
+              edges.clearance(nx + cur.hx * 0.055, nz + cur.hz * 0.055) >= 0.26 &&
+              !pointInAnyBox(boxes, nx, nz, 0.58) &&
+              !input.isNearParkFeature?.(nx, nz, 0.0) &&
               testChord(prev.x, prev.z, nx, nz)
             ) {
               cur.x = nx;
@@ -1154,6 +1214,101 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
               cur.offset += extra;
               rescued = true;
               break;
+            }
+          }
+          if (!rescued) {
+            // Symmetric rescue: try nudging `prev` outward when `cur` jumped out around a convex corner
+            const prev2 = k >= 2 && stations[k - 2].fenceable ? stations[k - 2] : null;
+            for (const extra of [0.45, 1.00, 1.80, 2.80, 4.20]) {
+              const px = prev.x + prev.hx * extra;
+              const pz = prev.z + prev.hz * extra;
+              if (
+                edges.clearance(px, pz) >= 0.26 &&
+                edges.clearance(px + prev.hx * 0.055, pz + prev.hz * 0.055) >= 0.26 &&
+                !pointInAnyBox(boxes, px, pz, 0.58) &&
+                !input.isNearParkFeature?.(px, pz, 0.0) &&
+                testChord(px, pz, cur.x, cur.z) &&
+                (!prev2 || testChord(prev2.x, prev2.z, px, pz))
+              ) {
+                prev.x = px;
+                prev.z = pz;
+                prev.y = terrain.getHeight(px, pz);
+                prev.offset += extra;
+                rescued = true;
+                break;
+              }
+            }
+          }
+          if (!rescued) {
+            // Try 2D clearance-gradient rescue from the midpoint
+            const mx = (prev.x + cur.x) * 0.5;
+            const mz = (prev.z + cur.z) * 0.5;
+            const proj = projectOutsideRun(
+              edges,
+              trail.id,
+              mx,
+              mz,
+              cur.hx,
+              cur.hz,
+              0.9,
+              0.4,
+              4.0,
+              0.28,
+              boxes,
+              input.isNearParkFeature
+            );
+            if (proj.ok && testChord(prev.x, prev.z, proj.x, proj.z)) {
+              cur.x = proj.x;
+              cur.z = proj.z;
+              cur.y = terrain.getHeight(proj.x, proj.z);
+              cur.hx = proj.hx;
+              cur.hz = proj.hz;
+              cur.offset += Math.hypot(proj.x - mx, proj.z - mz);
+              rescued = true;
+            }
+          }
+          if (!rescued) {
+            // Try nudging `cur` along `prev`'s outward normal when `cur`'s local normal rotated into a pocket
+            for (const extra of [0.65, 1.40, 2.40, 3.60, 5.20]) {
+              const nx = cur.x + prev.hx * extra;
+              const nz = cur.z + prev.hz * extra;
+              if (
+                edges.clearance(nx, nz) >= 0.26 &&
+                edges.clearance(nx + prev.hx * 0.055, nz + prev.hz * 0.055) >= 0.26 &&
+                !pointInAnyBox(boxes, nx, nz, 0.58) &&
+                !input.isNearParkFeature?.(nx, nz, 0.0) &&
+                testChord(prev.x, prev.z, nx, nz)
+              ) {
+                cur.x = nx;
+                cur.z = nz;
+                cur.y = terrain.getHeight(nx, nz);
+                cur.hx = prev.hx;
+                cur.hz = prev.hz;
+                cur.offset += extra;
+                rescued = true;
+                break;
+              }
+            }
+          }
+          if (!rescued && k + 1 < count && stations[k + 1].fenceable) {
+            // If `cur` is a single kinked corner station whose neighbors connect cleanly,
+            // slide `cur` onto the clean chord prev -> next instead of severing the fence!
+            const nxt = stations[k + 1];
+            if (testChord(prev.x, prev.z, nxt.x, nxt.z)) {
+              const mx = (prev.x + nxt.x) * 0.5;
+              const mz = (prev.z + nxt.z) * 0.5;
+              if (
+                edges.clearance(mx, mz) >= 0.24 &&
+                edges.clearance(mx + cur.hx * 0.055, mz + cur.hz * 0.055) >= 0.24 &&
+                !pointInAnyBox(boxes, mx, mz, 0.58) &&
+                !input.isNearParkFeature?.(mx, mz, 0.0)
+              ) {
+                cur.x = mx;
+                cur.z = mz;
+                cur.y = terrain.getHeight(mx, mz);
+                cur.offset = Math.max(cur.offset, (prev.offset + nxt.offset) * 0.5);
+                rescued = true;
+              }
             }
           }
           if (!rescued) {
@@ -1168,10 +1323,12 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
 
   const totalOuterEdgeLengthM = leftOuterEdgeLengthM + rightOuterEdgeLengthM;
 
-  // Step 4: Partition contiguous fenceable runs into candidate blocks & select according to regional profile data!
+  // Step 4: Partition contiguous fenceable runs into candidate blocks & select strictly by terrain/profile rules.
+  // The regional share is a result of real terrain, run difficulty, and real openings — never a quota!
+  // We NEVER remove net from an edge or carve fake gates just to hit a percentage.
   const allBlocks: CandidateBlock[] = [];
   const blockChunkLenM = profile.fenceBothSidesDefault ? 60.0 : profile.hazardOnly ? 26.0 : 44.0;
-  const minBlockLenM = Math.max(10.0, hw.bNetMinSectionM);
+  const minBlockLenM = 6.0;
 
   for (const sd of sideData) {
     const sts = sd.stations;
@@ -1183,16 +1340,16 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
       while (j + 1 < sts.length && sts[j + 1].fenceable) j++;
       const runLen = sts[j].dist - sts[i].dist;
       if (runLen >= minBlockLenM) {
-        // Subdivide long contiguous spans into natural operational chunks so partial-coverage regions
-        // & marked off-piste gate openings preserve coherent multi-section fencing rather than confetti
-        const numChunks = Math.max(1, Math.round(runLen / blockChunkLenM));
+        const numChunks = profile.fenceBothSidesDefault
+          ? 1
+          : Math.max(1, Math.round(runLen / blockChunkLenM));
         const chunkSts = (j - i) / numChunks;
         for (let c = 0; c < numChunks; c++) {
           const c0 = i + Math.round(c * chunkSts);
           const c1 = c === numChunks - 1 ? j : i + Math.round((c + 1) * chunkSts);
-          if (c1 - c0 < 4) continue;
+          if (c1 - c0 < 3) continue;
           const bLen = sts[c1].dist - sts[c0].dist;
-          if (bLen < 8.0) continue;
+          if (bLen < 5.5) continue;
 
           let sumPrio = 0;
           let maxPrio = 0;
@@ -1223,7 +1380,7 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
             }
           }
 
-          // Determine initial rule-based selection before regional target-band balance
+          // Pure rule-based selection: drop-offs and tier-1 hazards are ALWAYS fenced (never open side!).
           let selected = false;
           if (!suppressed) {
             if (forced || hasTier1) {
@@ -1236,7 +1393,7 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
               } else if (profile.id === 'songhuahu') {
                 selected = avgPrio >= 56;
               } else {
-                selected = profile.fenceDifficulties.has(sd.trail.difficulty) ? avgPrio >= 52 : avgPrio >= 70;
+                selected = profile.fenceDifficulties.has(sd.trail.difficulty) ? avgPrio >= 46 : avgPrio >= 70;
               }
             }
           }
@@ -1263,68 +1420,7 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
     }
   }
 
-  // Balance selected blocks cleanly into the regional profile's data-driven target band [targetMinPct, targetMaxPct]
-  const computeSelectedShare = () => {
-    let selL = 0;
-    let selR = 0;
-    for (const b of allBlocks) {
-      if (!b.selected) continue;
-      if (b.side < 0) selL += b.lengthM;
-      else selR += b.lengthM;
-    }
-    const tot = selL + selR;
-    return {
-      selL,
-      selR,
-      tot,
-      pct: totalOuterEdgeLengthM > 0 ? (100 * tot) / totalOuterEdgeLengthM : 0,
-      pctL: leftOuterEdgeLengthM > 0 ? (100 * selL) / leftOuterEdgeLengthM : 0,
-      pctR: rightOuterEdgeLengthM > 0 ? (100 * selR) / rightOuterEdgeLengthM : 0,
-    };
-  };
-
-  if (totalOuterEdgeLengthM > 0 && allBlocks.length > 0) {
-    let cur = computeSelectedShare();
-
-    // Case A: Below targetMinPct -> promote highest-priority unselected blocks (preferring less-covered side)
-    if (cur.pct < profile.targetMinPct + 1.0) {
-      const targetM = (profile.targetIdealPct / 100) * totalOuterEdgeLengthM;
-      const pool = allBlocks
-        .filter((b) => !b.selected && !b.suppressed)
-        .sort((a, b) => b.priority - a.priority);
-      while (cur.tot < targetM && pool.length > 0) {
-        // Favor the side with lower coverage so left and right stay balanced
-        const preferSide: PisteSide = cur.pctL <= cur.pctR ? -1 : 1;
-        let pickIdx = pool.findIndex((b) => b.side === preferSide);
-        if (pickIdx < 0 || (pickIdx > 3 && pool[0].priority - pool[pickIdx].priority > 18)) pickIdx = 0;
-        const picked = pool.splice(pickIdx, 1)[0];
-        picked.selected = true;
-        cur = computeSelectedShare();
-      }
-    }
-
-    // Case B: Above targetMaxPct -> first deselect lowest-priority non-forced, non-A-net blocks;
-    // for Xinjiang (both-sides continuous), prefer carving clean marked off-piste gates below instead of dropping long runs!
-    if (cur.pct > profile.targetMaxPct - 1.0 && !profile.fenceBothSidesDefault) {
-      const targetM = (profile.targetIdealPct / 100) * totalOuterEdgeLengthM;
-      const removable = allBlocks
-        .filter((b) => b.selected && !b.forced && !b.hasANet)
-        .sort((a, b) => a.priority - b.priority);
-      while (cur.tot > targetM && removable.length > 0) {
-        const preferSide: PisteSide = cur.pctL >= cur.pctR ? -1 : 1;
-        let pickIdx = removable.findIndex((b) => b.side === preferSide);
-        if (pickIdx < 0 || (pickIdx > 3 && removable[pickIdx].priority - removable[0].priority > 18)) pickIdx = 0;
-        const dropped = removable.splice(pickIdx, 1)[0];
-        // Never drop severe tower/building/dropoff hazards unless still way over max
-        if (dropped.hasTier1 && cur.pct <= profile.targetMaxPct) break;
-        dropped.selected = false;
-        cur = computeSelectedShare();
-      }
-    }
-  }
-
-  // Merge adjacent selected blocks back into continuous physical spans per (trail, side)
-  // and carve clean marked off-piste gates if a continuous Xinjiang resort exceeds targetMaxPct!
+  // Merge adjacent selected blocks back into continuous physical spans per (trail, side).
   const selectedMaskBySide = new Map<string, Uint8Array>();
   for (const sd of sideData) {
     selectedMaskBySide.set(`${sd.trail.id}:${sd.side}`, new Uint8Array(sd.stations.length));
@@ -1336,93 +1432,13 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
       if (b.stations[k].fenceable) mask[k] = 1;
     }
   }
-
-  // If total selected share exceeds targetMaxPct (e.g. an isolated Xinjiang resort with zero junctions hitting 96%),
-  // carve clean marked off-piste gates (12–16 m wide) on lowest-priority gentle non-hazard stretches!
-  const countSelectedM = () => {
-    let tot = 0;
-    for (const sd of sideData) {
-      const mask = selectedMaskBySide.get(`${sd.trail.id}:${sd.side}`)!;
-      for (let k = 1; k < sd.stations.length; k++) {
-        if (mask[k] && mask[k - 1]) tot += sd.stations[k].dist - sd.stations[k - 1].dist;
-      }
-    }
-    return tot;
-  };
-
-  if (totalOuterEdgeLengthM > 0) {
-    let selM = countSelectedM();
-    const maxM = ((profile.targetMaxPct - 1.5) / 100) * totalOuterEdgeLengthM;
-    const idealM = (profile.targetIdealPct / 100) * totalOuterEdgeLengthM;
-    if (selM > maxM) {
-      // Collect candidate off-piste gate centers (14 m wide openings on non-hazard, non-forced stretches)
-      const gateHalfSts = Math.max(3, Math.round((profile.offPisteGateWidthM || 14) / (2 * STEP)));
-      const minSpacingSts = Math.max(22, Math.round(90 / STEP));
-      type GateCand = { sdIdx: number; centerK: number; prio: number };
-      const cands: GateCand[] = [];
-
-      for (let sIdx = 0; sIdx < sideData.length; sIdx++) {
-        const sd = sideData[sIdx];
-        const mask = selectedMaskBySide.get(`${sd.trail.id}:${sd.side}`)!;
-        let lastCandK = -minSpacingSts;
-        for (let k = gateHalfSts + 8; k < sd.stations.length - gateHalfSts - 8; k += 6) {
-          if (k - lastCandK < minSpacingSts) continue;
-          let ok = true;
-          let maxP = 0;
-          for (let q = k - gateHalfSts - 2; q <= k + gateHalfSts + 2; q++) {
-            const st = sd.stations[q];
-            if (!mask[q] || st.tier1Hazard || st.needsANet) {
-              ok = false;
-              break;
-            }
-            if (st.priority > maxP) maxP = st.priority;
-          }
-          if (ok) {
-            cands.push({ sdIdx: sIdx, centerK: k, prio: maxP });
-            lastCandK = k;
-          }
-        }
-      }
-      cands.sort((a, b) => a.prio - b.prio);
-      for (const gc of cands) {
-        if (selM <= idealM) break;
-        const sd = sideData[gc.sdIdx];
-        const mask = selectedMaskBySide.get(`${sd.trail.id}:${sd.side}`)!;
-        for (let q = gc.centerK - gateHalfSts; q <= gc.centerK + gateHalfSts; q++) {
-          if (mask[q]) {
-            mask[q] = 0;
-            selM -= STEP;
-          }
-        }
-      }
-      // If a short 1-trail resort is still slightly above targetMaxPct (e.g., 100% single trail),
-      // trim gentle trailhead/base staging setbacks evenly at ends
-      if (selM > maxM) {
-        const trimTarget = idealM;
-        for (let pass = 0; pass < 30 && selM > trimTarget; pass++) {
-          for (const sd of sideData) {
-            if (selM <= trimTarget) break;
-            const mask = selectedMaskBySide.get(`${sd.trail.id}:${sd.side}`)!;
-            let firstOn = -1;
-            let lastOn = -1;
-            for (let k = 0; k < mask.length; k++) {
-              if (mask[k]) {
-                if (firstOn < 0) firstOn = k;
-                lastOn = k;
-              }
-            }
-            if (lastOn - firstOn > 10) {
-              if (!sd.stations[firstOn].needsANet) {
-                mask[firstOn] = 0;
-                selM -= STEP;
-              }
-              if (selM > trimTarget && !sd.stations[lastOn].needsANet) {
-                mask[lastOn] = 0;
-                selM -= STEP;
-              }
-            }
-          }
-        }
+  // Ensure any isolated drop-off / tier1Hazard station within a short span is never dropped
+  for (const sd of sideData) {
+    const mask = selectedMaskBySide.get(`${sd.trail.id}:${sd.side}`)!;
+    for (let k = 0; k < sd.stations.length; k++) {
+      const st = sd.stations[k];
+      if (st.fenceable && !st.suppressed && (st.reason === 'dropoff' || st.forced)) {
+        mask[k] = 1;
       }
     }
   }
@@ -1461,6 +1477,7 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
     string,
     { side: PisteSide; dist: number; vertex: NetVertex; tx: number; tz: number; nextVertex?: NetVertex }[]
   >();
+  const gateEdgePoles: GateEdgePoleRef[] = [];
 
   for (const sd of sideData) {
     const sts = sd.stations;
@@ -1477,12 +1494,12 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
       while (j + 1 < sts.length && mask[j + 1]) j++;
 
       const spanStations = sts.slice(i, j + 1);
-      if (spanStations.length >= 5) {
+      if (spanStations.length >= 3) {
         const spanStartD = spanStations[0].dist;
         const spanEndD = spanStations[spanStations.length - 1].dist;
         const spanLen = spanEndD - spanStartD;
 
-        if (spanLen >= 8.0) {
+        if (spanLen >= 5.5) {
           // Determine dominant reason & whether drop-offs need A-net behind this B-net
           const rCounts: Partial<Record<NetReason, number>> = {};
           let hasANetTrigger = false;
@@ -1514,12 +1531,13 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
             edges,
             terrain,
             boxes,
-            crossIndex
+            crossIndex,
+            obstacleGrid
           );
 
-          // Build A-net 1.5 m behind B-net on drop-offs / steep rock/tree flanks!
+          // Build A-net 1.5 m behind B-net on drop-offs / steep rock/tree flanks (near-vertical, no pads behind B-net)
           const allANets = profile.aNetOnDropoffs
-            ? buildANetBehindDropoffs(spanStations, hw, edges, terrain, boxes, crossIndex)
+            ? buildANetBehindDropoffs(spanStations, hw, edges, terrain, boxes, crossIndex, obstacleGrid)
             : [];
 
           for (let gIdx = 0; gIdx < sectionGroups.length; gIdx++) {
@@ -1531,6 +1549,46 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
             else rightFencedLengthM += coveredLen;
             bNetLengthM += coveredLen;
             netByReasonM[domReason] += coveredLen;
+
+            // Emit visible gate edge poles flanking open-slope terminal wings so every opening reads intentionally
+            const firstSec = sections[0];
+            const lastSec = sections[sections.length - 1];
+            const firstPt = firstSec.points[0];
+            const lastPt = lastSec.points[lastSec.points.length - 1];
+            const emitTerminalPole = (pt: NetVertex, distAlong: number, stIdx: number, kind: 'opening-mouth' | 'marked-gate') => {
+              // Place gate edge pole right at the opening mouth (on the run-side edge of the net tip,
+              // or directly beside the tip if run clearance is tight)
+              for (const inShift of [0.36, 0.14, 0.0]) {
+                const gpx = pt.x - pt.hx * inShift;
+                const gpz = pt.z - pt.hz * inShift;
+                if (
+                  edges.clearance(gpx, gpz) >= 0.16 &&
+                  !pointInAnyBox(boxes, gpx, gpz, 0.45) &&
+                  obstacleGrid.pointHitsObstacle(gpx, gpz, 0.26) === null
+                ) {
+                  const st = spanStations[clamp(stIdx, 0, spanStations.length - 1)];
+                  gateEdgePoles.push({
+                    trailId: sd.trail.id,
+                    trailName: sd.trail.name,
+                    difficulty: sd.trail.difficulty,
+                    side: sd.side,
+                    dist: distAlong,
+                    x: gpx,
+                    y: terrain.getHeight(gpx, gpz),
+                    z: gpz,
+                    yaw: Math.atan2(-st.tx, -st.tz),
+                    kind,
+                  });
+                  return;
+                }
+              }
+            };
+            if (!pointInAnyBox(boxes, firstPt.x, firstPt.z, 2.0)) {
+              emitTerminalPole(firstPt, grp.startTrailDist, 0, grp.startFlared ? 'opening-mouth' : 'marked-gate');
+            }
+            if (!pointInAnyBox(boxes, lastPt.x, lastPt.z, 2.0)) {
+              emitTerminalPole(lastPt, grp.endTrailDist, spanStations.length - 1, grp.endFlared ? 'opening-mouth' : 'marked-gate');
+            }
 
             for (const sec of sections) {
               for (let pi = 0; pi < sec.points.length; pi++) {
@@ -1599,7 +1657,11 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
           const back = startBack + (s / steps) * laneLen;
           const wx = lp.baseX - sinY * back + cosY * laneLat * lp.scale;
           const wz = lp.baseZ - cosY * back - sinY * laneLat * lp.scale;
-          if (edges.clearance(wx, wz) < 0.45 || pointInAnyBox(boxes, wx, wz, 0.45)) {
+          if (
+            edges.clearance(wx, wz) < 0.45 ||
+            pointInAnyBox(boxes, wx, wz, 0.45) ||
+            obstacleGrid.pointHitsObstacle(wx, wz, 0.38) !== null
+          ) {
             valid = false;
             break;
           }
@@ -1607,7 +1669,8 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
             const prev = rawPts[rawPts.length - 1];
             if (
               edges.clearance((wx + prev.x) * 0.5, (wz + prev.z) * 0.5) < 0.35 ||
-              crossIndex.crossesAnyTrail(prev.x, prev.z, wx, wz)
+              crossIndex.crossesAnyTrail(prev.x, prev.z, wx, wz) ||
+              obstacleGrid.segmentHitsObstacle(prev.x, prev.z, wx, wz, 0.34) !== null
             ) {
               valid = false;
               break;
@@ -1673,12 +1736,14 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
           let ok =
             edges.clearance(wx, wz) >= 0.35 &&
             edges.clearance(poleX, poleZ) >= 0.35 &&
-            !pointInAnyBox(boxes, wx, wz, 0.45);
+            !pointInAnyBox(boxes, wx, wz, 0.45) &&
+            obstacleGrid.pointHitsObstacle(wx, wz, 0.38) === null;
           if (ok && curPts.length > 0) {
             const prev = curPts[curPts.length - 1];
             if (
               edges.clearance((wx + prev.x) * 0.5, (wz + prev.z) * 0.5) < 0.30 ||
-              crossIndex.crossesAnyTrail(prev.x, prev.z, wx, wz)
+              crossIndex.crossesAnyTrail(prev.x, prev.z, wx, wz) ||
+              obstacleGrid.segmentHitsObstacle(prev.x, prev.z, wx, wz, 0.34) !== null
             ) {
               ok = false;
             }
@@ -1724,12 +1789,17 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
         // Place just inside/along shoulder if not overlapping an existing B-net pole
         const wx = sp.x + sx * (edgeW + 0.72);
         const wz = sp.z + sz * (edgeW + 0.72);
-        if (edges.clearance(wx, wz) < 0.40 || pointInAnyBox(boxes, wx, wz, 0.6)) break;
+        if (
+          edges.clearance(wx, wz) < 0.40 ||
+          pointInAnyBox(boxes, wx, wz, 0.6) ||
+          obstacleGrid.pointHitsObstacle(wx, wz, 0.38) !== null
+        ) break;
         if (rawPts.length > 0) {
           const prev = rawPts[rawPts.length - 1];
           if (
             edges.clearance((wx + prev.x) * 0.5, (wz + prev.z) * 0.5) < 0.35 ||
-            crossIndex.crossesAnyTrail(prev.x, prev.z, wx, wz)
+            crossIndex.crossesAnyTrail(prev.x, prev.z, wx, wz) ||
+            obstacleGrid.segmentHitsObstacle(prev.x, prev.z, wx, wz, 0.34) !== null
           ) {
             break;
           }
@@ -1948,6 +2018,7 @@ export function planResortNetting(input: NetPlannerInputs): NetPlanResult {
     netByReasonM,
     netDiscs,
     slowBanners,
+    gateEdgePoles,
     netPoleCells,
   };
 }
@@ -1957,6 +2028,8 @@ interface BNetSectionGroup {
   startTrailDist: number;
   endTrailDist: number;
   coveredTrailDist: number;
+  startFlared: boolean;
+  endFlared: boolean;
 }
 
 function buildBNetOverlappingSections(
@@ -1973,44 +2046,46 @@ function buildBNetOverlappingSections(
   edges: PisteEdges,
   terrain: PisteEdgeTerrain,
   boxes: readonly Footprint[],
-  crossIndex: TrailCrossIndex
+  crossIndex: TrailCrossIndex,
+  obstacleGrid: ObstacleGrid
 ): BNetSectionGroup[] {
   const n = spanStations.length;
   if (n < 3) return [];
 
-  // Apply base clearance safety push and one gentle corner-smoothing pass BEFORE computing
-  // cumulative 2D physical arc length so every bay stays strictly inside GB/T 43701-2024's 1.5–2.2 m!
-  const basePts: { x: number; z: number; hx: number; hz: number; dist: number; offset: number }[] = new Array(n);
+  const crossesAnyTrailFn = (ax: number, az: number, bx: number, bz: number) => crossIndex.crossesAnyTrail(ax, az, bx, bz);
+
+  // Build smoothed polyline outside runs/boxes, route cleanly in front of (or around) lamps & snow guns,
+  // and flare both open ends outward away from the slope BEFORE slicing into 20 m overlapping sections.
+  const basePts: PolyPoint2D[] = new Array(n);
   for (let i = 0; i < n; i++) {
     const st = spanStations[i];
     let bx = st.x;
     let bz = st.z;
     let off = st.offset;
     const clr = edges.clearance(bx, bz);
-    if (clr < 0.30) {
-      const push = Math.min(0.6, 0.36 - clr);
+    if (clr < 0.28) {
+      const push = Math.min(0.65, 0.34 - clr);
       bx += st.hx * push;
       bz += st.hz * push;
       off += push;
     }
     basePts[i] = { x: bx, z: bz, hx: st.hx, hz: st.hz, dist: st.dist, offset: off };
   }
-  // Gentle 1-pass polyline smoothing removes coarse OSM vertex kinks while staying safely outside runs/boxes
-  for (let i = 1; i < n - 1; i++) {
-    const sx = basePts[i - 1].x * 0.2 + basePts[i].x * 0.6 + basePts[i + 1].x * 0.2;
-    const sz = basePts[i - 1].z * 0.2 + basePts[i].z * 0.6 + basePts[i + 1].z * 0.2;
-    if (edges.clearance(sx, sz) >= 0.30 && !pointInAnyBox(boxes, sx, sz, 0.6)) {
-      basePts[i].x = sx;
-      basePts[i].z = sz;
-    }
-  }
-  const arc = new Float64Array(n);
+
+  removePolylineBacktracks(basePts, edges, boxes, crossesAnyTrailFn);
+  smoothPolylineAndNormals(basePts, 1, 1, 0.28, edges, boxes, true);
+  deflectPolylineAroundObstacles(basePts, 'B', obstacleGrid, edges, boxes, crossesAnyTrailFn);
+  const flareRes = applyIntentionalEndFlares(basePts, edges, boxes, obstacleGrid, crossesAnyTrailFn);
+
+  const m = basePts.length;
+  if (m < 3) return [];
+  const arc = new Float64Array(m);
   arc[0] = 0;
-  for (let i = 1; i < n; i++) {
+  for (let i = 1; i < m; i++) {
     arc[i] = arc[i - 1] + Math.hypot(basePts[i].x - basePts[i - 1].x, basePts[i].z - basePts[i - 1].z);
   }
-  const totalArc = arc[n - 1];
-  if (totalArc < 8.0) return [];
+  const totalArc = arc[m - 1];
+  if (totalArc < 5.0) return [];
 
   const overlap = hw.bNetOverlapM; // >= 1.5 m per GB/T 43701-2024
   const targetSec = hw.bNetSectionM; // ~20 m
@@ -2021,7 +2096,7 @@ function buildBNetOverlappingSections(
   const interpAtArc = (localArc: number) => {
     const targetA = clamp(localArc, 0, totalArc);
     let lo = 0;
-    let hi = n - 1;
+    let hi = m - 1;
     while (lo + 1 < hi) {
       const mid = (lo + hi) >> 1;
       if (arc[mid] <= targetA) lo = mid;
@@ -2043,6 +2118,34 @@ function buildBNetOverlappingSections(
     };
   };
 
+  const makeVertex = (
+    x: number,
+    z: number,
+    hx: number,
+    hz: number,
+    offset: number,
+    bIdx: number
+  ): NetVertex => {
+    const poleX = x + hx * 0.055;
+    const poleZ = z + hz * 0.055;
+    const jitter = Math.sin(x * 1.73 + z * 2.41 + bIdx * 4.1);
+    const leanMag = hw.bNetHeightM * (hw.bNetLeanRad + 0.020 * jitter);
+    const tanJitter = hw.bNetHeightM * 0.015 * Math.cos(x * 2.17 - z * 1.63);
+    return {
+      x,
+      y: terrain.getHeight(x, z),
+      z,
+      hx,
+      hz,
+      poleX,
+      poleY: terrain.getHeight(poleX, poleZ),
+      poleZ,
+      leanX: hx * leanMag - hz * tanJitter,
+      leanZ: hz * leanMag + hx * tanJitter,
+      offsetFromEdge: offset,
+    };
+  };
+
   const groups: BNetSectionGroup[] = [];
   let curGroup: NetSection[] = [];
   let curStartTrailD = 0;
@@ -2054,6 +2157,8 @@ function buildBNetOverlappingSections(
         startTrailDist: curStartTrailD,
         endTrailDist: curEndTrailD,
         coveredTrailDist: Math.max(0, curEndTrailD - curStartTrailD),
+        startFlared: groups.length === 0 ? flareRes.startFlared : true,
+        endFlared: true,
       });
       curGroup = [];
     }
@@ -2063,87 +2168,204 @@ function buildBNetOverlappingSections(
     const a0 = s * stride;
     const a1 = s === numSecs - 1 ? totalArc : Math.min(totalArc, a0 + stride + overlap);
     const secArcLen = a1 - a0;
-    if (secArcLen < 4.0) {
+    if (secArcLen < 3.6) {
       flushGroup();
       continue;
     }
 
-    const numBays = Math.max(2, Math.round(secArcLen / hw.bNetPoleSpacingM));
-    const bayArc = secArcLen / numBays;
-    const pts: NetVertex[] = [];
-    let valid = true;
     const hasPrevInGroup = curGroup.length > 0;
     const stStart = interpAtArc(a0);
     const stEnd = interpAtArc(a1);
 
-    for (let b = 0; b <= numBays; b++) {
-      const localOffsetInSec = b * bayArc;
-      const st = interpAtArc(a0 + localOffsetInSec);
+    // Sample poles along [a0, a1] with adaptive chord-safe stepping so tight bends or end flares
+    // stay strictly inside GB/T 43701-2024's 1.5–2.2 m pole spacing instead of dropping whole 20 m sections!
+    const sampleSection = (extraOverlapShift: number): NetVertex[] | null => {
+      const targetStep = clamp(hw.bNetPoleSpacingM, 1.72, 1.96);
+      const numBays = Math.max(2, Math.round(secArcLen / targetStep));
+      const bayArc = secArcLen / numBays;
+      const pts: NetVertex[] = [];
 
-      // GB/T 43701-2024: uphill section stays on the run side; downhill section tucks +18 cm onto hazard side
-      let hazardShift = 0;
-      if (hasPrevInGroup) {
-        if (localOffsetInSec <= overlap + 0.25) {
-          hazardShift = hw.bNetOverlapHazardShiftM;
-        } else if (localOffsetInSec < overlap + 2.6) {
-          const t = (localOffsetInSec - (overlap + 0.25)) / 2.35;
-          hazardShift = hw.bNetOverlapHazardShiftM * (1 - t);
+      const evalPos = (arcPos: number, idx: number) => {
+        const localOff = arcPos - a0;
+        const st = interpAtArc(arcPos);
+        let hazardShift = 0;
+        if (hasPrevInGroup) {
+          const baseShift = hw.bNetOverlapHazardShiftM + extraOverlapShift;
+          if (localOff <= overlap + 0.25) hazardShift = baseShift;
+          else if (localOff < overlap + 2.6) {
+            const t = (localOff - (overlap + 0.25)) / 2.35;
+            hazardShift = baseShift * (1 - t);
+          }
+        }
+        let x = st.x + st.hx * hazardShift;
+        let z = st.z + st.hz * hazardShift;
+        let effOff = st.offset + hazardShift;
+
+        // Local clearance rescue if hazardShift or interpolation skimmed a run box corner
+        const clr = Math.min(edges.clearance(x, z), edges.clearance(x + st.hx * 0.055, z + st.hz * 0.055));
+        if (clr < 0.22) {
+          const push = clamp(0.28 - clr, 0.06, 0.55);
+          x += st.hx * push;
+          z += st.hz * push;
+          effOff += push;
+        }
+        return makeVertex(x, z, st.hx, st.hz, effOff, idx);
+      };
+
+      // Pass A: try fast uniform arc stepping (checking [0.25, 0.5, 0.75] chord clearance!)
+      const segRunClear = (ax: number, az: number, bx: number, bz: number): boolean =>
+        edges.clearance(ax + (bx - ax) * 0.25, az + (bz - az) * 0.25) >= 0.12 &&
+        edges.clearance((ax + bx) * 0.5, (az + bz) * 0.5) >= 0.12 &&
+        edges.clearance(ax + (bx - ax) * 0.75, az + (bz - az) * 0.75) >= 0.12;
+
+      const rescueStart = (raw: NetVertex): NetVertex | null => {
+        const okStart = (v: NetVertex) =>
+          edges.clearance(v.x, v.z) >= 0.16 &&
+          edges.clearance(v.poleX, v.poleZ) >= 0.16 &&
+          !pointInAnyBox(boxes, v.x, v.z, 0.48) &&
+          obstacleGrid.pointHitsObstacle(v.x, v.z, 0.30) === null;
+        if (okStart(raw)) return raw;
+        for (const push of [0.22, 0.48, 0.80, -0.18, 1.15, 1.65, -0.35, 2.25]) {
+          const cand = makeVertex(raw.x + raw.hx * push, raw.z + raw.hz * push, raw.hx, raw.hz, raw.offsetFromEdge + push, 0);
+          if (okStart(cand)) return cand;
+        }
+        return null;
+      };
+
+      const rescueStep = (prev: NetVertex, raw: NetVertex, idx: number): NetVertex | null => {
+        const okVert = (v: NetVertex) => {
+          const d = Math.hypot(v.x - prev.x, v.z - prev.z);
+          return (
+            d >= 1.44 &&
+            d <= 2.26 &&
+            edges.clearance(v.x, v.z) >= 0.16 &&
+            edges.clearance(v.poleX, v.poleZ) >= 0.16 &&
+            segRunClear(prev.x, prev.z, v.x, v.z) &&
+            !pointInAnyBox(boxes, v.x, v.z, 0.48) &&
+            !crossIndex.crossesAnyTrail(prev.x, prev.z, v.x, v.z) &&
+            obstacleGrid.pointHitsObstacle(v.x, v.z, 0.30) === null &&
+            obstacleGrid.segmentHitsObstacle(prev.x, prev.z, v.x, v.z, 0.26) === null
+          );
+        };
+        if (okVert(raw)) return raw;
+        for (const push of [0.18, 0.38, 0.65, -0.16, 0.95, 1.35, -0.32, 1.85]) {
+          const cand = makeVertex(raw.x + raw.hx * push, raw.z + raw.hz * push, raw.hx, raw.hz, raw.offsetFromEdge + push, idx);
+          if (okVert(cand)) return cand;
+        }
+        // If chord is slightly out of [1.44, 2.26] on a sharp corner, project along (prev -> raw) to 1.85 m
+        const dx = raw.x - prev.x;
+        const dz = raw.z - prev.z;
+        const dl = Math.hypot(dx, dz);
+        if (dl > 0.25) {
+          for (const push of [0, 0.28, 0.65, 1.10, -0.20]) {
+            const tx = prev.x + (dx / dl) * 1.85 + raw.hx * push;
+            const tz = prev.z + (dz / dl) * 1.85 + raw.hz * push;
+            const cand = makeVertex(tx, tz, raw.hx, raw.hz, raw.offsetFromEdge + push, idx);
+            if (okVert(cand)) return cand;
+          }
+        }
+        return null;
+      };
+
+      let uniformOk = true;
+      for (let b = 0; b <= numBays; b++) {
+        const v = evalPos(a0 + b * bayArc, b);
+        if (pts.length === 0) {
+          const fixed0 = rescueStart(v);
+          if (!fixed0) {
+            uniformOk = false;
+            break;
+          }
+          pts.push(fixed0);
+        } else {
+          const prev = pts[pts.length - 1];
+          const fixed = rescueStep(prev, v, b);
+          if (!fixed) {
+            uniformOk = false;
+            break;
+          }
+          pts.push(fixed);
         }
       }
+      if (uniformOk && pts.length >= 2) return pts;
 
-      const x = st.x + st.hx * hazardShift;
-      const z = st.z + st.hz * hazardShift;
-      const poleX = x + st.hx * 0.055;
-      const poleZ = z + st.hz * 0.055;
-
-      if (edges.clearance(x, z) < 0.20 || edges.clearance(poleX, poleZ) < 0.20 || pointInAnyBox(boxes, x, z, 0.55)) {
-        valid = false;
-        break;
-      }
-      if (pts.length > 0) {
-        const prev = pts[pts.length - 1];
-        const bayLen = Math.hypot(x - prev.x, z - prev.z);
-        const mx = (prev.x + x) * 0.5;
-        const mz = (prev.z + z) * 0.5;
-        if (
-          bayLen < 1.45 ||
-          bayLen > 2.25 ||
-          edges.clearance(mx, mz) < 0.20 ||
-          crossIndex.crossesAnyTrail(prev.x, prev.z, x, z)
-        ) {
-          valid = false;
+      // Pass B: adaptive chord-distance walker (handles sharp concave bends / tight flares gracefully!)
+      const walkPts: NetVertex[] = [];
+      const v0 = rescueStart(evalPos(a0, 0));
+      if (!v0) return null;
+      walkPts.push(v0);
+      let curA = a0;
+      let bIdx = 1;
+      while (curA < a1 - 0.1 && bIdx < 40) {
+        const prev = walkPts[walkPts.length - 1];
+        const remArc = a1 - curA;
+        if (remArc <= 2.20) {
+          const vEndRaw = evalPos(a1, bIdx);
+          const vEndFixed = rescueStep(prev, vEndRaw, bIdx);
+          if (vEndFixed) {
+            walkPts.push(vEndFixed);
+            return walkPts;
+          }
+          // If tail chord is slightly short because of tight curve, merge into previous vertex by moving it to a1
+          if (Math.hypot(vEndRaw.x - prev.x, vEndRaw.z - prev.z) < 1.44 && walkPts.length >= 2) {
+            const prev2 = walkPts[walkPts.length - 2];
+            const vMerge = rescueStep(prev2, vEndRaw, bIdx - 1);
+            if (vMerge) {
+              walkPts[walkPts.length - 1] = vMerge;
+              return walkPts;
+            }
+          }
           break;
         }
+
+        // Binary-search forward arc position achieving chord in [1.55, 2.12] m
+        // (allow up to +7.5 m arc search so sharp hairpin V-tips step cleanly across the apex)
+        const wantChord = remArc < 3.8 ? remArc * 0.5 : 1.88;
+        let loA = curA + 1.42;
+        let hiA = Math.min(a1, curA + 2.95);
+        if (Math.hypot(evalPos(hiA, bIdx).x - prev.x, evalPos(hiA, bIdx).z - prev.z) < 1.55 && hiA < a1) {
+          for (let probeA = hiA + 0.8; probeA <= Math.min(a1, curA + 8.0); probeA += 0.8) {
+            hiA = Math.min(a1, probeA);
+            if (Math.hypot(evalPos(hiA, bIdx).x - prev.x, evalPos(hiA, bIdx).z - prev.z) >= wantChord) break;
+          }
+        }
+        let chosenA = Math.min(a1, curA + wantChord);
+        for (let it = 0; it < 9; it++) {
+          const midA = (loA + hiA) * 0.5;
+          const vm = evalPos(midA, bIdx);
+          const d = Math.hypot(vm.x - prev.x, vm.z - prev.z);
+          chosenA = midA;
+          if (d < wantChord) loA = midA;
+          else hiA = midA;
+        }
+        let vnFixed = rescueStep(prev, evalPos(chosenA, bIdx), bIdx);
+        if (!vnFixed) {
+          for (const dA of [0.35, -0.35, 0.75, -0.60]) {
+            const altA = clamp(chosenA + dA, curA + 0.8, a1);
+            vnFixed = rescueStep(prev, evalPos(altA, bIdx), bIdx);
+            if (vnFixed) {
+              chosenA = altA;
+              break;
+            }
+          }
+        }
+        if (!vnFixed) break;
+        walkPts.push(vnFixed);
+        curA = chosenA;
+        bIdx++;
       }
 
-      const jitter = Math.sin(x * 1.73 + z * 2.41 + b * 4.1);
-      const leanMag = hw.bNetHeightM * (hw.bNetLeanRad + 0.022 * jitter);
-      const tanJitter = hw.bNetHeightM * 0.018 * Math.cos(x * 2.17 - z * 1.63);
-      const leanX = st.hx * leanMag - st.hz * tanJitter;
-      const leanZ = st.hz * leanMag + st.hx * tanJitter;
+      return walkPts.length >= 3 ? walkPts : null;
+    };
 
-      pts.push({
-        x,
-        y: terrain.getHeight(x, z),
-        z,
-        hx: st.hx,
-        hz: st.hz,
-        poleX,
-        poleY: terrain.getHeight(poleX, poleZ),
-        poleZ,
-        leanX,
-        leanZ,
-        offsetFromEdge: st.offset + hazardShift,
-      });
-    }
-
-    if (valid && pts.length >= 2) {
-      // Verify uphill-on-run-side clearance at overlap start; if a freak tight kink pinches it, split cleanly
-      if (curGroup.length > 0) {
+    let pts = sampleSection(0);
+    if (pts && hasPrevInGroup) {
+      // Verify uphill-on-run-side clearance at overlap start; if pinched on a tight turn, bump hazardShift slightly
+      const checkHazardDot = (candPts: NetVertex[]) => {
         const prevSec = curGroup[curGroup.length - 1];
-        const dn0 = pts[0];
+        const dn0 = candPts[0];
         let bestD2 = Infinity;
-        let hazardDot = 0;
+        let hDot = 0;
         for (let k = 1; k < prevSec.points.length; k++) {
           const pa = prevSec.points[k - 1];
           const pb = prevSec.points[k];
@@ -2159,13 +2381,28 @@ function buildBNetOverlappingSections(
             const hx = pa.hx + (pb.hx - pa.hx) * t;
             const hz = pa.hz + (pb.hz - pa.hz) * t;
             const hl = Math.hypot(hx, hz) || 1;
-            hazardDot = (dn0.x - cx) * (hx / hl) + (dn0.z - cz) * (hz / hl);
+            hDot = (dn0.x - cx) * (hx / hl) + (dn0.z - cz) * (hz / hl);
           }
         }
-        if (hazardDot < 0.05) {
+        return hDot;
+      };
+      if (checkHazardDot(pts) < 0.05) {
+        let fixedOverlap = false;
+        for (const extra of [0.14, 0.28, 0.44]) {
+          const bumped = sampleSection(extra);
+          if (bumped && checkHazardDot(bumped) >= 0.05) {
+            pts = bumped;
+            fixedOverlap = true;
+            break;
+          }
+        }
+        if (!fixedOverlap) {
           flushGroup();
         }
       }
+    }
+
+    if (pts && pts.length >= 2) {
       const color = chooseSectionColor(
         palette,
         difficulty,
@@ -2195,6 +2432,163 @@ function buildBNetOverlappingSections(
   }
   flushGroup();
 
+  // Ensure every emitted open-slope group end (including any mid-span split or tight parallel corridor)
+  // turns visibly outward into an angled funnel wing with exact GB/T 43701-2024 bay lengths.
+  const ensureTerminalFlareOnSection = (sec: NetSection, isStart: boolean, singleSection: boolean): boolean => {
+    const pts = sec.points;
+    if (pts.length < 3) return false;
+    const checkTip = () => {
+      const tIdx = isStart ? 0 : pts.length - 1;
+      if (pointInAnyBox(boxes, pts[tIdx].x, pts[tIdx].z, 2.0)) return true;
+      const curFl = measureNetEndFlare(pts, isStart);
+      return curFl.outwardShiftM >= 0.48 && curFl.flareAngleDeg >= 6.6;
+    };
+    if (checkTip()) return true;
+
+    const step = isStart ? 1 : -1;
+    // Try 3-bay, 2-bay, and compact 1-bay outward wings (with 1.85 m or 1.62 m bays) so even
+    // narrow ~0.7–1.2 m corridors between parallel runs get a crisp outward funnel flare!
+    for (let trim = 0; trim <= 3; trim++) {
+      const tipIdx = isStart ? 0 : pts.length - 1;
+      if (pts.length < 3) break;
+      if (pointInAnyBox(boxes, pts[tipIdx].x, pts[tipIdx].z, 2.0)) return true;
+      const maxK = singleSection ? Math.max(1, Math.floor((pts.length - 1) / 2)) : Math.min(3, pts.length - 2);
+      const orig = pts.map((p) => ({ ...p }));
+
+      const tryKs: number[] = [];
+      for (let k = Math.min(3, maxK); k >= 1; k--) tryKs.push(k);
+
+      for (const kCount of tryKs) {
+        const refIdx = tipIdx + step * kCount;
+        const ref = pts[refIdx];
+        const backIdx = clamp(refIdx + step, 0, pts.length - 1);
+        const refPrev = pts[backIdx];
+        let dirX = ref.x - refPrev.x;
+        let dirZ = ref.z - refPrev.z;
+        let dirL = Math.hypot(dirX, dirZ);
+        if (dirL < 0.1) {
+          dirX = pts[refIdx - step].x - ref.x;
+          dirZ = pts[refIdx - step].z - ref.z;
+          dirL = Math.hypot(dirX, dirZ) || 1;
+        }
+        dirX /= dirL;
+        dirZ /= dirL;
+        // Make (tanX, tanZ) strictly orthogonal to (ref.hx, ref.hz) so rotating toward (ref.hx, ref.hz) is exact!
+        const dotH = dirX * ref.hx + dirZ * ref.hz;
+        let tanX = dirX - ref.hx * dotH;
+        let tanZ = dirZ - ref.hz * dotH;
+        const tanL = Math.hypot(tanX, tanZ);
+        if (tanL > 0.1) {
+          tanX /= tanL;
+          tanZ /= tanL;
+        } else {
+          // Fallback strictly orthogonal tangent oriented toward the open tip
+          const px1 = -ref.hz;
+          const pz1 = ref.hx;
+          const tip = pts[tipIdx];
+          const sgn = (tip.x - ref.x) * px1 + (tip.z - ref.z) * pz1 >= 0 ? 1 : -1;
+          tanX = px1 * sgn;
+          tanZ = pz1 * sgn;
+        }
+
+        const seqs =
+          kCount === 1
+            ? [[28], [24], [34], [21], [40], [48]]
+            : kCount === 2
+              ? [
+                  [18, 32],
+                  [14, 24],
+                  [11, 20],
+                  [9, 16],
+                  [8, 14],
+                  [22, 38],
+                ]
+              : [
+                  [14, 24, 34],
+                  [12, 20, 28],
+                  [10, 17, 24],
+                  [16, 26, 38],
+                  [8, 14, 20],
+                ];
+
+        for (const stepLen of [1.85, 1.62]) {
+          for (const degSeq of seqs) {
+            let cx = ref.x;
+            let cz = ref.z;
+            let curOff = ref.offsetFromEdge;
+            let ok = true;
+            const built: NetVertex[] = [];
+
+            for (let j = 1; j <= kCount; j++) {
+              const rad = (degSeq[Math.min(j - 1, degSeq.length - 1)] * Math.PI) / 180;
+              let vx = tanX * Math.cos(rad) + ref.hx * Math.sin(rad);
+              let vz = tanZ * Math.cos(rad) + ref.hz * Math.sin(rad);
+              const vl = Math.hypot(vx, vz) || 1;
+              vx /= vl;
+              vz /= vl;
+              const nx = cx + vx * stepLen;
+              const nz = cz + vz * stepLen;
+              const nhx = ref.hx;
+              const nhz = ref.hz;
+              const px = nx + nhx * 0.055;
+              const pz = nz + nhz * 0.055;
+
+              if (
+                edges.clearance(nx, nz) < 0.16 ||
+                edges.clearance(px, pz) < 0.16 ||
+                edges.clearance(cx + (nx - cx) * 0.25, cz + (nz - cz) * 0.25) < 0.12 ||
+                edges.clearance((cx + nx) * 0.5, (cz + nz) * 0.5) < 0.12 ||
+                edges.clearance(cx + (nx - cx) * 0.75, cz + (nz - cz) * 0.75) < 0.12 ||
+                pointInAnyBox(boxes, nx, nz, 0.48) ||
+                crossIndex.crossesAnyTrail(cx, cz, nx, nz) ||
+                obstacleGrid.pointHitsObstacle(nx, nz, 0.30) !== null ||
+                obstacleGrid.segmentHitsObstacle(cx, cz, nx, nz, 0.26) !== null
+              ) {
+                ok = false;
+                break;
+              }
+              curOff += Math.sin(rad) * stepLen;
+              built.push(makeVertex(nx, nz, nhx, nhz, curOff, j));
+              cx = nx;
+              cz = nz;
+            }
+
+            if (ok && built.length === kCount) {
+              for (let j = 1; j <= kCount; j++) {
+                pts[refIdx - step * j] = built[j - 1];
+              }
+              const fl = measureNetEndFlare(pts, isStart);
+              if (fl.outwardShiftM >= 0.46 && fl.flareAngleDeg >= 6.4) return true;
+              for (let j = 1; j <= kCount; j++) {
+                const idx = refIdx - step * j;
+                pts[idx] = orig[idx];
+              }
+            }
+          }
+        }
+      }
+
+      // Pinched mouth: trim 1 pole back into open snow if the section stays long enough
+      if (trim < 3 && pts.length >= (singleSection ? 6 : 5)) {
+        if (isStart) pts.shift();
+        else pts.pop();
+        if (checkTip()) return true;
+      } else {
+        break;
+      }
+    }
+    return checkTip();
+  };
+
+  for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+    const grp = groups[gIdx];
+    const firstSec = grp.sections[0];
+    const lastSec = grp.sections[grp.sections.length - 1];
+    const single = firstSec === lastSec;
+    grp.startFlared = ensureTerminalFlareOnSection(firstSec, true, single);
+    grp.endFlared = ensureTerminalFlareOnSection(lastSec, false, single);
+  }
+
   return groups;
 }
 
@@ -2204,10 +2598,12 @@ function buildANetBehindDropoffs(
   edges: PisteEdges,
   terrain: PisteEdgeTerrain,
   boxes: readonly Footprint[],
-  crossIndex: TrailCrossIndex
+  crossIndex: TrailCrossIndex,
+  obstacleGrid: ObstacleGrid
 ): NetSection[] {
   const out: NetSection[] = [];
   const n = spanStations.length;
+  const crossesAnyTrailFn = (ax: number, az: number, bx: number, bz: number) => crossIndex.crossesAnyTrail(ax, az, bx, bz);
   let i = 0;
 
   while (i < n) {
@@ -2220,15 +2616,27 @@ function buildANetBehindDropoffs(
     const a1 = Math.min(n - 1, j + 2);
     const subCount = a1 - a0 + 1;
     if (subCount >= 4) {
-      // Parameterize A-net strictly by true 2D physical arc length behind B-net (posts every 2–3 m!)
-      const rawA: { x: number; z: number; hx: number; hz: number; off: number }[] = new Array(subCount);
-      const arc = new Float64Array(subCount);
+      // Build raw A-net polyline 1.5 m behind B-net, smooth BOTH positions & outward normals
+      // so steel posts stand near-vertical and evenly aligned, and route cleanly around lamps & snow guns!
+      const rawA: PolyPoint2D[] = new Array(subCount);
       for (let k = 0; k < subCount; k++) {
         const st = spanStations[a0 + k];
-        const ax = st.x + st.hx * hw.aNetBehindBNetM;
-        const az = st.z + st.hz * hw.aNetBehindBNetM;
-        rawA[k] = { x: ax, z: az, hx: st.hx, hz: st.hz, off: st.offset + hw.aNetBehindBNetM };
-        arc[k] = k === 0 ? 0 : arc[k - 1] + Math.hypot(ax - rawA[k - 1].x, az - rawA[k - 1].z);
+        rawA[k] = {
+          x: st.x + st.hx * hw.aNetBehindBNetM,
+          z: st.z + st.hz * hw.aNetBehindBNetM,
+          hx: st.hx,
+          hz: st.hz,
+          dist: st.dist,
+          offset: st.offset + hw.aNetBehindBNetM,
+        };
+      }
+      smoothPolylineAndNormals(rawA, 2, 3, 0.34, edges, boxes, false);
+      deflectPolylineAroundObstacles(rawA, 'A', obstacleGrid, edges, boxes, crossesAnyTrailFn);
+      smoothPolylineAndNormals(rawA, 0, 2, 0.34, edges, boxes, false);
+
+      const arc = new Float64Array(subCount);
+      for (let k = 1; k < subCount; k++) {
+        arc[k] = arc[k - 1] + Math.hypot(rawA[k].x - rawA[k - 1].x, rawA[k].z - rawA[k - 1].z);
       }
       const totalArc = arc[subCount - 1];
       if (totalArc >= 10.0) {
@@ -2248,6 +2656,9 @@ function buildANetBehindDropoffs(
               heightM: hw.aNetHeightM,
               bottomGapM: hw.aNetBottomGapM,
               meshPitchM: hw.aNetMeshPitchM,
+              // A-net stands 1.5 m behind the B-net on the run side -> NO crash pads on A-net posts!
+              protectedByBNet: true,
+              paddedPosts: false,
               points: curPts,
             });
           }
@@ -2274,24 +2685,29 @@ function buildANetBehindDropoffs(
 
           const ax = ra.x + (rb.x - ra.x) * f;
           const az = ra.z + (rb.z - ra.z) * f;
-          const postX = ax + hx * 0.08;
-          const postZ = az + hz * 0.08;
+          const postX = ax + hx * 0.065;
+          const postZ = az + hz * 0.065;
 
           let ok =
             edges.clearance(ax, az) >= 0.35 &&
             edges.clearance(postX, postZ) >= 0.35 &&
-            !pointInAnyBox(boxes, ax, az, 0.65);
+            !pointInAnyBox(boxes, ax, az, 0.65) &&
+            obstacleGrid.pointHitsObstacle(ax, az, 0.42) === null;
 
           if (ok && curPts.length > 0) {
             const prev = curPts[curPts.length - 1];
             const aBay = Math.hypot(ax - prev.x, az - prev.z);
-            const mx = (prev.x + ax) * 0.5;
-            const mz = (prev.z + az) * 0.5;
+            const c25 = edges.clearance(prev.x + (ax - prev.x) * 0.25, prev.z + (az - prev.z) * 0.25);
+            const c50 = edges.clearance((prev.x + ax) * 0.5, (prev.z + az) * 0.5);
+            const c75 = edges.clearance(prev.x + (ax - prev.x) * 0.75, prev.z + (az - prev.z) * 0.75);
             if (
               aBay < 1.85 ||
               aBay > 3.15 ||
-              edges.clearance(mx, mz) < 0.30 ||
-              crossIndex.crossesAnyTrail(prev.x, prev.z, ax, az)
+              c25 < 0.25 ||
+              c50 < 0.25 ||
+              c75 < 0.25 ||
+              crossIndex.crossesAnyTrail(prev.x, prev.z, ax, az) ||
+              obstacleGrid.segmentHitsObstacle(prev.x, prev.z, ax, az, 0.38) !== null
             ) {
               ok = false;
             }
@@ -2311,7 +2727,7 @@ function buildANetBehindDropoffs(
               poleZ: postZ,
               leanX: hx * leanMag,
               leanZ: hz * leanMag,
-              offsetFromEdge: ra.off + (rb.off - ra.off) * f,
+              offsetFromEdge: ra.offset + (rb.offset - ra.offset) * f,
             });
           } else {
             flush(Math.max(0, targetA - bayArc));

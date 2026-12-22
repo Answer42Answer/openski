@@ -246,7 +246,8 @@ export function buildSafetyNets(plan: ResortFacilityPlan, ctx: NetRenderContext)
   let bermVerts = 0;
 
   const polyPoles: PoleInstanceSpec[] = [];
-  const aPosts: { x: number; y: number; z: number; leanX: number; leanZ: number; hx: number; hz: number; heightM: number }[] = [];
+  const aPostsUnpadded: { x: number; y: number; z: number; leanX: number; leanZ: number; hx: number; hz: number; heightM: number }[] = [];
+  const aPostsPadded: { x: number; y: number; z: number; leanX: number; leanZ: number; hx: number; hz: number; heightM: number }[] = [];
 
   const colorRed = new THREE.Color(NET_HEX.red);
   const colorBlue = new THREE.Color(NET_HEX.blue);
@@ -270,10 +271,11 @@ export function buildSafetyNets(plan: ResortFacilityPlan, ctx: NetRenderContext)
     const totalSecLen = Math.max(2.0, sec.length);
 
     // Collect poles / posts
+    const aPostHasPad = isANet && sec.protectedByBNet === false && sec.paddedPosts === true;
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
       if (isANet) {
-        aPosts.push({
+        const rec = {
           x: p.poleX,
           y: p.poleY,
           z: p.poleZ,
@@ -282,7 +284,9 @@ export function buildSafetyNets(plan: ResortFacilityPlan, ctx: NetRenderContext)
           hx: p.hx,
           hz: p.hz,
           heightM: sec.heightM,
-        });
+        };
+        if (aPostHasPad) aPostsPadded.push(rec);
+        else aPostsUnpadded.push(rec);
       } else {
         const isEnd = i === 0 || i === pts.length - 1;
         polyPoles.push({
@@ -465,29 +469,69 @@ export function buildSafetyNets(plan: ResortFacilityPlan, ctx: NetRenderContext)
     drawCalls++;
   }
 
-  // Draw call 5: Heavy A-net steel posts (every 2.5 m, >= 3.2 m above snow) with orange foam pad sleeves & rear guy brace
-  if (aPosts.length > 0) {
+  // Draw call 5: Slender, near-vertical evenly-aligned A-net steel posts (NO pads when a B-net stands in front;
+  // slim run-facing pad ONLY when an A-net post is directly exposed to the run without a B-net in front)
+  const emitAPostBatch = (
+    list: typeof aPostsUnpadded,
+    withRunSidePad: boolean
+  ) => {
+    if (list.length === 0) return;
     const postR = hw.aNetPostDiameterM * 0.5;
-    const postH = hw.aNetHeightM + 0.22;
-    const aPostGeo = mergeGeometries([
-      // Galvanized heavy steel post (-0.6 m buried to +3.42 m above snow)
-      paintVertexColor(new THREE.CylinderGeometry(postR, postR * 1.08, postH + 0.6, 6).translate(0, (postH - 0.6) * 0.5, 0), 0x526071),
-      // Top cable-sheave collar
-      paintVertexColor(new THREE.CylinderGeometry(postR * 1.5, postR * 1.5, 0.14, 6).translate(0, postH - 0.12, 0), 0x1e2530),
-      // Lower safety-orange crash pad sleeve (1.85 m tall) with twin black Velcro straps
-      paintVertexColor(new THREE.CylinderGeometry(0.145, 0.155, 1.85, 8).translate(0, 0.92, 0), 0xf05212),
-      paintVertexColor(new THREE.CylinderGeometry(0.156, 0.156, 0.06, 8).translate(0, 0.45, 0), 0x18181b),
-      paintVertexColor(new THREE.CylinderGeometry(0.152, 0.152, 0.06, 8).translate(0, 1.55, 0), 0x18181b),
-      // Rear angled support strut toward hazard (+Z in post local frame)
+    const postH = hw.aNetHeightM + 0.14;
+    const parts: THREE.BufferGeometry[] = [
+      // Galvanized steel post (-0.55 m buried to +3.34 m above snow)
       paintVertexColor(
-        new THREE.CylinderGeometry(0.028, 0.032, 2.35, 5).rotateX(0.46).translate(0, 0.96, 0.54),
-        0x3b4654
+        new THREE.CylinderGeometry(postR, postR * 1.04, postH + 0.55, 6).translate(0, (postH - 0.55) * 0.5, 0),
+        0x5a6878
       ),
-    ]);
+      // Compact top cable-sheave cap
+      paintVertexColor(
+        new THREE.CylinderGeometry(postR * 1.32, postR * 1.32, 0.11, 6).translate(0, postH - 0.08, 0),
+        0x222934
+      ),
+      // Compact mid tension-cable eye collar
+      paintVertexColor(
+        new THREE.CylinderGeometry(postR * 1.24, postR * 1.24, 0.06, 6).translate(0, postH * 0.52, 0),
+        0x222934
+      ),
+    ];
+
+    if (withRunSidePad) {
+      // Half-cylinder run-facing crash pad strictly on the run side (-Z in local frame where +Z is outward hazard),
+      // never bloating the untouched hazard side behind the post!
+      parts.push(
+        paintVertexColor(
+          new THREE.CylinderGeometry(postR + 0.065, postR + 0.072, 1.75, 6, 1, false, Math.PI * 0.5, Math.PI).translate(
+            0,
+            0.90,
+            -0.015
+          ),
+          0xf05212
+        ),
+        paintVertexColor(
+          new THREE.CylinderGeometry(postR + 0.074, postR + 0.074, 0.05, 6, 1, false, Math.PI * 0.5, Math.PI).translate(
+            0,
+            0.46,
+            -0.015
+          ),
+          0x18181b
+        ),
+        paintVertexColor(
+          new THREE.CylinderGeometry(postR + 0.072, postR + 0.072, 0.05, 6, 1, false, Math.PI * 0.5, Math.PI).translate(
+            0,
+            1.48,
+            -0.015
+          ),
+          0x18181b
+        )
+      );
+    }
+
+    const aPostGeo = mergeGeometries(parts);
     const aPostMat = patchMaterialWithTerrainLight(
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.32 })
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.46, metalness: 0.36 })
     );
-    const aInst = new THREE.InstancedMesh(aPostGeo, aPostMat, aPosts.length);
+    const aInst = new THREE.InstancedMesh(aPostGeo, aPostMat, list.length);
     aInst.castShadow = !ctx.mobilePerf;
     aInst.receiveShadow = !ctx.mobilePerf;
 
@@ -496,10 +540,11 @@ export function buildSafetyNets(plan: ResortFacilityPlan, ctx: NetRenderContext)
     const yawQ = new THREE.Quaternion();
     const xAxis = new THREE.Vector3(1, 0, 0);
     const yAxis = new THREE.Vector3(0, 1, 0);
-    for (let i = 0; i < aPosts.length; i++) {
-      const p = aPosts[i];
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
       const yaw = Math.atan2(p.hx, p.hz);
-      const leanAngle = Math.atan2(Math.hypot(p.leanX, p.leanZ), p.heightM);
+      // Keep A-net posts near-vertical & evenly aligned (clamped <= 1.5 deg outward rake)
+      const leanAngle = Math.min(0.026, Math.atan2(Math.hypot(p.leanX, p.leanZ), p.heightM));
       yawQ.setFromAxisAngle(yAxis, yaw);
       tiltQ.setFromAxisAngle(xAxis, leanAngle);
       dummy.position.set(p.x, p.y, p.z);
@@ -512,7 +557,10 @@ export function buildSafetyNets(plan: ResortFacilityPlan, ctx: NetRenderContext)
     ctx.staticBatches.push(new StaticVisibility(aInst, 100, ctx.mobilePerf ? 260 : 440));
     ctx.group.add(aInst);
     drawCalls++;
-  }
+  };
+
+  emitAPostBatch(aPostsUnpadded, false);
+  emitAPostBatch(aPostsPadded, true);
 
   return drawCalls;
 }

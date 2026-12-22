@@ -1128,6 +1128,7 @@ export class ResortBuilder {
         city,
         collisions: this.collisions,
         park: this.park,
+        netPlan: this.facilityPlan,
         hasJilinLandmarks: this.jilin !== null,
         mobilePerf: this.mobilePerf,
       },

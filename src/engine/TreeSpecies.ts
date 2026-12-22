@@ -164,6 +164,27 @@ export const SPECIES_META: Record<SpeciesId, SpeciesMeta> = {
 };
 
 /**
+ * Exact maximum horizontal branch/foliage reach (m at scaleXZ = 1.0) per species and silhouette variant S0..S3,
+ * measured directly from the 3D Near geometry in `buildSpeciesGeometrySet` so forest clearance keeps actual
+ * rendered boughs strictly off safety-net lines.
+ */
+export const SPECIES_VARIANT_CROWN_RADIUS: Record<SpeciesId, readonly [number, number, number, number]> = {
+  spruce:      [4.05, 3.85, 4.62, 3.65],
+  korean_pine: [5.25, 5.80, 6.35, 6.72],
+  fir:         [4.10, 4.22, 4.66, 3.68],
+  larch:       [4.60, 4.54, 5.34, 4.28],
+  birch:       [5.18, 5.90, 5.82, 6.86],
+  oak:         [6.44, 7.48, 7.22, 7.96],
+};
+
+/** Exact rendered horizontal crown reach in metres for a placed tree instance. */
+export function getTreeCrownRadius(species: SpeciesId, variantIdx: number, scaleXZ: number): number {
+  const table = SPECIES_VARIANT_CROWN_RADIUS[species];
+  const baseR = table ? table[variantIdx & 3] : SPECIES_META[species].crownRadius;
+  return baseR * scaleXZ;
+}
+
+/**
  * Inferred regional biome table keyed by geographic region (latitude, longitude, elevation).
  * All species compositions are biogeographically inferred (not ground-surveyed per tree).
  */

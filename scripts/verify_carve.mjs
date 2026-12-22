@@ -4,6 +4,36 @@ import * as THREE from 'three';
 
 const {degToRad,radToDeg} = THREE.MathUtils;
 
+// TerrainField's separable DEM filter and desktop grid. Exercise the real
+// grader and piste flow mask offline, without image layers or scene props.
+function gradeRun(TerrainField,raw,trails) {
+  const g=Object.create(TerrainField.prototype);
+  g.meta=raw.meta;
+  const {gridSize:n,worldSize}=g.meta;
+  g.heights=raw.heights.slice();
+  for(const stride of [1,n]){
+    const src=g.heights.slice();
+    for(let i=0;i<src.length;i++){
+      const j=Math.floor(i/stride)%n;
+      g.heights[i]=(src[j?i-stride:i]+6*src[i]+src[j<n-1?i+stride:i])/8;
+    }
+  }
+  g.meshSegs=640;
+  g.mesh=new THREE.Mesh(new THREE.PlaneGeometry(worldSize,worldSize,g.meshSegs,g.meshSegs).rotateX(-Math.PI/2));
+  const xyz=g.mesh.geometry.attributes.position;
+  g.meshVertexHeights=Float32Array.from({length:xyz.count},(_,i)=>{
+    const y=g.getRawDemHeight(xyz.getX(i),xyz.getZ(i));
+    xyz.setY(i,y);
+    return y;
+  });
+  g.flowBoundsCpu=new THREE.Vector4();
+  g.shaderUniforms={uTrailFlowMap:{value:new THREE.DataTexture()},uFlowBounds:{value:new THREE.Vector4()}};
+  g.sampleWinterCover=()=>0;
+  g.sampleSplat=()=>[0,0,0,0];
+  g.gradeTrails(trails);
+  return g;
+}
+
 export async function verifyCarve(load,rider,checkBoots) {
   const {SkiPhysics} = await load('SkiPhysics');
   const {CollisionWorld} = await load('CollisionWorld');
@@ -67,13 +97,57 @@ export async function verifyCarve(load,rider,checkBoots) {
     }
   }
 
+  // Check steady linked turns and straight-line glide independently.
+  function slalom(p,tuck,hz,seconds){
+    let peak=0,sum=0,t;
+    for(let i=0;i<seconds*hz;i++){
+      t=p.step(1/hz,{tuck,analogSteer:tuck?0:.8*Math.sin(1.6*i/hz)});
+      const speed=Math.hypot(p.vel.x,p.vel.z)*3.6;
+      if(i>=(seconds-5)*hz)sum+=speed;
+      peak=Math.max(peak,speed);
+    }
+    return {peak,mean:sum/(5*hz),distance:t.distanceM};
+  }
+
+  for(const style of ['ski','snowboard']){
+    for(const grade of [8,9,10]){
+      const turns=slalom(field(grade,style),false,60,40);
+      const tuck=slalom(field(grade,style),true,60,25);
+      assert.ok(turns.mean>=30 && turns.mean<=45,style+' linked '+grade+'° '+turns.mean);
+      assert.ok(tuck.mean>=70 && tuck.peak<=85,style+' tuck '+grade+'° '+tuck.mean);
+    }
+    for(const grade of [0,9]){
+      const coast=field(grade,style), arc=field(grade,style);
+      coast.vel.z=arc.vel.z=-60/3.6;
+      for(let i=0;i<78;i++){
+        coast.step(1/60,{});
+        arc.step(1/60,{analogSteer:.6});
+      }
+      const speed=Math.hypot(arc.vel.x,arc.vel.z)*3.6;
+      assert.ok(speed>=(grade?55:50) && speed>3.6*Math.hypot(coast.vel.x,coast.vel.z)-2,
+        style+' turn after 1.3 s '+speed);
+    }
+    for(const kmh of [30,45,60]){
+      const p=field(0,style), v=kmh/3.6;
+      let peak=0;
+      for(let i=0;i<120;i++){
+        const before=p.headingRad+p.carve.slip;
+        p.vel.set(-v*Math.sin(before),0,-v*Math.cos(before));
+        p.step(1/120,{analogSteer:1});
+        peak=Math.max(peak,v*120*Math.abs(p.headingRad+p.carve.slip-before)/9.81);
+      }
+      assert.ok(peak>=.6&&peak<=1.101,style+' '+kmh+' lateral g '+peak);
+      assert.ok(Math.abs(p.carve.edgeRad)<degToRad(55) && p.carve.skidding);
+    }
+  }
+
   // Constant-speed dynamometer. Measure radius from travelled chord and
-  // yaw change. At high speed the board exceeds available grip.
+  // yaw change. Test a fully engaged cut and a brushed medium arc separately.
   for(const style of ['ski','snowboard']){
     const ski=style==='ski';
     rider.setStyle(style);
     rider.stanceInitialized=false;
-    for(const kmh of [30,45,60]) for(const side of [1,-1]){
+    for(const kmh of [18,30,45,60]) for(const side of [1,-1]){
       const p=field(0,style);
       const keys={analogSteer:-side*.55};
       const dt=1/60, speed=kmh/3.6;
@@ -90,11 +164,14 @@ export async function verifyCarve(load,rider,checkBoots) {
       }
       const c=p.carve;
       const radius=p.pos.distanceTo(before)/(2*Math.abs(Math.sin((p.headingRad+c.slip-yaw)*.5)));
-      if(ski || kmh===30){
-        assert.ok(c.locked && !c.skidding,style+' locked at '+kmh);
-        assert.ok(Math.abs(radius/((ski?15.5:8.5)*Math.cos(c.edgeRad))-1)<.12);
-        assert.ok(Math.abs(c.edgeRad-c.inclination)<degToRad(ski?25.1:15.1));
-      }else assert.ok(c.skidding && Math.abs(c.slip)>.05);
+      if(kmh===18 || (ski&&kmh===30))assert.ok(c.locked && !c.skidding,style+' locked at '+kmh);
+      if(c.locked)assert.ok(Math.abs(radius/((ski?15.5:8.5)*Math.cos(c.edgeRad))-1)<.12);
+      assert.ok(Math.abs(c.edgeRad-c.inclination)<degToRad(ski?25.1:15.1));
+      if(!ski&&kmh>=45)assert.ok(c.skidding && Math.abs(c.slip)>.05);
+      if(kmh>=30){
+        const [lo,hi]={30:[8,14],45:[14,22],60:[20,35]}[kmh];
+        assert.ok(radius>=lo && radius<=hi,style+' '+kmh+' radius '+radius);
+      }
       const expected=side*Math.atan(speed*speed/(9.81*radius));
       const rig=rider.exposureRig;
       const at=name=>rider.container.worldToLocal(rig.bones[name].getWorldPosition(new THREE.Vector3()));
@@ -102,10 +179,51 @@ export async function verifyCarve(load,rider,checkBoots) {
       assert.ok(Math.abs(Math.atan2(com.x,com.y)-expected)<degToRad(6),style+' balance '+kmh);
       if(ski){
         const leg=s=>at(s+'UpLeg').distanceTo(at(s+'Foot'));
-        assert.ok(side*(leg('Left')-leg('Right'))>.08);
+        assert.ok(side*(leg('Left')-leg('Right'))>(kmh===18 ? .035 : .08));
         assert.ok(Math.abs(at('LeftArm').y-at('RightArm').y)<.055);
       }
     }
+  }
+
+  // Verify the actual glTF joints through the whole transition. Measurements
+  // in the banked equipment frame remove camera and terrain inclination.
+  for(const style of ['ski','snowboard']){
+    const ski=style==='ski', p=field(9,style);
+    rider.setStyle(style);
+    rider.stanceInitialized=false;
+    const rig=rider.exposureRig;
+    const at=name=>rig.stanceGroup.worldToLocal(rig.bones[name].getWorldPosition(new THREE.Vector3()));
+    let toe=0,heel=0;
+    for(let i=-60;i<480;i++){
+      const keys={analogSteer:i<0?0:.8*Math.sin(1.6*i/60)};
+      const t=p.step(1/60,keys);
+      rider.container.position.copy(p.render.pos);
+      rider.update(p.render.pose(p,p.terrain,keys,t,1/60,i/60,0));
+      checkBoots(rider,rig,ski);
+      if(i===-1){
+        assert.ok(at('Hips').y<.92,'low neutral stance');
+        if(ski)assert.ok(at('Hips').z-at('Head').z>.12,'forward posture');
+        for(const side of ['Left','Right']){
+          const reach=at(side+'Hand').sub(at(side+'Arm'));
+          assert.ok(reach.y<-.26 && (ski ? -reach.z>.15 : reach.x>.08),'relaxed forward grip');
+        }
+      }
+      if(ski){
+        const width=rig.skiR.position.clone().sub(rig.skiL.position);
+        assert.ok(Math.abs(Math.hypot(width.x,width.y)-.30)<.003,'parallel track width');
+        const l=at('LeftLeg'), r=at('RightLeg');
+        assert.ok(Math.abs(l.x-rig.skiL.position.x)<.04 && Math.abs(r.x-rig.skiR.position.x)<.04,'knees over boots at '+i);
+        const left=l.sub(at('LeftFoot')), right=r.sub(at('RightFoot'));
+        assert.ok(left.z<-.16 && right.z<-.16 && left.angleTo(right)<degToRad(2),'parallel shins');
+      }else if(Math.abs(p.carve.edgeRad)>.48){
+        const drive=at('LeftLeg').x+at('RightLeg').x;
+        const arms=at('LeftHand').distanceTo(at('RightHand'));
+        assert.ok(arms>.65,'balance reach');
+        if(p.carve.edgeRad>0)toe=Math.max(toe,drive);
+        else heel=Math.max(heel,drive);
+      }
+    }
+    if(!ski)assert.ok(toe>heel+.09,'knees drive into toe edge');
   }
 
   // Gravity acting across the track changes the force direction.
@@ -192,6 +310,26 @@ export async function verifyCarve(load,rider,checkBoots) {
   const m=g.meta=JSON.parse(file('terrain_meta.json'));
   g.heights=Float32Array.from(new Uint16Array(Uint8Array.from(file('heightmap.bin')).buffer),
     n=>m.minElev-m.baseElev+n*(m.maxElev-m.minElev)/65535);
+  const graded=gradeRun(TerrainField,g,trails);
+  const gold=trails.find(t=>t.name==='金光大道');
+  const start=.12;
+  for(const tuck of [false,true]){
+    let reference;
+    for(const hz of [120,60,30]){
+      const ride=new SkiPhysics(graded,new TerrainParkSystem(graded),new CollisionWorld());
+      ride.style=tuck?'ski':'snowboard';
+      ride.spawnOnTrail(gold,start);
+      const {peak,distance}=slalom(ride,tuck,hz,tuck?25:20);
+      assert.ok(tuck ? peak>=70&&peak<=85 : distance>=175&&distance<=210,
+        '金光大道 '+hz+' Hz '+distance+' m, '+peak+' km/h');
+      reference??=ride.pos.clone();
+      assert.ok(ride.pos.distanceTo(reference)<.01*distance);
+    }
+  }
+  graded.mesh.geometry.dispose();
+  graded.mesh.material.dispose();
+  graded.shaderUniforms.uTrailFlowMap.value.dispose();
+
   const park=new TerrainParkSystem(g), jump=new SkiJumpSystem(g);
   jump.build(trails);
   const p=new SkiPhysics(g,park,new CollisionWorld());

@@ -1089,7 +1089,7 @@ export class SkiPhysics {
       this.airHeight = butter.hop;
       this.pos.y = newGroundH + butter.hop;
       // Rhythmic Pure-Alpine S-Turn Carving Flow System ("完美换刃 PERFECT CARVE ×N")!
-      if (!this.grinding && !this.wipedOut && onPiste && this.carve.locked && horizSpeed > 11.8 && braking < 0.08 && Math.abs(this.edgeAngle) > 0.46) {
+      if (!this.grinding && !this.wipedOut && onPiste && this.carve.linking && horizSpeed > 11.8 && braking < 0.08 && Math.abs(this.edgeAngle) > 0.46) {
         const sign = this.edgeAngle > 0 ? 1 : -1;
         this.carveDecaySec = 2.8;
         if (sign === this.carveActiveSign) {

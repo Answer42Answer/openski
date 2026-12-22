@@ -10,9 +10,9 @@ export interface DeckSample {
 
 // q = (direction towards free end, distance from origin to bend start,
 // curvature coefficient, remaining fraction of the manufactured rocker).
-// The quadratic has zero slope at the end of the supported section.
-// Shorten the projected run by the first arc-length correction, integral
-// of 1/2 (dy/dz)^2. Keep the original base thickness in the vertical.
+// Circular arc parameterized by undeformed distance. The tangent at
+// contact is horizontal and the Jacobian stays positive up to 90°.
+// 2 sin²(a/2) avoids cancellation as the rider releases the deck.
 const flexShader = `
   uniform vec4 uFlex;
   uniform vec2 uRide; // carve curvature and loaded-tip rocker
@@ -20,11 +20,13 @@ const flexShader = `
   vec4 deckWarp(float z) {
     float d = uFlex.x;
     float u = max(0., d*z + uFlex.y);
-    float k = uFlex.z*u;
+    float angle = uFlex.z*u;
+    float halfSin = sin(.5*angle);
+    float invK = 1./max(1.0e-7,uFlex.z);
     vec2 rocker = (d*z < 0. ? uRide.y : uFlex.w) * aRocker - aRocker;
-    float dy = k*u + uRide.x*z*z + rocker.x;
-    float dz = -(2./3.)*d*k*k*u;
-    return vec4(dy, dz, 2.*(d*k+uRide.x*z)+rocker.y, 1.-2.*k*k);
+    float dy = 2.*halfSin*halfSin*invK + uRide.x*z*z + rocker.x;
+    float dz = uFlex.z > 1.0e-7 ? d*(sin(angle)*invK-u) : 0.;
+    return vec4(dy, dz, d*sin(angle)+2.*uRide.x*z+rocker.y, cos(angle));
   }
 `;
 
@@ -42,13 +44,16 @@ export class DeckFlex {
     this.tail = board ? .83 : .8836;
   }
 
-  set(load: number, tailPress: boolean, carve: number, pressure = 1) {
+  set(load: number, tailPress: boolean, carve: number, pressure = 1, press = true) {
     // Keep a ski's mounting plate flat. The board starts bending just
-    // inboard of the loaded third, at the edge of the binding.
-    const onset = this.board ? .27 : -.16;
+    // inboard of the loaded binding, leaving the loaded third flat.
+    const onset = this.board ? .16 : -.13;
     const span = (tailPress ? this.nose : this.tail) + onset;
-    const lift = (this.board ? .305 : .268) * pressure;
-    this.flex.value.set(tailPress ? -1 : 1, onset, lift * load / (span*span), 1 - .89*load);
+    // The shorter unsupported section behind a ski needs a tighter arc.
+    const angle = press ? (this.board ? 1.21 : tailPress ? 1.32 : 1.49)
+      : (this.board ? .305 : .268)*2/span;
+    const curvature = Math.min(1.53,angle*pressure)*load/span;
+    this.flex.value.set(tailPress ? -1 : 1, onset, curvature, 1 - .89*load);
     // Seat the loaded tip before the free end reaches full extension.
     this.ride.value.set(.019 * carve * (1-THREE.MathUtils.smoothstep(load,0,.5)),
       1-.90*THREE.MathUtils.smoothstep(load,0,.48));
@@ -69,17 +74,17 @@ export class DeckFlex {
    * At a rail station p.y already contains the original tip rocker. */
   deform(p: THREE.Vector3, rocker = this.rocker(p.z)) {
     const q = this.flex.value, z = p.z;
-    const u = Math.max(0, q.x*z + q.y), k = q.z*u;
-    p.y += k*u + this.ride.value.x*z*z + ((q.x*z < 0 ? this.ride.value.y : q.w)-1)*rocker;
-    p.z -= (2/3)*q.x*k*k*u;
+    const u = Math.max(0, q.x*z + q.y), angle = q.z*u;
+    p.y += 2*Math.sin(angle*.5)**2/Math.max(1e-7,q.z) + this.ride.value.x*z*z + ((q.x*z < 0 ? this.ride.value.y : q.w)-1)*rocker;
+    if (q.z > 1e-7) p.z += q.x*(Math.sin(angle)/q.z-u);
     return p;
   }
 
   pitch(z: number) {
     const q = this.flex.value;
     const k = q.z*Math.max(0, q.x*z + q.y);
-    const slope = 2*(q.x*k + this.ride.value.x*z) + (q.x*z < 0 ? this.ride.value.y : q.w)*this.rocker(z,true);
-    return -Math.atan2(slope, 1-2*k*k);
+    const slope = q.x*Math.sin(k) + 2*this.ride.value.x*z + (q.x*z < 0 ? this.ride.value.y : q.w)*this.rocker(z,true);
+    return -Math.atan2(slope, Math.cos(k));
   }
 
   base(z: number, out: THREE.Vector3) {
@@ -112,7 +117,7 @@ export class DeckFlex {
       }
       g.setAttribute('aRocker',rocker);
       g.computeBoundingSphere();
-      g.boundingSphere!.radius += .38;
+      g.boundingSphere!.radius += .65;
     }
     // RiderShadow selects named depth cuts for the close sun pass.
     const depth = new THREE.MeshDepthMaterial({depthPacking: THREE.RGBADepthPacking});

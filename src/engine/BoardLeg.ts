@@ -17,7 +17,7 @@ export class BoardLeg {
   private readonly change=new THREE.Quaternion();
 
   place(upper:THREE.Bone,lower:THREE.Bone,foot:THREE.Bone,stance:THREE.Object3D,
-      x:number,y:number,z:number,duck=0){
+      x:number,y:number,z:number,duck=0,shin?:THREE.Vector3,weight=1){
     if(!upper?.parent||lower?.parent!==upper||foot?.parent!==lower)return;
     const {a,b,direction:d,pole,target,delta,change,oldLower,newLower}=this;
     this.toParent.copy(upper.parent.matrixWorld).invert().multiply(stance.matrixWorld);
@@ -32,7 +32,12 @@ export class BoardLeg {
     const reach=THREE.MathUtils.clamp(d.length(),Math.abs(u-v)+1e-7,u+v-1e-7);
     d.normalize();
     pole.crossVectors(d,pole).normalize();
-    if(duck){
+    if(shin){
+      // Project the desired ankle-to-knee ray onto the knee circle.
+      delta.copy(shin).applyMatrix3(this.linear);
+      delta.addScaledVector(d,-delta.dot(d)).normalize();
+      pole.lerp(delta,weight).normalize();
+    }else if(duck){
       // The duck stance faces +X across the board. Project the toe
       // direction into the knee plane instead of letting the wider
       // binding spacing drive the knees apart as the pelvis drops.

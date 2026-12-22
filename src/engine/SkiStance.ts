@@ -1,0 +1,75 @@
+import * as THREE from 'three';
+import { BoardLeg } from './BoardLeg';
+
+interface Legs {
+  stanceGroup: THREE.Group;
+  bodyYawGroup: THREE.Group;
+  bones: Record<string,THREE.Bone>;
+}
+
+class SkiLeg {
+  readonly hip = new THREE.Vector3();
+  readonly ankle = new THREE.Vector3();
+  readonly knee = new THREE.Vector3();
+  readonly delta = new THREE.Vector3();
+  thigh = 0;
+
+  measure(inverse: THREE.Matrix4, upper: THREE.Bone, lower: THREE.Bone, foot: THREE.Bone,
+          sole: THREE.Vector3, side: number, roll: number, y: number, shin: THREE.Vector3) {
+    this.hip.setFromMatrixPosition(upper.matrixWorld).applyMatrix4(inverse);
+    this.ankle.setFromMatrixPosition(foot.matrixWorld).applyMatrix4(inverse);
+    this.knee.setFromMatrixPosition(lower.matrixWorld).applyMatrix4(inverse);
+    this.thigh = this.hip.distanceTo(this.knee);
+    const length = this.knee.distanceTo(this.ankle);
+    // A constant track width projected into the banked equipment frame.
+    this.delta.set(.15*side*Math.cos(roll)-sole.x, y+.15*side*Math.sin(roll)-sole.y, 0);
+    this.knee.copy(this.ankle).add(this.delta).addScaledVector(shin,length);
+  }
+
+  // Keep some knee flexion in reserve even on the extended outside leg.
+  ceiling(x: number) {
+    const dx = this.hip.x+x-this.knee.x;
+    return this.knee.y-this.hip.y+Math.sqrt(Math.max(0,this.thigh**2-dx*dx-.14**2));
+  }
+
+  target(move: THREE.Vector3, weight: number) {
+    const dx = this.hip.x+move.x-this.knee.x;
+    const dy = this.hip.y+move.y-this.knee.y;
+    // The thigh fixes the remaining degree of freedom. Sliding the inside
+    // boot a little forward lets that leg retract without splaying the knee.
+    this.delta.z = this.hip.z-this.knee.z-Math.sqrt(Math.max(0,this.thigh**2-dx*dx-dy*dy));
+    this.delta.sub(move).multiplyScalar(weight);
+    return this.delta;
+  }
+}
+
+/** Grounded parallel stance. Both cuffs pitch forward together while
+ * the pelvis travels across the skis along the direction of support. */
+export class SkiStance {
+  private readonly inverse = new THREE.Matrix4();
+  private readonly shin = new THREE.Vector3();
+  private readonly left = new SkiLeg();
+  private readonly right = new SkiLeg();
+  private readonly ik = new BoardLeg();
+
+  place(rig: Legs, l: THREE.Vector3, r: THREE.Vector3, roll: number, angle: number,
+        flex: number, weight: number) {
+    const {bones:b,stanceGroup:stance} = rig;
+    const move = rig.bodyYawGroup.position;
+    const mid = (l.y+r.y)*.5;
+    const pitch = .49+.11*flex;
+    this.shin.set(0,Math.cos(pitch),-Math.sin(pitch));
+    this.inverse.copy(stance.matrixWorld).invert();
+    this.left.measure(this.inverse,b.LeftUpLeg,b.LeftLeg,b.LeftFoot,l,-1,roll,mid,this.shin);
+    this.right.measure(this.inverse,b.RightUpLeg,b.RightLeg,b.RightFoot,r,1,roll,mid,this.shin);
+    move.setFromMatrixPosition(b.Hips.matrixWorld).applyMatrix4(this.inverse);
+    const height = .88 - .17*flex + .13*Math.abs(Math.sin(roll));
+    const x = height*Math.tan(angle)-move.x;
+    const y = Math.min(mid+height-move.y, this.left.ceiling(x), this.right.ceiling(x));
+    move.set(x,y,0);
+    const a = this.left.target(move,weight), c = this.right.target(move,weight);
+    move.multiplyScalar(weight);
+    this.ik.place(b.LeftUpLeg,b.LeftLeg,b.LeftFoot,stance,a.x,a.y,a.z,0,this.shin,weight);
+    this.ik.place(b.RightUpLeg,b.RightLeg,b.RightFoot,stance,c.x,c.y,c.z,0,this.shin,weight);
+  }
+}

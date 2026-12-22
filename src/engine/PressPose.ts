@@ -34,6 +34,7 @@ export class PressPose {
   look = 0;
   switchBlend = 0;
   absorb = 0;
+  follow = 0;
   hop = 0;
 
   update(inp: AnimInput, board: boolean, edge: number) {
@@ -51,19 +52,24 @@ export class PressPose {
     this.look = b?.look ?? dir*weight;
     this.switchBlend = b?.switchBlend ?? 0;
     this.absorb = b?.absorb ?? 0;
+    // The skis settle first. Carry the counter-rotation through the exit
+    // while the knee, torso and arm springs unload at different rates.
+    this.follow = Math.max(this.absorb,this.follow-2.15*Math.min(inp.dt,.045));
+    if (inp.airborne || inp.wipedOut || b?.phase==='setup') this.follow = 0;
     this.upperBody = Math.max(weight, this.pivot);
     const carve = inp.airborne || inp.grinding || inp.wipedOut ? 0 :
       Math.min(1, Math.abs(edge) * inp.speedMs / 12);
+    const press = (inp.butterVariant ?? 0) < 2;
     if (board) {
       this.loaded = this.board;
-      this.board.set(weight, tail, carve, inp.butterVariant === 2 ? 1.08 : 1);
+      this.board.set(weight, tail, carve, inp.butterVariant === 2 ? 1.08 : 1, press);
       this.bindings.update(this.board);
     } else {
       // Transfer pressure onto the supporting ski, particularly in a scissor.
-      const share = dir * (inp.butterVariant === 2 ? .19 : .055);
+      const share = dir * (inp.butterVariant === 2 ? .19 : .021);
       this.loaded = dir > 0 ? this.left : this.right;
-      this.left.set(weight, tail, carve*(1-.5*edge), 1+share);
-      this.right.set(weight, tail, carve*(1+.5*edge), 1-share);
+      this.left.set(weight, tail, carve*(1-.5*edge), 1+share, press);
+      this.right.set(weight, tail, carve*(1+.5*edge), 1-share, press);
     }
     this.contactZ = (tail ? 1 : -1) * (board ? .405 : .34);
     return this.upperBody;
@@ -104,8 +110,8 @@ export class PressPose {
     const w = this.upperBody;
     const hip = this.joint.setFromMatrixPosition(rig.bones.Hips.matrixWorld)
       .applyMatrix4(this.inverse.copy(rig.stanceGroup.matrixWorld).invert());
-    body.z = THREE.MathUtils.lerp(body.z-slide, (tail ? .302 : -.302)-hip.z, w);
-    body.y -= .099*w + .047*this.absorb;
+    body.z = THREE.MathUtils.lerp(body.z-slide, (tail ? .34 : -.34)-hip.z, w);
+    body.y = THREE.MathUtils.lerp(body.y,.825-hip.y,w)-.065*this.absorb;
     // The base centre rides above the supporting edge when rolled.
     body.x = THREE.MathUtils.lerp(body.x, (body.y+hip.y-.032)*Math.tan(hipAngle)-hip.x
       + .112*Math.sin(bank), balance*(1-w));
@@ -126,19 +132,6 @@ export class PressPose {
     this.ik.place(LeftArm,LeftForeArm,LeftHand,rig.stanceGroup,delta.x,delta.y,delta.z);
   }
 
-  // Share the press reach limits and boot lock with an edged pair of skis.
-  carveSkis(rig: Legs, l: THREE.Vector3, r: THREE.Vector3, roll: number, angle: number, weight: number) {
-    const hip = this.joint.setFromMatrixPosition(rig.bones.Hips.matrixWorld)
-      .applyMatrix4(this.inverse.copy(rig.stanceGroup.matrixWorld).invert());
-    const midY = (l.y+r.y)*.5;
-    const spread = .163 + .032*Math.abs(Math.sin(roll));
-    const x = spread*Math.cos(roll), y = spread*Math.sin(roll);
-    this.a.set(-x-l.x,midY-y-l.y,0).multiplyScalar(weight);
-    this.b.set(x-r.x,midY+y-r.y,0).multiplyScalar(weight);
-    rig.bodyYawGroup.position.x = ((hip.y-midY)*Math.tan(angle)-hip.x-.046*Math.sin(roll))*weight;
-    this.solve(rig,0);
-  }
-
   placeSkis(rig: Legs, l: THREE.Vector3, r: THREE.Vector3, tail: boolean, scissor: boolean, dir: number) {
     const w = this.upperBody;
     const midZ = (l.z + r.z)*.5;
@@ -148,9 +141,16 @@ export class PressPose {
     this.a.set(0, (midY-l.y)*level, (midZ-l.z+stagger)*w);
     this.b.set(0, (midY-r.y)*level, (midZ-r.z-stagger)*w);
     const shift = rig.bodyYawGroup.position;
-    shift.x = (scissor ? -.138 : -.124)*w*dir;
-    shift.y = -.071*w - .047*this.absorb;
-    shift.z = (scissor ? -.25 : tail ? .114 : -.152)*w;
+    // The parallel stance has already moved the pelvis. The measured
+    // soles include that translation, so solve only the additional reach.
+    this.a.add(shift);
+    this.b.add(shift);
+    shift.x -= (scissor ? .138 : .17)*w*dir;
+    const hip = this.joint.setFromMatrixPosition(rig.bones.Hips.matrixWorld)
+      .applyMatrix4(this.inverse.copy(rig.stanceGroup.matrixWorld).invert());
+    const height = scissor ? .71 : .80 - .085*this.hop;
+    shift.y += (midY+height-hip.y)*w - .055*this.absorb;
+    shift.z += (midZ+(scissor ? -.16 : tail ? .26 : -.24)-hip.z)*w;
     this.solve(rig,0);
   }
 

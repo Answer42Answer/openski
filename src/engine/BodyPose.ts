@@ -58,8 +58,12 @@ export class BodyPose {
 
   /** Targets relative to each shoulder keep the elbow bent during a
    * wind-up. The low hand reaches down towards the supporting knee. */
-  hands(rig: Skeleton, board: boolean, weight: number, tail: boolean, unwind: number, plant: number) {
-    if (weight <= 0) return;
+  hands(rig: Skeleton, board: boolean, weight: number, tail: boolean, unwind: number, plant: number,
+        riding=0, facing=1, momentum=0, pole=0) {
+    const ride = riding*(1-weight);
+    if (weight<=0 && ride<=0) return;
+    const turn = THREE.MathUtils.clamp(this.inclination*facing*1.32,-1,1);
+    const reach = Math.abs(turn);
     this.inverse.copy(rig.stanceGroup.matrixWorld).invert();
     for (let i=0;i<2;i++) {
       if (!i && plant) continue;
@@ -74,12 +78,26 @@ export class BodyPose {
       const hand = this.hand;
       // Keep elbow travel in reserve even when the shoulders unwind.
       const end = this.joint.set(
-        board ? .22 - .12*side*unwind : side*(low ? .22 : .36),
-        low ? -.34 : -.088 - .048*side*unwind,
-        board ? side*(low ? .14 : .385) : -.27 - .08*side*unwind
-      ).clampLength(0,board ? .405 : .39);
+        board ? .23 - .19*side*unwind : side*(low ? .22 : .36),
+        low ? -.36 : .025 - .07*side*unwind,
+        board ? side*(low ? .16 : .42) : -.32 - .11*side*unwind
+      ).clampLength(0,board ? .423 : .41);
+      if (ride>0 && board) {
+        // Lead hand follows the next arc, trailing arm counters the
+        // shoulders. On the toe edge reach down past the front knee.
+        const lead = side*facing;
+        hand.set(.15-.045*lead+.09*turn-.065*lead*turn,
+          -.383+.157*reach+lead*(.125*turn-.024)+.098*side*momentum,
+          side*(.124+.17*reach)+.081*momentum).clampLength(0,.427);
+        end.lerp(hand,ride/(ride+weight));
+      } else if (ride>0) {
+        // Keep both grips ahead of the elbows through the edge change.
+        hand.set(side*(.117+.06*side*turn),-.325+.07*reach-.04*side*turn+.06*side*momentum,
+          -.24-.07*reach+.13*side*pole).clampLength(0,.414);
+        end.lerp(hand,ride/(ride+weight));
+      }
       end.add(hand.setFromMatrixPosition(arm.matrixWorld).applyMatrix4(this.inverse));
-      end.sub(hand.setFromMatrixPosition(wrist.matrixWorld).applyMatrix4(this.inverse)).multiplyScalar(weight);
+      end.sub(hand.setFromMatrixPosition(wrist.matrixWorld).applyMatrix4(this.inverse)).multiplyScalar(weight+ride);
       this.arm.place(arm,elbow,wrist,stance,end.x,end.y,end.z);
     }
   }

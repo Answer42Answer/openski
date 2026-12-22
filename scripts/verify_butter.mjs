@@ -12,7 +12,7 @@ function checkProfile(DeckFlex) {
     assert.ok(at(.5).y > .002 && at(.5).y < .01);
     for (const load of [.35,.7,1]) {
       deck.set(load,tail,0);
-      const join = (board ? -.27 : .16)*(tail ? -1 : 1);
+      const join = (board ? -.16 : .13)*(tail ? -1 : 1);
       const eps = 1e-5;
       assert.ok(Math.abs(deck.pitch(join-eps)-deck.pitch(join+eps))<.0001);
       for (let k=1;k<100;k++) {
@@ -146,7 +146,9 @@ export async function verifyButter(load) {
     rider.setStyle(style);
     rider.compact=hz===30;
     let peak=0,hop=0,previous=0,prevRate=0,maxRate=0,finish=0;
-    let neutral,prevAxis;
+    let neutral,prevAxis,prevHeight,exitHand,exitHip,follow=0,rebound=0;
+    const rig=rider.exposureRig;
+    const at=name=>rig.stanceGroup.worldToLocal(rig.bones[name].getWorldPosition(new THREE.Vector3()));
     for (let i=-hz;i<2*hz;i++) {
       if(i===0)p.vel.set(0,0,-26/3.6);
       const keys={trick:i>=0&&i<hold*hz,jump:false,tuck:false,brake:false,left:false,right:false};
@@ -174,9 +176,19 @@ export async function verifyButter(load) {
         if (p.buttering>=.5&&!tel.airborne&&u<=1/3)assert.ok(Math.abs(q.y)<.03,'loaded third');
         if (finish)assert.ok(Math.abs(q.y-neutral[j].y)<.02,'release');
       }
-      if(!ski && (variant===1||variant===3) && (i===-1||p.butter.pivot>.99)) {
-        const rig=rider.exposureRig;
-        const at=name=>rig.stanceGroup.worldToLocal(rig.bones[name].getWorldPosition(new THREE.Vector3()));
+      const height=at('Hips').y;
+      // Frame zero explicitly teleports the speed from rest to 26 km/h.
+      if(i>0 && (finish || i<.08*hz)){
+        assert.ok(Math.abs(height-prevHeight)*hz<2.8,'continuous pelvis height '+[style,variant,i,hz,prevHeight,height]);
+      }
+      prevHeight=height;
+      if(finish && turns===1 && (i+1)*dt-finish<.25){
+        exitHand??=at('RightHand');
+        exitHip??=at('Hips');
+        follow=Math.max(follow,at('RightHand').distanceTo(exitHand));
+        rebound=Math.max(rebound,Math.abs(at('Hips').y-exitHip.y));
+      }
+      if(!ski && variant!==2 && (i===-1||p.butter.pivot>.99)) {
         const drop=side=>at(side+'Arm').y-at(side+'Hand').y;
         if(i===-1)assert.ok(Math.min(drop('Left'),drop('Right'))>.34,'relaxed hands');
         else {
@@ -190,11 +202,15 @@ export async function verifyButter(load) {
         }
       }
       if (p.buttering===1 && variant!==3) {
-        const rig=rider.exposureRig;
         const distance=side=>rig.bones[side+'UpLeg'].getWorldPosition(new THREE.Vector3())
           .distanceTo(rig.bones[side+'Foot'].getWorldPosition(new THREE.Vector3()));
         const left=ski ? p.butterDir>0 : variant!==1;
-        assert.ok((left?1:-1)*(distance('Right')-distance('Left'))>.005,'support knee under load');
+        const difference=(left?1:-1)*(distance('Right')-distance('Left'));
+        assert.ok(difference>(variant<2 ? .07 : .005),'support knee under load');
+        if(variant<2){
+          const shift=(variant===1?1:-1)*at('Hips').z;
+          assert.ok(shift>=.20 && shift<=.35,'pelvis over loaded end');
+        }
       }
       if (p.buttering>.99&&!tel.airborne) {
         assert.ok(Math.abs(rider.press.patch.y)<.03);
@@ -206,11 +222,12 @@ export async function verifyButter(load) {
       }
     }
     assert.ok(finish>0);
+    if(turns===1)assert.ok(follow>.02&&rebound>.01,'moving out of a 180 '+[style,variant,hz,follow,rebound]);
     assert.equal(p.butterChainCount,variant+1);
     assert.equal(p.ridingSwitch,Boolean(turns%2));
     assert.equal(Math.abs(p.butterSpinYaw),Math.PI*turns);
     assert.ok(maxRate>=300&&maxRate<=480);
-    assert.ok(peak>.18&&peak<.45);
+    assert.ok(variant<2 ? peak>=.45&&peak<=.65 : peak>.18&&peak<.45,style+' '+variant+' lift '+peak);
     assert.ok(variant===3 ? hop>.15&&hop<.35 : hop===0);
     // Compare against coasting over the same two seconds. The flying
     // portion of a pop does not scrub speed on the snow.

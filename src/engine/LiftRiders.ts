@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { chairJacket } from './ChairJacket';
 import { ClothBends } from './ClothBends';
 import { dress, LiftKit, type Pigment } from './LiftKit';
 import { getOutfitPreset } from './WardrobeSystem';
@@ -13,11 +14,15 @@ const cloth:Record<string,Pigment>={
 // Bind space of the fitted rider kit, in metres. Seat cushion at y=0, forward -Z.
 // Map each hinge to the next, preserving joint weights at knees, elbows and cuffs.
 // The live skeleton, cloth simulation and shared LOD buffers are never posed here.
-function seatedPose(skeleton:THREE.Skeleton,turn:number){
+function seatedPose(skeleton:THREE.Skeleton,turn:number,chair=false){
   const V=THREE.Vector3;
   const joint=(suffix:string)=>new V().setFromMatrixPosition(skeleton.boneInverses[
     skeleton.bones.findIndex(b=>b.name.endsWith(suffix))].clone().invert());
   const torso=new THREE.Matrix4().makeTranslation(0,-.88,0);
+  // The chair neighbour leans forward from the waist to watch the run,
+  // resting the near forearm across the lap, clear of the adjacent seat.
+  if(chair)torso.makeRotationX(-.156).multiply(new THREE.Matrix4().makeTranslation(0,-1.102,0))
+    .premultiply(new THREE.Matrix4().makeTranslation(0,.222,0));
   const transforms=skeleton.bones.map(b=>b.name.endsWith('Head')?
     torso.clone().multiply(new THREE.Matrix4().makeRotationY(turn)):torso);
   function segment(name:string,from:THREE.Vector3,to:THREE.Vector3,end:string,children=false){
@@ -39,11 +44,12 @@ function seatedPose(skeleton:THREE.Skeleton,turn:number){
     segment(s+'UpLeg',joint(s+'UpLeg').applyMatrix4(torso),knee,s+'Leg');
     segment(s+'Leg',knee,ankle,s+'Foot');
     // Mittens rest on the thighs, clear of the lap bar.
-    const elbow=new V(.233*side,.361,-.003);
-    const wrist=new V(.157*side,.282,-.22);
+    const tucked=chair&&side===1;
+    const elbow=new V(.233*side,.361,tucked?.039:-.003);
+    const wrist=tucked?new V(.071,.303,-.168):new V(.157*side,.282,-.22);
     segment(s+'Arm',joint(s+'Arm').applyMatrix4(torso),elbow,s+'ForeArm');
     segment(s+'ForeArm',elbow,wrist,s+'Hand');
-    segment(s+'Hand',wrist,new V(side*.088,.25,-.341),s+'HandMiddle1',true);
+    segment(s+'Hand',wrist,tucked?new V(-.054,.279,-.232):new V(side*.088,.25,-.341),s+'HandMiddle1',true);
     const boot=new THREE.Matrix4().makeTranslation(.036*side,-.54,-.575);
     skeleton.bones.forEach((b,i)=>{
       if(b.name.endsWith(s+'Foot')||b.name.includes(s+'Toe'))transforms[i]=boot;
@@ -197,25 +203,36 @@ export class LiftRiders {
     this.suit=[this.torso,this.lap,legs,this.boots,this.skis,this.board];
     own.add(...this.suit);
     // Second passenger turns toward the side glass.
-    const turned=new LiftKit(mobile),look=seatedPose(skeleton,-.59);
-    body.traverse(m=>{
-      if(m instanceof THREE.SkinnedMesh&&m.parent?.name!=='ChunkySnowBoots'&&
-        m.material.name!=='Mat_SnowPants'&&m.material.name!=='ShoulderWebbing')garment(turned,m,look,mobile);
-    });
-    const sightseer=turned.mesh('Sightseer',.68,.024);
+    const passenger=(turn:number,chair=false)=>{
+      const kit=new LiftKit(mobile),look=seatedPose(skeleton,turn,chair);
+      body.traverse(m=>{
+        if(m instanceof THREE.SkinnedMesh&&m.parent?.name!=='ChunkySnowBoots'&&
+          m.material.name!=='Mat_SnowPants'&&m.material.name!=='ShoulderWebbing')garment(kit,m,look,mobile);
+      });
+      return kit.mesh('Sightseer',.68,.024);
+    };
+    const sightseer=passenger(-.59);
     // Inner seats stay empty across the aisle to keep the uphill view clear.
     const guest=(parent:THREE.Group,x:number,z:number,yaw:number,preset:OutfitId,scale:number)=>{
       const group=new THREE.Group();
       group.position.set(x,parent===cabin?-4.913:-3.65,z);
       group.rotation.y=yaw;
       group.scale.set(scale,1,scale);
-      group.add(outfitCopy(x>0?sightseer:this.torso,preset),outfitCopy(legs,preset),
+      const jacket=outfitCopy(parent===chair?passenger(-.12,true):x>0?sightseer:this.torso,preset);
+      if(parent===chair){
+        // Keep the skis astride the footrest support, turn shoulders outward.
+        jacket.rotation.y=.218;
+        const cut=body.getObjectByName('LooseSnowParka')!.children.find(
+          node=>node instanceof THREE.SkinnedMesh&&node.material.name==='Mat_JacketPrimary') as THREE.Mesh;
+        chairJacket(jacket,cut.geometry,mobile?undefined:fabric);
+      }
+      group.add(jacket,outfitCopy(legs,preset),
         outfitCopy(parent===cabin?this.boots:this.skis,preset));
       parent.add(group);
     };
     guest(cabin,-.807,-1.052,Math.PI+.15,'crimson_pro',.948);
     guest(cabin,.806,-1.049,Math.PI-.16,'glacier_aurora',.902);
-    guest(chair,-.27,.048,-.04,'kran_expedition',.983);
+    guest(chair,-.429,.058,-.145,'kran_expedition',.914);
   }
 
   show(cabin:boolean,inside:boolean,style:RideStyle,stance:StanceMode,outfit:OutfitId){

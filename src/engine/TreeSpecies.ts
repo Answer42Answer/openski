@@ -1,3 +1,4 @@
+import { growConifer } from './ConiferCrown';
 import * as THREE from 'three';
 
 /**
@@ -162,6 +163,27 @@ export const SPECIES_META: Record<SpeciesId, SpeciesMeta> = {
     snowAffinity: 0.20,
   },
 };
+
+/**
+ * Exact maximum horizontal branch/foliage reach (m at scaleXZ = 1.0) per species and silhouette variant S0..S3,
+ * measured directly from the 3D Near geometry in `buildSpeciesGeometrySet` so forest clearance keeps actual
+ * rendered boughs strictly off safety-net lines.
+ */
+export const SPECIES_VARIANT_CROWN_RADIUS: Record<SpeciesId, readonly [number, number, number, number]> = {
+  spruce:      [4.05, 3.85, 4.62, 3.65],
+  korean_pine: [5.25, 5.80, 6.35, 6.72],
+  fir:         [4.10, 4.22, 4.66, 3.68],
+  larch:       [4.60, 4.54, 5.34, 4.28],
+  birch:       [5.18, 5.90, 5.82, 6.86],
+  oak:         [6.44, 7.48, 7.22, 7.96],
+};
+
+/** Exact rendered horizontal crown reach in metres for a placed tree instance. */
+export function getTreeCrownRadius(species: SpeciesId, variantIdx: number, scaleXZ: number): number {
+  const table = SPECIES_VARIANT_CROWN_RADIUS[species];
+  const baseR = table ? table[variantIdx & 3] : SPECIES_META[species].crownRadius;
+  return baseR * scaleXZ;
+}
 
 /**
  * Inferred regional biome table keyed by geographic region (latitude, longitude, elevation).
@@ -377,12 +399,19 @@ const _speciesScratch = new Float32Array(8);
 // PROCEDURAL 3D BOTANICAL TREE GEOMETRY BUILDER (NEAR & MID, 4 SILHOUETTES)
 // =========================================================================
 
+interface CrownBounds {
+  centerY: number;
+  radius: number;
+  /** Maximum projected half width as a fraction of the sphere radius. */
+  widthRatio: number;
+}
+
 export interface SpeciesGeometrySet {
   species: SpeciesId;
   near: THREE.BufferGeometry;
   mid: THREE.BufferGeometry;
   /** Exact bounding sphere (centerY, radius) per silhouette variant 0..3 for impostor baking & culling. */
-  bounds: readonly { centerY: number; radius: number }[];
+  bounds: readonly CrownBounds[];
 }
 
 function makeSeededRng(seed: number) {
@@ -399,7 +428,7 @@ function makeSeededRng(seed: number) {
  * Helper mesh builder accumulating bark tubes and curved 3D foliage/twig cards
  * with exact per-silhouette morph deltas (S1, S2, S3) and variant topology bitmasks.
  */
-class TreeMeshBuilder {
+export class TreeMeshBuilder {
   readonly pos: number[] = [];
   readonly norm: number[] = [];
   readonly uv: number[] = [];
@@ -426,7 +455,7 @@ class TreeMeshBuilder {
     return this.pos.length / 3;
   }
 
-  private pushVertex(
+  pushVertex(
     x: number, y: number, z: number,
     nx: number, ny: number, nz: number,
     u: number, v: number,
@@ -479,8 +508,12 @@ class TreeMeshBuilder {
       if (this.tmpN.lengthSq() < 1e-8) this.tmpN.set(0, 1, 0);
       this.tmpN.normalize();
 
-      if (Math.abs(this.tmpN.y) < 0.92) this.tmpU.set(0, 1, 0).cross(this.tmpN).normalize();
-      else this.tmpU.set(1, 0, 0).cross(this.tmpN).normalize();
+      // Transport the ring frame through bends without flipping the bark seam.
+      if (i === 0) {
+        if (Math.abs(this.tmpN.y) < 0.92) this.tmpU.set(0, 1, 0).cross(this.tmpN);
+        else this.tmpU.set(1, 0, 0).cross(this.tmpN);
+      } else this.tmpU.addScaledVector(this.tmpN, -this.tmpU.dot(this.tmpN));
+      this.tmpU.normalize();
       this.tmpV.crossVectors(this.tmpN, this.tmpU).normalize();
 
       const r = radii[i];
@@ -490,7 +523,7 @@ class TreeMeshBuilder {
         ? Math.pow(Math.max(0, p.y / this.baseHeight), 1.8) * 0.72
         : Math.pow(Math.max(0, p.y / this.baseHeight), 1.4) * 0.62 + Math.min(0.42, radialDist * 0.12);
 
-      const rawT = (cumLen * (isTrunk ? 0.24 : 0.42)) % 2.0;
+      const rawT = isTrunk ? i % 2 : (cumLen * .42) % 2;
       const ping = rawT <= 1.0 ? rawT : 2.0 - rawT;
       const vCoord = vMin + ping * (vMax - vMin);
 
@@ -534,16 +567,8 @@ class TreeMeshBuilder {
     }
   }
 
-  /**
-   * Add a tightly-trimmed, curved 3D drooping botanical bough hood or winter twig spray.
-   * - Near (`coarseMid = false`): 3x3 tapered kite hood (9 verts, 8 tris) with real 3-point curve
-   *   droop, peaked snow-bearing center ridge, draped side skirts, and trimmed UV corners (~32% less
-   *   empty-corner overdraw than rectangular quads!).
-   * - Mid (`coarseMid = true`): 5-vertex peaked 3D drooping kite (5 verts, 4 tris) with ~50% less
-   *   transparent corner overdraw while preserving the exact arched drooping silhouette & snow normal!
-   * - `partTag`: 1.0 = evergreen conifer bough hood (opaque tight shadow caster in Mid depth pass),
-   *              2.0 = bare deciduous twig spray (skipped in Mid opaque depth pass).
-   */
+  /** Bare winter sprays. Bend through a central ridge up close, reducing
+   * to two triangles aligned with the same fork for the middle distance. */
   addFrondCard(
     origin: THREE.Vector3,
     dir: THREE.Vector3,
@@ -592,7 +617,7 @@ class TreeMeshBuilder {
 
     const emitPoint = (ut: number, vt: number, widthScale: number): number => {
       const uNorm = 0.5 + (ut - 0.5) * widthScale;
-      const uCoord = u0 + uNorm * (u1 - u0);
+      const uCoord = u0 + ut * (u1 - u0);
       const vCoord = vBottom + vt * (vTop - vBottom);
       const along = vt * length;
       const side = (uNorm - 0.5) * width;
@@ -640,36 +665,11 @@ class TreeMeshBuilder {
     // NOTE ON WINDING: In our basis, up = fwd x right.
     // So any triangle (P, Q, R) with (Q-P) along +fwd and (R-P) along +right has normal +up (CCW front-facing on TOP!).
     if (opts.coarseMid) {
-      if (isSpire) {
-        // Pointed conical spire Mid card: 6 verts, 4 tris, wide base -> sharp top point, CCW facing +up!
-        const bL = emitPoint(0.0, 0.0, 0.96);
-        const bM = emitPoint(0.5, 0.0, 0.96);
-        const bR = emitPoint(1.0, 0.0, 0.96);
-        const mL = emitPoint(0.0, 0.46, 0.68);
-        const mR = emitPoint(1.0, 0.46, 0.68);
-        const tip = emitPoint(0.5, 1.0, 0.0);
-        this.idx.push(
-          bL, mL, bM,
-          bM, mL, tip,
-          bM, tip, mR,
-          bM, mR, bR
-        );
-      } else {
-        // Mid bough hood: 6-vertex trimmed peaked hexagon (5 tris, unclipped feathery tip, CCW facing +up!)
-        const bM = emitPoint(0.5, 0.0, 0.0);
-        const mL = emitPoint(0.0, 0.42, 1.0);
-        const mM = emitPoint(0.5, 0.42, 1.0);
-        const mR = emitPoint(1.0, 0.42, 1.0);
-        const tL = emitPoint(0.0, 1.0, 0.72);
-        const tR = emitPoint(1.0, 1.0, 0.72);
-        this.idx.push(
-          bM, mL, mM,
-          bM, mM, mR,
-          mL, tL, mM,
-          mM, tL, tR,
-          mM, tR, mR
-        );
-      }
+      const left = emitPoint(0, 0, isSpire ? .95 : .68);
+      const right = emitPoint(1, 0, isSpire ? .95 : .68);
+      const lTip = emitPoint(0, 1, isSpire ? .24 : .84);
+      const rTip = emitPoint(1, 1, isSpire ? .24 : .84);
+      this.idx.push(left, lTip, right, right, lTip, rTip);
       return;
     }
 
@@ -695,7 +695,7 @@ class TreeMeshBuilder {
     );
   }
 
-  build(): { geo: THREE.BufferGeometry; bounds: { centerY: number; radius: number }[] } {
+  build(): { geo: THREE.BufferGeometry; bounds: CrownBounds[] } {
     const geo = new THREE.BufferGeometry();
     geo.setIndex(this.idx);
     geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
@@ -708,7 +708,7 @@ class TreeMeshBuilder {
     geo.setAttribute('aMorph3', new THREE.Float32BufferAttribute(this.m3, 3));
 
     // Compute exact tight bounding sphere per silhouette 0..3 for crisp impostor framing
-    const bounds: { centerY: number; radius: number }[] = [];
+    const bounds: CrownBounds[] = [];
     const nVerts = this.pos.length / 3;
     for (let v = 0; v < 4; v++) {
       const bit = 1 << v;
@@ -723,16 +723,18 @@ class TreeMeshBuilder {
       // Keep bottom of impostor sphere anchored cleanly near grade (0..maxY)
       const clampedMinY = Math.max(-0.25, minY);
       const centerY = (clampedMinY + maxY) * 0.5;
-      let maxR2 = 0.25;
+      let maxR2 = 0.25, maxWidth2 = 0;
       for (let i = 0; i < nVerts; i++) {
         if ((this.data[i * 4 + 3] & bit) === 0) continue;
         const px = this.pos[i * 3] + (morph ? morph[i * 3] : 0);
         const py = this.pos[i * 3 + 1] + (morph ? morph[i * 3 + 1] : 0);
         const pz = this.pos[i * 3 + 2] + (morph ? morph[i * 3 + 2] : 0);
         const r2 = px * px + (py - centerY) * (py - centerY) + pz * pz;
+        maxWidth2 = Math.max(maxWidth2, px * px + pz * pz);
         if (r2 > maxR2) maxR2 = r2;
       }
-      bounds.push({ centerY, radius: Math.sqrt(maxR2) * 1.03 });
+      const radius = Math.sqrt(maxR2) * 1.03;
+      bounds.push({ centerY, radius, widthRatio: Math.min(1, Math.sqrt(maxWidth2) / radius + .035) });
     }
     geo.computeBoundingSphere();
     return { geo, bounds };
@@ -777,7 +779,7 @@ function makeSilhouetteMorph(height: number, seedOffset: number, broadVeteran = 
 function buildConiferGeometry(
   species: 'spruce' | 'korean_pine' | 'fir',
   near: boolean
-): { geo: THREE.BufferGeometry; bounds: { centerY: number; radius: number }[] } {
+): { geo: THREE.BufferGeometry; bounds: CrownBounds[] } {
   const meta = SPECIES_META[species];
   const isPine = species === 'korean_pine';
   const isFir = species === 'fir';
@@ -785,243 +787,14 @@ function buildConiferGeometry(
   const rng = makeSeededRng(species === 'spruce' ? 4011 : isPine ? 5023 : 6037);
   const b = new TreeMeshBuilder(H, meta.barkStrip, makeSilhouetteMorph(H, isPine ? 1.7 : isFir ? 3.1 : 0.5, isPine));
 
-  // 1. Primary Tapered Trunk with Root Flare (-0.75m below grade, ending cleanly inside dense upper spire!)
-  const trunkSegs = near ? 9 : 5;
-  const trunkPts: THREE.Vector3[] = [];
-  const trunkRad: number[] = [];
-  let cx = 0, cz = 0;
-  for (let i = 0; i <= trunkSegs; i++) {
-    const t = i / trunkSegs;
-    const y = i === 0 ? -0.75 : t * H * (isPine ? 0.88 : 0.92);
-    if (i > 1) {
-      cx += (rng() - 0.5) * (isPine ? 0.26 : 0.08);
-      cz += (rng() - 0.5) * (isPine ? 0.26 : 0.08);
-    }
-    trunkPts.push(new THREE.Vector3(cx, y, cz));
-    const rootFlare = i === 0 ? 1.48 : i === 1 ? 1.12 : 1.0;
-    trunkRad.push(Math.max(0.022, meta.trunkRadius * (1 - t * 0.91) * rootFlare));
-  }
-  b.addLimbChain(trunkPts, trunkRad, near ? 6 : 4, 15, true, meta.barkStrip, 0.64);
-
-  const trunkAt = (t: number, out = new THREE.Vector3()) => {
-    const f = THREE.MathUtils.clamp(t, 0, 1) * (trunkPts.length - 1);
-    const i0 = Math.min(trunkPts.length - 2, Math.floor(f));
-    return out.lerpVectors(trunkPts[i0], trunkPts[i0 + 1], f - i0);
-  };
-
-  // 2. Codominant Twin Leader strictly for Silhouette S2 (bit 2 = mask 4) -> genuine topological difference!
-  {
-    const splitT = isPine ? 0.44 : 0.42;
-    const base = trunkAt(splitT);
-    const leaderPts: THREE.Vector3[] = [base.clone()];
-    const leaderRad: number[] = [meta.trunkRadius * 0.42];
-    const dirAng = isPine ? 0.75 : 2.15;
-    const steps = near ? 5 : 3;
-    for (let i = 1; i <= steps; i++) {
-      const f = i / steps;
-      const spread = (isPine ? 1.75 : 1.15) * Math.sin(f * Math.PI * 0.65);
-      leaderPts.push(new THREE.Vector3(
-        base.x + Math.cos(dirAng) * spread,
-        base.y + f * (H * 0.44),
-        base.z + Math.sin(dirAng) * spread
-      ));
-      leaderRad.push(Math.max(0.022, meta.trunkRadius * 0.40 * (1 - f * 0.86)));
-    }
-    b.addLimbChain(leaderPts, leaderRad, near ? 5 : 3, 4, true, meta.barkStrip, 0.68);
-    const cardDir = new THREE.Vector3();
-    for (let i = 1; i < leaderPts.length; i++) {
-      const p = leaderPts[i];
-      const f = i / (leaderPts.length - 1);
-      const count = near ? 3 : 2;
-      for (let k = 0; k < count; k++) {
-        const a = dirAng + k * 2.1 + i * 0.9;
-        const slopeDown = isPine ? (-0.22 + f * 0.16) : (-0.48 + f * 0.24);
-        cardDir.set(Math.cos(a), slopeDown, Math.sin(a)).normalize();
-        const len = (2.10 - f * 1.15) * (isPine ? 1.12 : 0.94);
-        b.addFrondCard(p, cardDir, len, len * 0.88, meta.cardB, {
-          arch: 0.42, droop: isPine ? -0.14 : -0.30, roll: (rng() - 0.5) * 0.28,
-          snowCatch: meta.snowAffinity * (0.76 + 0.24 * f), ao: 0.80 + 0.16 * f,
-          variantMask: 4, coarseMid: !near, partTag: 1.0,
-        });
-      }
-    }
-    // Tapered spire cap on S2 codominant leader (zero blunt tip!)
-    const topL = leaderPts[leaderPts.length - 1].clone();
-    topL.y -= 0.45;
-    for (let k = 0; k < (near ? 2 : 1); k++) {
-      const a = dirAng + k * (Math.PI * 0.5);
-      cardDir.set(0, 1, 0);
-      b.addFrondCard(topL, cardDir, 1.65, 1.15, meta.cardB, {
-        arch: 0.28, droop: 0.0, roll: a,
-        snowCatch: meta.snowAffinity * 0.95, ao: 0.94,
-        variantMask: 4, coarseMid: !near, spireTip: true, partTag: 1.0,
-      });
-    }
-  }
-
-  // 3. Dense, Conical, Snow-Weighted Drooping Whorls (reaching near the ground, jagged alpine silhouette!)
-  const whorlStart = isPine ? 0.16 : isFir ? 0.04 : 0.045;
-  const whorlEnd = isPine ? 0.90 : 0.915;
-  const whorlCount = near ? (isPine ? 13 : 15) : 9;
-  const boughOrigin = new THREE.Vector3();
-  const boughDir = new THREE.Vector3();
-  const cardPos = new THREE.Vector3();
-
-  for (let w = 0; w < whorlCount; w++) {
-    const wf = w / Math.max(1, whorlCount - 1);
-    const t = THREE.MathUtils.lerp(whorlStart, whorlEnd, Math.pow(wf, 0.94));
-    trunkAt(t, boughOrigin);
-
-    let crownR: number;
-    const rngW = 0.80 + 0.36 * rng();
-    if (isPine) {
-      const bell = 0.68 + 0.38 * Math.sin(Math.min(1, wf * 1.38) * Math.PI * 0.68);
-      const cone = Math.pow(Math.max(0.06, 1.0 - wf * 0.72), 0.70);
-      crownR = meta.crownRadius * (0.22 + 0.78 * cone) * bell * rngW;
-    } else if (isFir) {
-      const skirt = 0.84 + 0.22 * Math.sin(Math.min(1, wf * 3.2) * Math.PI * 0.5);
-      const cone = Math.pow(Math.max(0.02, 1.0 - wf * 0.90), 0.74);
-      crownR = meta.crownRadius * (0.10 + 0.90 * cone) * skirt * rngW;
-    } else {
-      const skirt = 0.84 + 0.22 * Math.sin(Math.min(1, wf * 3.4) * Math.PI * 0.5);
-      const cone = Math.pow(Math.max(0.02, 1.0 - wf * 0.92), 0.86);
-      crownR = meta.crownRadius * (0.09 + 0.91 * cone) * skirt * rngW;
-    }
-
-    const branchesInWhorl = near
-      ? (wf < 0.68 ? 5 : 4)
-      : 3; // Keep 3 branches all the way to the top on Mid -> zero pinched neck!
-    const baseYaw = w * 2.39996 + rng() * 0.38;
-
-    for (let k = 0; k < branchesInWhorl; k++) {
-      const ang = baseYaw + (k / branchesInWhorl) * Math.PI * 2 + (rng() - 0.5) * 0.38;
-      const len = crownR * (0.74 + 0.44 * rng());
-      let mask = 15;
-      if (wf < 0.14 && k % 2 === 0 && w === 0) mask = 13;
-      else if (wf > 0.32 && wf < 0.66 && k === 2 && w % 4 === 1) mask = 7;
-
-      const pitch = isPine
-        ? (-0.28 + wf * 0.34 + (rng() - 0.5) * 0.10) // Korean pine: sweeping broad winter boughs catching snow pillows
-        : isFir
-          ? (-0.56 + wf * 0.34 + (rng() - 0.5) * 0.09)
-          : (-0.52 + wf * 0.32 + (rng() - 0.5) * 0.10);
-
-      const p0 = boughOrigin.clone();
-      const sinP = Math.sin(pitch), cosP = Math.cos(pitch);
-      const midSag = isPine ? -0.07 * len : -0.15 * len;
-      const tipSag = isPine ? -0.12 * len : -0.24 * len;
-      const p1 = new THREE.Vector3(
-        p0.x + Math.cos(ang) * cosP * len * 0.55,
-        p0.y + sinP * len * 0.55 + midSag,
-        p0.z + Math.sin(ang) * cosP * len * 0.55
-      );
-      const p2 = new THREE.Vector3(
-        p0.x + Math.cos(ang) * cosP * len,
-        p0.y + sinP * len + tipSag,
-        p0.z + Math.sin(ang) * cosP * len
-      );
-
-      if (near && wf < 0.58 && ((isPine && k % 2 === 0 && len > 1.1) || (!isPine && k % 2 === 0 && len > 1.35))) {
-        const br0 = Math.max(0.028, meta.trunkRadius * (0.34 - wf * 0.18) * (isPine ? 1.30 : 0.92));
-        b.addLimbChain([p0, p1, p2], [br0, br0 * 0.55, br0 * 0.20], 4, mask, false, meta.barkStrip, 0.58);
-      }
-
-      const primaryCard = wf > 0.62 || (w + k) % 3 === 0 ? meta.cardB : meta.cardA;
-      const cardLen = len * (near ? 1.06 : 1.42) + (isPine ? 0.72 : 0.52);
-      const cardW = cardLen * (near ? (isPine ? 1.00 : isFir ? 1.02 : 0.94) : (isPine ? 1.32 : 1.24));
-
-      cardPos.lerpVectors(p0, p1, near ? 0.06 : 0.02);
-      cardPos.y += near ? 0.12 : 0.18;
-      boughDir.subVectors(p2, cardPos).normalize();
-      boughDir.y += isPine ? 0.14 : 0.16;
-      boughDir.normalize();
-
-      const aoOuter = 0.68 + 0.28 * wf;
-      const snowTop = meta.snowAffinity * (0.72 + 0.28 * wf) * (0.82 + 0.28 * rng());
-
-      b.addFrondCard(cardPos, boughDir, cardLen, cardW, primaryCard, {
-        arch: isPine ? 0.36 : 0.44,
-        droop: isPine ? (-0.20 + wf * 0.12) : isFir ? (-0.36 + wf * 0.10) : (-0.34 + wf * 0.10),
-        roll: (rng() - 0.5) * 0.26,
-        snowCatch: Math.min(1, snowTop),
-        ao: aoOuter,
-        variantMask: mask,
-        coarseMid: !near,
-        partTag: 1.0,
-      });
-
-      // Near LOD: shadowed deep-evergreen under-bough drape (creates Steep's rich dark-pine-under-snow contrast!)
-      if (near && wf < 0.72 && k % 2 === 0 && len > 0.95) {
-        boughDir.subVectors(p2, p0).normalize();
-        boughDir.y -= 0.16;
-        boughDir.normalize();
-        cardPos.lerpVectors(p0, p1, 0.18);
-        cardPos.y -= 0.26;
-        b.addFrondCard(cardPos, boughDir, cardLen * 0.82, cardW * 0.80, meta.cardA, {
-          arch: 0.26,
-          droop: -0.34,
-          roll: (k % 4 === 0 ? 0.22 : -0.22),
-          snowCatch: 0.03,
-          ao: 0.46 + 0.16 * wf,
-          variantMask: mask,
-          coarseMid: false,
-          partTag: 1.0,
-        });
-      }
-    }
-  }
-
-  // 4. Natural Tapered Conical Leader Spire (Spruce/Fir) or Layered Domed Crown (Korean Pine)
-  // Built with wide-base-to-sharp-point spireTip geometry + pointed cardB texture -> ZERO vertical rectangular antennas!
-  if (isPine) {
-    const topOrigin = trunkAt(0.84);
-    const capCount = near ? 5 : 4;
-    for (let i = 0; i < capCount; i++) {
-      const a = (i / capCount) * Math.PI * 2 + 0.35;
-      boughDir.set(Math.cos(a) * 0.58, 0.81, Math.sin(a) * 0.58).normalize();
-      b.addFrondCard(topOrigin, boughDir, near ? 2.75 : 3.05, near ? 2.55 : 2.95, meta.cardB, {
-        arch: 0.38, droop: -0.18, roll: (rng() - 0.5) * 0.24,
-        snowCatch: meta.snowAffinity, ao: 0.94, variantMask: 15, coarseMid: !near,
-        spireTip: true, partTag: 1.0,
-      });
-    }
-    // Soft central crown tuft completing the rounded-conical pine silhouette
-    const crownPeak = trunkAt(0.92);
-    for (let i = 0; i < (near ? 2 : 1); i++) {
-      const a = i * (Math.PI * 0.5) + 0.4;
-      boughDir.set(0, 1, 0);
-      b.addFrondCard(crownPeak, boughDir, 1.85, 2.05, meta.cardB, {
-        arch: 0.32, droop: 0.0, roll: a,
-        snowCatch: meta.snowAffinity, ao: 0.98, variantMask: 15, coarseMid: !near,
-        spireTip: true, partTag: 1.0,
-      });
-    }
-  } else {
-    // Seamless conical alpine spire: starts deep inside the upper whorls (0.78 H) and tapers smoothly
-    // from a full collar right up to a razor-crisp feathery snow-dusted tip at ~1.03 H (ZERO pinched neck!)
-    const spireBase = trunkAt(0.78);
-    const spirePanels = near ? 3 : 2;
-    const spireH = H * 0.25;
-    const spireW = isFir ? 2.15 : 1.95;
-    for (let i = 0; i < spirePanels; i++) {
-      const a = (i / spirePanels) * Math.PI + 0.22;
-      boughDir.set(0, 1, 0);
-      b.addFrondCard(spireBase, boughDir, spireH, spireW, meta.cardB, {
-        arch: 0.24, droop: 0.0, roll: a,
-        snowCatch: meta.snowAffinity * 0.96, ao: 0.94, variantMask: 15, coarseMid: !near,
-        spireTip: true, partTag: 1.0,
-      });
-    }
-  }
-
-  return b.build();
+  return growConifer(b, meta, near, rng);
 }
 
 function buildDeciduousGeometry(
   species: 'larch' | 'birch' | 'oak',
   near: boolean,
   birchStyle: BirchStyle
-): { geo: THREE.BufferGeometry; bounds: { centerY: number; radius: number }[] } {
+): { geo: THREE.BufferGeometry; bounds: CrownBounds[] } {
   const meta = SPECIES_META[species];
   const isLarch = species === 'larch';
   const isBirch = species === 'birch';
@@ -1033,7 +806,7 @@ function buildDeciduousGeometry(
   const b = new TreeMeshBuilder(H, barkStrip, makeSilhouetteMorph(H, isOak ? 2.4 : isBirch ? 4.2 : 0.9, !isLarch));
 
   // 1. Primary Trunk (Birch gets realistic shaded grey-cream + dark rugged lower-trunk darkening!)
-  const trunkSegs = near ? 8 : 5;
+  const trunkSegs = 8;
   const trunkPts: THREE.Vector3[] = [];
   const trunkRad: number[] = [];
   let cx = 0, cz = 0;
@@ -1079,7 +852,7 @@ function buildDeciduousGeometry(
     const twinPts: THREE.Vector3[] = [base.clone()];
     const twinRad: number[] = [meta.trunkRadius * 0.70];
     const ang = isBirch ? 1.15 : 2.35;
-    const segs = near ? 5 : 3;
+    const segs = 5;
     for (let i = 1; i <= segs; i++) {
       const f = i / segs;
       const spread = (isBirch ? 2.15 : 2.60) * Math.pow(f, 0.80);
@@ -1094,7 +867,7 @@ function buildDeciduousGeometry(
     const dir = new THREE.Vector3();
     for (let i = Math.floor(segs * 0.38); i < twinPts.length; i++) {
       const p = twinPts[i];
-      for (let k = 0; k < (near ? 2 : 1); k++) {
+      for (let k = 0; k < 2; k++) {
         const a = ang + (k - 0.5) * 1.4 + i * 0.7;
         dir.set(Math.cos(a), 0.52, Math.sin(a)).normalize();
         b.addFrondCard(p, dir, 2.40, 2.20, isErman ? meta.cardB : meta.cardA, {
@@ -1110,13 +883,13 @@ function buildDeciduousGeometry(
   const dir = new THREE.Vector3();
 
   if (isLarch) {
-    const whorls = near ? 12 : 8;
+    const whorls = 12;
     for (let w = 0; w < whorls; w++) {
       const wf = w / Math.max(1, whorls - 1);
       const t = THREE.MathUtils.lerp(0.14, 0.91, wf);
       trunkAt(t, origin);
-      const reach = meta.crownRadius * (0.14 + 0.86 * Math.pow(1 - wf * 0.88, 0.80)) * (0.86 + 0.26 * rng());
-      const count = near ? (wf < 0.72 ? 4 : 3) : (wf < 0.65 ? 3 : 2);
+      const reach = 0.80 * meta.crownRadius * (0.14 + 0.86 * Math.pow(1 - wf * 0.88, 0.80)) * (0.86 + 0.26 * rng());
+      const count = wf < 0.72 ? 4 : 3;
       const yaw0 = w * 2.39996 + rng() * 0.4;
 
       for (let k = 0; k < count; k++) {
@@ -1135,12 +908,21 @@ function buildDeciduousGeometry(
           p0.z + Math.sin(ang) * len
         );
         const r0 = Math.max(0.022, meta.trunkRadius * (0.30 - wf * 0.18));
-        if (near || w % 2 === 0) {
-          b.addLimbChain([p0, p1, p2], [r0, r0 * 0.50, r0 * 0.18], 4, mask, false, barkStrip, 0.70);
+        const fork = ang + ((w + k) % 2 ? .74 : -.74);
+        dir.set(Math.cos(fork), -.24 + wf * .32, Math.sin(fork)).normalize();
+        if (near) {
+          b.addLimbChain([p0, p1, p2], [r0, r0 * .50, r0 * .18], 4, mask, false, barkStrip, .70);
+          b.addLimbChain([p1, p1.clone().addScaledVector(dir, len * .49)], [r0 * .33, .004], 3, mask, false, barkStrip, .70);
+        } else {
+          b.addLimbChain([p0, p2], [r0, r0 * .18], 3, mask, false, barkStrip, .70);
         }
+        b.addFrondCard(near ? p1 : p0.clone().lerp(p2, .53), dir, len * .65, len * .48, meta.cardB, {
+          arch: .14, droop: -.26, roll: .76, snowCatch: meta.snowAffinity,
+          ao: .78, variantMask: mask, partTag: 2, coarseMid: !near,
+        });
         dir.subVectors(p2, p0).normalize();
         const cardPos = p0.clone().lerp(p1, 0.22);
-        const cLen = len * (near ? 0.96 : 1.24) + 0.50;
+        const cLen = len * 0.90 + 0.25;
         b.addFrondCard(cardPos, dir, cLen, cLen * 0.84, (w + k) % 2 === 0 ? meta.cardA : meta.cardB, {
           arch: 0.24, droop: -0.20, roll: (rng() - 0.5) * 0.50,
           snowCatch: meta.snowAffinity * (0.7 + 0.3 * wf), ao: 0.80 + 0.16 * wf,
@@ -1150,7 +932,7 @@ function buildDeciduousGeometry(
     }
     // Delicate tapered winter larch leader spire (wide base -> fine point, ZERO rectangular brush!)
     trunkAt(0.84, origin);
-    const larchSpireN = near ? 3 : 2;
+    const larchSpireN = 3;
     for (let i = 0; i < larchSpireN; i++) {
       const a = (i / larchSpireN) * Math.PI + 0.2;
       dir.set(0, 1, 0);
@@ -1161,7 +943,7 @@ function buildDeciduousGeometry(
     }
   } else {
     // Broadleaf Winter Architecture: Graceful Ascending Birch / Wide Gnarled Mongolian Oak!
-    const mainLimbs = near ? (isOak ? 11 : 10) : 7;
+    const mainLimbs = isOak ? 12 : 13;
     const startFrac = isOak ? 0.34 : 0.28;
     const darkTwigStrip = isBirch ? 0 : barkStrip;
 
@@ -1172,9 +954,9 @@ function buildDeciduousGeometry(
       const ang = m * 2.39996 + (rng() - 0.5) * 0.40;
       const mask = m === 0 ? 13 : m === 3 ? 7 : 15;
 
-      const reach = meta.crownRadius * (isOak ? (0.84 + 0.38 * rng()) : (0.70 + 0.34 * rng())) * (1.08 - mf * 0.38);
+      const reach = 0.80 * meta.crownRadius * (isOak ? (0.84 + 0.38 * rng()) : (0.70 + 0.34 * rng())) * (1.08 - mf * 0.38);
       const rise = H * (isOak ? (0.18 + 0.12 * (1 - mf * 0.35)) : (0.20 + 0.13 * (1 - mf * 0.35))) * (0.85 + 0.28 * rng());
-      const crook = isOak ? 0.56 : isErman ? 0.46 : 0.22;
+      const crook = isOak ? .84 : isErman ? .57 : .42;
 
       const p0 = origin.clone();
       const p1 = new THREE.Vector3(
@@ -1188,9 +970,10 @@ function buildDeciduousGeometry(
         p0.z + Math.sin(ang) * reach + (rng() - 0.5) * crook * 1.4
       );
       const r0 = Math.max(0.030, meta.trunkRadius * (0.46 - mf * 0.20));
-      b.addLimbChain([p0, p1, p2], [r0, r0 * 0.56, r0 * 0.22], near ? 5 : 3, mask, false, barkStrip, isBirch ? 0.72 : 0.68);
+      if (near) b.addLimbChain([p0, p1, p2], [r0, r0 * .56, r0 * .22], 5, mask, false, barkStrip, isBirch ? .72 : .68);
+      else b.addLimbChain([p0, p2], [r0, r0 * .22], 3, mask, false, barkStrip, isBirch ? .72 : .68);
 
-      const subBranches = near ? 2 : 1;
+      const subBranches = 2;
       for (let s = 0; s < subBranches; s++) {
         const side = s === 0 ? 1 : -1;
         const forkBase = s === 0 ? p1 : p1.clone().lerp(p2, 0.45);
@@ -1201,17 +984,28 @@ function buildDeciduousGeometry(
           forkBase.y + rise * (0.34 + 0.20 * rng()),
           forkBase.z + Math.sin(sAng) * sLen
         );
-        if (near) {
-          b.addLimbChain([forkBase, sTip], [r0 * 0.40, r0 * 0.14], 4, mask, false, darkTwigStrip, 0.72);
-        }
+        if (near) b.addLimbChain([forkBase, sTip], [r0 * .40, r0 * .14], 4, mask, false, darkTwigStrip, .72);
 
+        {
+          // A secondary split lower on the limb breaks up the bare shafts
+          // and gives the winter crown depth when seen along a main fork.
+          const heel = p0.clone().lerp(p1, .54 + .29*s);
+          const fork = sAng + side * .72;
+          dir.set(Math.cos(fork), .78 + mf, Math.sin(fork)).normalize();
+          const tip = heel.clone().addScaledVector(dir, 1.24);
+          if (near) b.addLimbChain([heel, tip], [r0*.31, .008], 3, mask, false, darkTwigStrip, .68);
+          b.addFrondCard(heel.clone().lerp(tip, .6), dir, 1.46, 1.34, meta.cardB, {
+            arch: .16, droop: isBirch ? -.15 : -.04, roll: side * .73,
+            snowCatch: meta.snowAffinity, ao: .73, variantMask: mask, partTag: 2, coarseMid: !near,
+          });
+        }
         dir.subVectors(sTip, forkBase).normalize();
         const cardTile = isBirch
           ? (isErman ? meta.cardB : (s === 0 ? meta.cardA : meta.cardB))
           : (mf < 0.48 && (m + s) % 3 === 0 ? meta.cardB : meta.cardA);
-        const cLen = (isOak ? 2.60 : 2.50) * (near ? 0.96 : 1.44);
+        const cLen = (isOak ? 2.38 : 2.21) * (.93 + .16 * mf);
         const cW = cLen * (isOak ? 1.00 : 0.98);
-        b.addFrondCard(forkBase.clone().lerp(sTip, near ? 0.28 : 0.08), dir, cLen, cW, cardTile, {
+        b.addFrondCard(forkBase.clone().lerp(sTip, 0.28), dir, cLen, cW, cardTile, {
           arch: 0.24, droop: isBirch ? -0.08 : 0.02, roll: side * 0.42 + (rng() - 0.5) * 0.38,
           snowCatch: meta.snowAffinity * (0.7 + 0.3 * mf), ao: 0.82 + 0.12 * mf,
           variantMask: mask, coarseMid: !near, partTag: 2.0,
@@ -1220,19 +1014,19 @@ function buildDeciduousGeometry(
 
       dir.subVectors(p2, p1).normalize();
       const termTile = isBirch ? (isErman ? meta.cardB : meta.cardA) : (m % 4 === 0 ? meta.cardB : meta.cardA);
-      const tLen = (isOak ? 2.80 : 2.50) * (near ? 0.98 : 1.42);
-      b.addFrondCard(p1.clone().lerp(p2, near ? 0.26 : 0.06), dir, tLen, tLen * 1.00, termTile, {
+      const tLen = (isOak ? 2.80 : 2.50) * 0.92;
+      b.addFrondCard(p1.clone().lerp(p2, 0.26), dir, tLen, tLen * 1.00, termTile, {
         arch: 0.22, droop: isBirch ? -0.10 : 0.04, roll: (rng() - 0.5) * 0.75,
         snowCatch: meta.snowAffinity, ao: 0.86, variantMask: mask, coarseMid: !near, partTag: 2.0,
       });
     }
 
     trunkAt(0.95, origin);
-    const capCount = near ? 4 : 3;
+    const capCount = 4;
     for (let i = 0; i < capCount; i++) {
       const a = (i / capCount) * Math.PI * 2 + 0.5;
       dir.set(Math.cos(a) * 0.62, 0.78, Math.sin(a) * 0.62).normalize();
-      b.addFrondCard(origin, dir, near ? 2.40 : 2.90, near ? 2.25 : 2.85, isBirch ? (isErman ? meta.cardB : meta.cardA) : meta.cardA, {
+      b.addFrondCard(origin, dir, 2.40, 2.25, isBirch ? (isErman ? meta.cardB : meta.cardA) : meta.cardA, {
         arch: 0.22, droop: 0.02, roll: a * 0.4,
         snowCatch: meta.snowAffinity, ao: 0.90, variantMask: 15, coarseMid: !near, partTag: 2.0,
       });

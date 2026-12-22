@@ -27,12 +27,13 @@ import { carpetGeometry } from './CarpetGeometry';
 import { RouteCurve } from './RouteCurve';
 import { configureLifts, LiftFleet } from './LiftFleet';
 import { LiftModels, detailTower, carrierWindow, chairParts } from './LiftModels';
-import { fitSupports, spaceStations } from './LiftSupports';
+import { liftProfile } from './LiftProfile';
+import { spaceStations } from './LiftSupports';
 import { Footprint } from './Footprint';
 import { TerrainTiles } from './TerrainTiles';
 import { PowderLayer } from './PowderLayer';
 import { InstanceDetail, liftProxy, modelParts } from './SceneDetail';
-import { ResortArchitecture, terminalFloor } from './Architecture';
+import { ResortArchitecture } from './Architecture';
 import { JilinLandmarks } from './JilinLandmarks';
 import { Forecourts } from './Forecourts';
 import { ResortCentres } from './ResortCentres';
@@ -169,6 +170,7 @@ export class ResortBuilder {
     this.buildNightFloodlights(resort.trails);
     this.terrain.cover?.banks.build(this.collisions.structures, pylons, this.facilityPlan!.floodlights,
       this.forestSystem?.placement, this.park);
+    this.courts.pack(resort,snowcatGltf.scene,this.flagUniforms.uTime);
     this.powder = new PowderLayer(this.terrain, this.mobilePerf);
     this.tiles.mesh.add(this.powder.mesh);
     this.buildCannonSnowPlumes();
@@ -361,39 +363,12 @@ export class ResortBuilder {
       }
 
       const isGondola = envelope.type === 'gondola';
-      const cableHeight = isGondola ? 14.0 : 12.2;
       const trackHalfW = isGondola ? 3.3 : 2.7;
       const stationScale = isGondola ? 1 : .82;
-      const pylons = fitSupports(lift, this.terrain, trackHalfW, cableHeight);
-      const floors: number[] = [];
-      const gripHeight = (i: number) => {
-        const p = pylons[i];
-        if (i === 0 || i === pylons.length - 1) {
-          return floors[i === 0 ? 0 : 1] + stationScale * 6.2;
-        }
-        return p[1] + cableHeight;
-      };
-
-      const upPts: THREE.Vector3[] = [];
-      const downPts: THREE.Vector3[] = [];
-      const towers: THREE.Vector3[] = [];
+      const {pylons,yaw:angles,ends,grip,towers,curveUp,curveDown}=liftProfile(lift,this.terrain,isGondola);
       const masts: THREE.Vector3[] = [];
-
-      // Fit the station platforms and support wheels to the same cable as the moving cabins.
-      const pFirst = pylons[0];
-      const pSecond = pylons[1];
-      const pPrevLast = pylons[pylons.length - 2];
-      const pLast = pylons[pylons.length - 1];
-      const baseYaw = Math.atan2(pSecond[0] - pFirst[0], pSecond[2] - pFirst[2]);
-      const topYaw = Math.atan2(pLast[0] - pPrevLast[0], pLast[2] - pPrevLast[2]);
-
-      for (const [pt, yaw] of [
-        [pFirst, baseYaw],
-        [pLast, topYaw + Math.PI],
-      ] as [number[], number][]) {
-        const floor = terminalFloor(this.terrain, pt[0], pt[2], yaw, stationScale);
-        this.jilin?.terminal(lift.name, floors.length===0, pt[0],floor,pt[2],yaw,stationScale);
-        floors.push(floor);
+      for (const [end,{pt,yaw,floor}] of ends.entries()) {
+        this.jilin?.terminal(lift.name, end===0, pt[0],floor,pt[2],yaw,stationScale);
         dummy.position.set(pt[0], floor, pt[2]);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.setScalar(stationScale);
@@ -415,7 +390,7 @@ export class ResortBuilder {
         ctx.fillStyle = '#f5f5eb';
         ctx.font = 'bold 41px system-ui';
         ctx.textAlign = 'center';
-        ctx.fillText(floors.length===1?'↑':'↓',36,y+47);
+        ctx.fillText(end===0?'↑':'↓',36,y+47);
         ctx.textAlign = 'left';
         ctx.fillText(lift.name,95,y+47,410);
         ctx.font = '600 26px system-ui';
@@ -424,72 +399,27 @@ export class ResortBuilder {
         ctx.textAlign = 'right';
         ctx.fillStyle = '#fff';
         ctx.font = 'bold 32px system-ui';
-        ctx.fillText(Math.round(floors.length===1 ? lift.baseElevation : lift.topElevation)+' m',996,y+45);
+        ctx.fillText(Math.round(end===0 ? lift.baseElevation : lift.topElevation)+' m',996,y+45);
         const panel = new THREE.PlaneGeometry(10.95,.69);
         const uv = panel.attributes.uv;
         for (let k=0;k<uv.count;k++) uv.setY(k,1-(y+62-uv.getY(k)*60)/board.height);
         const inbound=panel.clone().translate(0,6.59,10.415).applyMatrix4(dummy.matrix);
         panel.rotateY(Math.PI).translate(0,6.59,-10.415).applyMatrix4(dummy.matrix);
         faces.push(panel,inbound);
-        this.collisions.addBox('station-'+lift.id+'-'+floors.length,pt[0],pt[2],yaw,
+        this.collisions.addBox('station-'+lift.id+'-'+(end+1),pt[0],pt[2],yaw,
           6.73*stationScale,10.4*stationScale,floor+(style===3?11.69:10.62)*stationScale);
       }
 
-      for (let i = 0; i < pylons.length; i++) {
-        const cur = pylons[i];
-        const prev = pylons[Math.max(0, i - 1)];
-        const next = pylons[Math.min(pylons.length - 1, i + 1)];
-        const dir = new THREE.Vector3(next[0] - prev[0], 0, next[2] - prev[2]).normalize();
-        const right = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
-
-        // Collect GPU-instanced steel pylon towers + collision circles!
-        if (i > 0 && i < pylons.length - 1) {
-          dummy.position.set(cur[0], cur[1], cur[2]);
-          dummy.rotation.set(0, Math.atan2(dir.x, dir.z), 0);
-          dummy.scale.set(trackHalfW / 3.25, cableHeight / 14.22, 1);
-          dummy.updateMatrix();
-          pylonMatrices.push(dummy.matrix.clone());
-          masts.push(new THREE.Vector3(cur[0],cur[1]+cableHeight,cur[2]));
-          this.collisions.addCircle(cur[0], cur[2], 1.55, 'pylon');
-        }
-
-        const topY = gripHeight(i);
-        upPts.push(new THREE.Vector3(cur[0] + right.x * trackHalfW, topY, cur[2] + right.z * trackHalfW));
-        if (i > 0 && i < pylons.length - 1) towers.push(upPts[upPts.length-1]);
-        downPts.push(new THREE.Vector3(cur[0] - right.x * trackHalfW, topY, cur[2] - right.z * trackHalfW));
-
-        if (i < pylons.length - 1) {
-          const nxt = pylons[i + 1];
-          const span = Math.hypot(nxt[0] - cur[0], nxt[2] - cur[2]);
-          const sag = Math.min(3.4, span * 0.018);
-          const mx = (cur[0] + nxt[0]) * 0.5;
-          const mz = (cur[2] + nxt[2]) * 0.5;
-          const groundM = this.terrain.getBaseHeight(mx, mz);
-          const linY = (topY + gripHeight(i + 1)) * 0.5 - sag;
-          const safeY = Math.max(linY, groundM + 10.2);
-          upPts.push(new THREE.Vector3(mx + right.x * trackHalfW, safeY, mz + right.z * trackHalfW));
-          downPts.push(new THREE.Vector3(mx - right.x * trackHalfW, safeY, mz - right.z * trackHalfW));
-        }
+      for (let i=1;i<pylons.length-1;i++) {
+        const [x,y,z]=pylons[i];
+        dummy.position.set(x,y,z);
+        dummy.rotation.set(0,angles[i],0);
+        dummy.scale.set(trackHalfW/3.25,(grip[i]-y)/14.22,1);
+        dummy.updateMatrix();
+        pylonMatrices.push(dummy.matrix.clone());
+        masts.push(new THREE.Vector3(x,grip[i],z));
+        this.collisions.addCircle(x,z,1.55,'pylon');
       }
-
-      // Two level guides stop spline overshoot through the floor and canopy.
-      // Keep the last guide beyond the deck by the swept half-depth of the carrier.
-      for (const line of [upPts, downPts]) {
-        for (const start of [false,true]) {
-          const a = line[start ? 0 : line.length-1];
-          const b = line[start ? 1 : line.length-2];
-          const run = Math.hypot(a.x - b.x, a.z - b.z);
-          const clear = 10.4 * stationScale + 2.95;
-          if (run < clear + 1.5) continue;
-          const exit = a.clone().lerp(b, clear / run);
-          const guide = a.clone().lerp(b, (clear-1.04) / run);
-          guide.y = exit.y = a.y;
-          if(start)line.splice(1, 0, guide, exit);
-          else line.splice(line.length-1, 0, exit, guide);
-        }
-      }
-      const curveUp = new RouteCurve(upPts);
-      const curveDown = new RouteCurve(downPts.reverse());
 
       const cableSegs = Math.max(48, Math.ceil(lift.length / (this.mobilePerf ? 9 : 5)));
       for (const path of [curveUp,curveDown]) cables.push(haulRope(path,cableSegs,true));
@@ -1198,6 +1128,7 @@ export class ResortBuilder {
         city,
         collisions: this.collisions,
         park: this.park,
+        netPlan: this.facilityPlan,
         hasJilinLandmarks: this.jilin !== null,
         mobilePerf: this.mobilePerf,
       },
@@ -1409,6 +1340,8 @@ export class ResortBuilder {
       col.setHex(palette[bh<2?6:block]).multiplyScalar(shade);
       inst.setColorAt(i, col);
     });
+    if(this.jilin&&!this.jilin.beidahu)
+      this.courts.street(masses.walls,roofs,landmarks,this.architecture.bayGlass);
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     roofs.instanceMatrix.needsUpdate = true;

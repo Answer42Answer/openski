@@ -26,13 +26,13 @@ function elevation(terrain: Pick<TerrainField,'getHeight'>, pos: Vector3, x: num
 
 export function chaseBoom(terrain: Pick<TerrainField,'getHeight'>, pos: Vector3, eye: Vector3, aim: Vector3,
                           yaw: number, radius: number, height: number, grade: number,
-                          show: number, fall: number, elevated: boolean) {
+                          show: number, fall: number, elevated: boolean, width=0) {
   const x=Math.sin(yaw), z=Math.cos(yaw);
   const angle=elevation(terrain,pos,x,z,radius,height,-Math.atan(grade),elevated ? 0 : 2);
   const run=radius*Math.cos(angle);
   eye.set(pos.x+x*run,pos.y+radius*Math.sin(angle),pos.z+z*run);
   // Hold the feet at a constant angle below the optical axis.
-  const pitch=angle-MathUtils.lerp(.216,.253,show)+.055*fall;
+  const pitch=angle-MathUtils.lerp(.205+.05*width,.253,show)+.055*fall;
   const span=8*Math.cos(pitch);
   aim.set(eye.x-x*span,eye.y-8*Math.sin(pitch),eye.z-z*span);
 }

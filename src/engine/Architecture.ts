@@ -394,6 +394,8 @@ export class ResortArchitecture {
   private readonly night = { value: 0 };
   private readonly shared = new Map<string, THREE.MeshStandardMaterial>();
 
+  get bayGlass(){return this.shared.get('AlpineGlass')!;}
+
   public setNightFactor(value: number) {
     this.night.value = THREE.MathUtils.smoothstep(value, .12, .85);
   }

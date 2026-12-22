@@ -4,6 +4,7 @@ import { PisteEdges } from './PisteEdges';
 import { roadsideGroves } from './District';
 import type { CollisionWorld } from './CollisionWorld';
 import {
+  getTreeCrownRadius,
   pickSpeciesForSite,
   selectRegionalBiome,
   SPECIES_META,
@@ -40,6 +41,16 @@ export interface ForestParkQuery {
   isNearFeature(x: number, z: number, extraPad?: number): boolean;
 }
 
+export interface ForestNetPlanQuery {
+  readonly nets: readonly {
+    readonly sections: readonly { readonly points: readonly { x: number; z: number }[] }[];
+    readonly secondRow: readonly { readonly points: readonly { x: number; z: number }[] }[];
+  }[];
+  readonly cNets?: readonly {
+    readonly sections: readonly { readonly points: readonly { x: number; z: number }[] }[];
+  }[];
+}
+
 export interface ForestPlacementInput {
   terrain: ForestTerrainQuery;
   pisteEdges: PisteEdges;
@@ -50,6 +61,8 @@ export interface ForestPlacementInput {
   city: CityData;
   collisions: CollisionWorld;
   park: ForestParkQuery;
+  /** Optional safety-net plan (B-net, A-net, C-net) so tree crowns never reach a net line. */
+  netPlan?: ForestNetPlanQuery | null;
   hasJilinLandmarks?: boolean;
   mobilePerf?: boolean;
 }
@@ -213,6 +226,84 @@ function buildLiftIndex(lifts: readonly LiftData[]) {
   };
 }
 
+interface NetSeg2D {
+  ax: number;
+  az: number;
+  dx: number;
+  dz: number;
+  len2: number;
+}
+
+/**
+ * Fast O(1) spatial hash of all B-net, A-net, and C-net line segments (16 m buckets)
+ * so tree planting clears every tree whose rendered crown would reach a net line.
+ */
+function buildNetLineIndex(netPlan: ForestNetPlanQuery | null | undefined) {
+  if (!netPlan) return null;
+  const cell = 16;
+  const grid = new Map<number, NetSeg2D[]>();
+  const key = (cx: number, cz: number) => (cx + 16384) * 32768 + (cz + 16384);
+  let totalSegs = 0;
+
+  const addSection = (pts: readonly { x: number; z: number }[]) => {
+    for (let i = 1; i < pts.length; i++) {
+      const ax = pts[i - 1].x;
+      const az = pts[i - 1].z;
+      const bx = pts[i].x;
+      const bz = pts[i].z;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-4) continue;
+      const seg: NetSeg2D = { ax, az, dx, dz, len2 };
+      const minX = Math.floor(Math.min(ax, bx) / cell) - 1;
+      const maxX = Math.floor(Math.max(ax, bx) / cell) + 1;
+      const minZ = Math.floor(Math.min(az, bz) / cell) - 1;
+      const maxZ = Math.floor(Math.max(az, bz) / cell) + 1;
+      for (let cx = minX; cx <= maxX; cx++) {
+        for (let cz = minZ; cz <= maxZ; cz++) {
+          const k = key(cx, cz);
+          let arr = grid.get(k);
+          if (!arr) {
+            arr = [];
+            grid.set(k, arr);
+          }
+          arr.push(seg);
+        }
+      }
+      totalSegs++;
+    }
+  };
+
+  for (let i = 0; i < netPlan.nets.length; i++) {
+    const net = netPlan.nets[i];
+    for (let s = 0; s < net.sections.length; s++) addSection(net.sections[s].points);
+    for (let s = 0; s < net.secondRow.length; s++) addSection(net.secondRow[s].points);
+  }
+  if (netPlan.cNets) {
+    for (let i = 0; i < netPlan.cNets.length; i++) {
+      const cn = netPlan.cNets[i];
+      for (let s = 0; s < cn.sections.length; s++) addSection(cn.sections[s].points);
+    }
+  }
+  if (totalSegs === 0) return null;
+
+  return (x: number, z: number): number => {
+    const list = grid.get(key(Math.floor(x / cell), Math.floor(z / cell)));
+    if (!list) return Infinity;
+    let bestD2 = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      const u = THREE.MathUtils.clamp(((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.len2, 0, 1);
+      const rx = x - (s.ax + s.dx * u);
+      const rz = z - (s.az + s.dz * u);
+      const d2 = rx * rx + rz * rz;
+      if (d2 < bestD2) bestD2 = d2;
+    }
+    return bestD2 < Infinity ? Math.sqrt(bestD2) : Infinity;
+  };
+}
+
 /**
  * Sample winter_cover.bin reflectance darkness (0 = bright open snow, 0.3..0.8 = dark tree canopy).
  * Returns -1 when winter cover data is unavailable or outside its valid survey region.
@@ -332,6 +423,7 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
     city,
     collisions,
     park,
+    netPlan = null,
     hasJilinLandmarks = false,
     mobilePerf = false,
   } = input;
@@ -375,6 +467,7 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
   const isShiga = Math.abs(meta.originLat - 36.75) < 0.08 && Math.abs(meta.originLon - 138.52) < 0.12;
 
   const inLiftCorridor = buildLiftIndex(lifts);
+  const minDistToNet = buildNetLineIndex(netPlan);
   const runDistField = buildRunDistanceField(worldSize, trails, pisteEdges, lifts);
 
   // Trail terminal end-caps derived exclusively from PisteEdges.samples() (covers final half-STEP tip cleanly)
@@ -515,7 +608,9 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
       spI = pickSpeciesForSite(biome, elevM, treelineMin, treelineMax, aspectNorth, standNoise, h0);
     }
 
-    const spMeta = SPECIES_META[activeSpecies[spI]];
+    const spId = activeSpecies[spI];
+    const spMeta = SPECIES_META[spId];
+    const variantIdx = Math.floor(h4 * 4) & 3;
 
     // Elevation treeline stature taper (shorter krummholz & saplings near upper timberline)
     const aboveMin = elevM - treelineMin;
@@ -537,6 +632,56 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
         : 0.72 + 0.62 * Math.pow(h2, 0.85);
       scaleY = baseS * biome.heightScale * treelineTaper * (inJuhyoBelt ? 0.72 : 1.0);
       scaleXZ = scaleY * (0.78 + 0.42 * h3) * zoneScaleBoost;
+    }
+
+    // Clear trees whose rendered crown would reach a safety-net line, leaving a natural irregular
+    // forest edge (scalloped 15–45 m bays & capes + occasional young edge saplings, never a ruler cut).
+    if (minDistToNet) {
+      const dNet = minDistToNet(x, z);
+      if (dNet < 16.0) {
+        const crownR = getTreeCrownRadius(spId, variantIdx, scaleXZ);
+        const bayWave = fbm2(x * 0.028, z * 0.028, 4211) * 2.4 + vnoise2(x * 0.088, z * 0.088, 4273) * 0.9;
+        const desiredClear = crownR + 0.38 + bayWave;
+        if (dNet < desiredClear) {
+          // In organic forward capes only, allow naturally smaller young trees/saplings if their
+          // actual rendered crown still clears the net line with margin!
+          const maxSafeCrown = dNet - 0.42;
+          const unitCrown = getTreeCrownRadius(spId, variantIdx, 1.0);
+          const maxScaleXZ = maxSafeCrown / Math.max(0.5, unitCrown);
+          if (bayWave < 1.35 && maxScaleXZ >= 0.32 && h2 < 0.44) {
+            const shrunkXZ = Math.min(scaleXZ, maxScaleXZ * (0.78 + 0.18 * h3));
+            const ratio = shrunkXZ / Math.max(0.05, scaleXZ);
+            scaleXZ = shrunkXZ;
+            scaleY = Math.max(0.34, scaleY * Math.min(1.0, ratio * 1.12));
+          } else {
+            return false;
+          }
+        }
+        // Absolute hard guarantee: no rendered branch tip touches or crosses any net line!
+        if (dNet < getTreeCrownRadius(spId, variantIdx, scaleXZ) + 0.30) {
+          return false;
+        }
+      }
+    }
+
+    // Also prevent oversized boughs from overhanging groomed runs on unfenced edges while keeping
+    // lush, tight irregular glade margins.
+    if (!street && isEdgeWall) {
+      const runClr = pisteEdges.clearance(x, z);
+      const renderedCrown = getTreeCrownRadius(spId, variantIdx, scaleXZ);
+      if (runClr < renderedCrown * 0.62) {
+        if (minDistToNet) {
+          const maxSafeXZ = (runClr - 0.20) / Math.max(0.5, getTreeCrownRadius(spId, variantIdx, 1.0) * 0.62);
+          if (maxSafeXZ >= 0.34 && h2 < 0.50) {
+            const shrunkXZ = Math.min(scaleXZ, maxSafeXZ * (0.82 + 0.14 * h3));
+            const ratio = shrunkXZ / Math.max(0.05, scaleXZ);
+            scaleXZ = shrunkXZ;
+            scaleY = Math.max(0.35, scaleY * Math.min(1.0, ratio * 1.1));
+          } else {
+            return false;
+          }
+        }
+      }
     }
 
     // Natural slight trunk lean (subtle downhill creep on steep slopes + random wind lean)
@@ -562,7 +707,7 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
     rawLX[idx] = leanX;
     rawLZ[idx] = leanZ;
     rawSp[idx] = spI;
-    rawVar[idx] = Math.floor(h4 * 4) & 3;
+    rawVar[idx] = variantIdx;
     rawSnow[idx] = Math.round(snowF * 255);
     rawTint[idx] = Math.round(h3 * 255);
     rawEdge[idx] = isEdgeWall && scaleY > 0.62 ? 1 : 0;
@@ -674,11 +819,17 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
     const frontPerStep = mobilePerf ? 2 : 3;
     const midPerStep = mobilePerf ? 2 : 3;
     const backPerStep = mobilePerf ? 1 : 2;
-    const bands = [
-      { minOff: 1.15, maxOff: 3.9, perStep: frontPerStep, minGap: mobilePerf ? 3.3 : 2.55, edgeFlag: true },
-      { minOff: 3.9,  maxOff: 9.2, perStep: midPerStep,   minGap: mobilePerf ? 3.8 : 2.75, edgeFlag: true },
-      { minOff: 9.2,  maxOff: 16.5, perStep: backPerStep, minGap: mobilePerf ? 4.4 : 3.10, edgeFlag: false },
-    ] as const;
+    const bands = minDistToNet
+      ? ([
+          { minOff: 1.5, maxOff: 5.8, perStep: frontPerStep, minGap: mobilePerf ? 3.3 : 2.55, edgeFlag: true },
+          { minOff: 5.2, maxOff: 11.4, perStep: midPerStep, minGap: mobilePerf ? 3.8 : 2.75, edgeFlag: true },
+          { minOff: 10.8, maxOff: 18.5, perStep: backPerStep, minGap: mobilePerf ? 4.4 : 3.10, edgeFlag: false },
+        ] as const)
+      : ([
+          { minOff: 1.15, maxOff: 3.9, perStep: frontPerStep, minGap: mobilePerf ? 3.3 : 2.55, edgeFlag: true },
+          { minOff: 3.9, maxOff: 9.2, perStep: midPerStep, minGap: mobilePerf ? 3.8 : 2.75, edgeFlag: true },
+          { minOff: 9.2, maxOff: 16.5, perStep: backPerStep, minGap: mobilePerf ? 4.4 : 3.10, edgeFlag: false },
+        ] as const);
 
     for (let ti = 0; ti < trails.length; ti++) {
       const samples = pisteEdges.samples(trails[ti].id);

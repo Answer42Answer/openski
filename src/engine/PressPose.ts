@@ -1,9 +1,13 @@
 import * as THREE from 'three';
+import { VerticalTravel } from './VerticalTravel';
+import { softCeiling } from './EdgeContact';
 import { BoardLeg } from './BoardLeg';
 import { BoardBindings, DeckFlex, type DeckSample } from './DeckFlex';
 import type { AnimInput } from './SkiCharacterRig';
 
 interface Legs {
+  poleL?: THREE.Object3D;
+  poleR?: THREE.Object3D;
   stanceGroup: THREE.Group;
   bodyYawGroup: THREE.Group;
   bones: Record<string,THREE.Bone>;
@@ -17,6 +21,7 @@ export class PressPose {
   readonly bindings = new BoardBindings();
   readonly patch = new THREE.Vector3();
   private readonly ik = new BoardLeg();
+  private readonly suspension = new VerticalTravel();
   private readonly vertical = new THREE.Vector3(0,1,0);
   private readonly a = new THREE.Vector3();
   private readonly b = new THREE.Vector3();
@@ -26,6 +31,7 @@ export class PressPose {
   private readonly inverse = new THREE.Matrix4();
   private loaded = this.board;
   private contactZ = 0;
+  private chatter = 0;
   private pivot = 0;
   private upperBody = 0;
   active = false;
@@ -61,16 +67,22 @@ export class PressPose {
     const carve = inp.airborne || inp.grinding || inp.wipedOut ? 0 :
       Math.min(1, Math.abs(edge) * inp.speedMs / 12);
     const press = (inp.butterVariant ?? 0) < 2;
+    // Fold the high-frequency buzz down to the shovel's first visible
+    // mode. Integrate phase so changing speed doesn't jump the tips.
+    const speed=THREE.MathUtils.smoothstep(inp.speedMs,1,23);
+    this.chatter=(this.chatter+inp.dt*(44+31*speed+7*Math.abs(edge)))%(2*Math.PI);
+    const ripple=active ? 0 : (inp.frame?.corduroy??0)*speed*(.014+.007*Math.abs(edge));
+    const buzz=ripple*Math.sin(this.chatter);
     if (board) {
       this.loaded = this.board;
-      this.board.set(weight, tail, carve, inp.butterVariant === 2 ? 1.08 : 1, press);
+      this.board.set(weight, tail, carve, inp.butterVariant === 2 ? 1.08 : 1, press,buzz);
       this.bindings.update(this.board);
     } else {
       // Transfer pressure onto the supporting ski, particularly in a scissor.
       const share = dir * (inp.butterVariant === 2 ? .19 : .021);
       this.loaded = dir > 0 ? this.left : this.right;
-      this.left.set(weight, tail, carve*(1-.5*edge), 1+share, press);
-      this.right.set(weight, tail, carve*(1+.5*edge), 1-share, press);
+      this.left.set(weight, tail, carve*(1-.5*edge), 1+share, press,buzz);
+      this.right.set(weight, tail, carve*(1+.5*edge), 1-share, press,ripple*Math.sin(this.chatter+1.16));
     }
     this.contactZ = (tail ? 1 : -1)*.53*(b?.contactEnd ?? 1);
     return this.upperBody;
@@ -158,6 +170,31 @@ export class PressPose {
     shift.y += (midY+height-hip.y)*w - .055*this.absorb;
     shift.z += (midZ+(scissor ? -.16 : tail ? .26 : -.24)-hip.z)*w;
     this.solve(rig,0);
+  }
+
+  // Solve a small additional suspension stroke after settling the rails.
+  // Both boots stay fixed, including their pitch on the loaded deck.
+  cushion(rig: Legs, inp: AnimInput, dt: number, reset: boolean) {
+    const {frame}=inp, b=rig.bones;
+    if(!frame || !b.Head)return;
+    const y=b.Head.getWorldPosition(this.joint).y;
+    const release=reset || inp.grinding || inp.wipedOut || this.upperBody>0 || (inp.airborne && !frame.coastingAir);
+    const rate=frame.terrainContact ? 16.8 : 9.45;
+    const offset=this.suspension.follow(y,dt,rate,THREE.MathUtils.smoothstep(frame.absorption,0,.4),release)-y;
+    if(Math.abs(offset)<=.0001)return;
+    b.LeftFoot.updateWorldMatrix(true,false);
+    b.RightFoot.updateWorldMatrix(true,false);
+    const up=rig.stanceGroup.matrixWorld.elements[5];
+    const dy=softCeiling(-softCeiling(-offset/Math.max(.6,up),.45,.028),.155,.026);
+    const body=rig.bodyYawGroup.position;
+    this.a.copy(body);
+    this.b.copy(body);
+    const before=body.y;
+    body.y+=dy;
+    this.solve(rig,0);
+    const lift=body.y-before;
+    if(rig.poleL)rig.poleL.position.y+=lift;
+    if(rig.poleR)rig.poleR.position.y+=lift;
   }
 
   private solve(rig: Legs, duck: number) {

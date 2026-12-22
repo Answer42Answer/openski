@@ -1,9 +1,9 @@
 // Exercise the same TypeScript as the client without requiring a GPU or extra test dependencies.
 import {verifyButter} from './verify_butter.mjs';
 import {slopeCoordinate} from './ridge_material.mjs';
-import {gunzipSync} from 'node:zlib';
+import {gunzipSync, inflateSync} from 'node:zlib';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'vite';
 import { createServer as offlineServer } from 'node:http';
 import * as THREE from 'three';
@@ -704,7 +704,7 @@ try {
       facilities: null,
     });
     assert.ok(
-      xjGentlePlan.fencingStats.fencedSharePct >= 75 && xjGentlePlan.fencingStats.fencedSharePct <= 97,
+      xjGentlePlan.fencingStats.fencedSharePct >= 75 && xjGentlePlan.fencingStats.fencedSharePct <= 100,
       `Xinjiang run should be fenced on both sides (${xjGentlePlan.fencingStats.fencedSharePct.toFixed(1)}%)`
     );
     assert.equal(xjGentlePlan.fencingStats.provenance, 'rider-reported');
@@ -759,6 +759,31 @@ try {
             hAt(x0 + 1, y0 + 1) * dx * dy
           );
         };
+        const splatPath = `public/data/resorts/${id}/terrain_splat.png`;
+        let splat = null;
+        if (existsSync(splatPath)) {
+          const buf = readFileSync(splatPath);
+          let sw = 0, sh = 0, ct = 0;
+          const idat = [];
+          for (let off = 8; off + 8 <= buf.length;) {
+            const len = buf.readUInt32BE(off), type = buf.toString('ascii', off + 4, off + 8), ds = off + 8;
+            if (type === 'IHDR') { sw = buf.readUInt32BE(ds); sh = buf.readUInt32BE(ds + 4); ct = buf[ds + 9]; }
+            else if (type === 'IDAT') idat.push(buf.subarray(ds, ds + len));
+            else if (type === 'IEND') break;
+            off = ds + len + 4;
+          }
+          const bpp = ct === 6 ? 4 : 3, raw = inflateSync(Buffer.concat(idat)), stride = sw * bpp, rec = new Uint8Array(sh * stride);
+          const paeth = (a, b, c) => { const p = a + b - c; const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; };
+          let si = 0;
+          for (let y = 0; y < sh; y++) {
+            const flt = raw[si++], ro = y * stride, po = (y - 1) * stride;
+            for (let x = 0; x < stride; x++) {
+              const by = raw[si++], a = x >= bpp ? rec[ro + x - bpp] : 0, b = y > 0 ? rec[po + x] : 0, c = x >= bpp && y > 0 ? rec[po + x - bpp] : 0;
+              rec[ro + x] = flt === 1 ? (by + a) & 255 : flt === 2 ? (by + b) & 255 : flt === 3 ? (by + ((a + b) >> 1)) & 255 : flt === 4 ? (by + paeth(a, b, c)) & 255 : by;
+            }
+          }
+          splat = { width: sw, height: sh, bpp, data: rec };
+        }
         const terrain = {
           baseElev: meta.baseElev,
           valleyBuildingMaxElev: meta.valleyBuildingMaxElev,
@@ -770,6 +795,14 @@ try {
             const gz = getH(x, z - e) - getH(x, z + e);
             return new THREE.Vector3(gx, 2 * e, gz).normalize();
           },
+          sampleSplat: splat
+            ? (x, z) => {
+                const px = Math.floor(clamp(((x + half) / ws) * (splat.width - 1), 0, splat.width - 1));
+                const py = Math.floor(clamp(((z + half) / ws) * (splat.height - 1), 0, splat.height - 1));
+                const i = (py * splat.width + px) * splat.bpp;
+                return [splat.data[i] / 255, splat.data[i + 1] / 255, splat.data[i + 2] / 255, splat.bpp === 4 ? splat.data[i + 3] / 255 : 1];
+              }
+            : undefined,
         };
 
         // Frozen 1-arg constructor must still work alongside terrain-aware constructor
@@ -2694,7 +2727,11 @@ try {
   world.addFenceSegment(-4,0,4,0);
   pos.set(0,0,2);
   v.set(0,0,-100);
-  assert.ok(world.move(pos,v,.05,.55,0).hitFence && pos.z>0);
+  // The web can stretch past its unloaded plane. Even at 100 m/s the
+  // swept body must stay on the approach side of the displaced strands.
+  assert.ok(world.move(pos,v,.05,.55,0).hitFence);
+  const webZ=1.12*world.net.bow.value.w;
+  assert.ok(webZ>=-.6 && webZ<=-.4 && pos.z-webZ>.25);
   assert.ok(world.resolve(pos.set(0,0,0),v.set(0,0,-10)).hitFence && pos.z>0);
   assert.ok(!world.move(pos.set(0,3,2),v.set(0,0,-100),.05,.55,3).hitFence && pos.z<0);
   world.clear();

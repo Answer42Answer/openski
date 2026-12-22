@@ -78,7 +78,13 @@ export class RidingSurface {
     const h=cubic(z*.5-j,this.row(i,j-1,u,lift),this.row(i,j,u,lift),
       this.row(i,j+1,u,lift),this.row(i,j+2,u,lift));
     // Sculpted features are evaluated analytically AFTER filtering.
-    const park=this.prepared(x,z);
+    // A bank mask is sampled on half-metre voxels. Blend its outer
+    // shoulder across the same two-metre footprint as the deck so a
+    // skier leaving a roller doesn't take off a second time on its seam.
+    const banks=g.cover.banks;
+    const park=banks.clear(x,z,1.55) ? 0 :
+      .36*this.prepared(x,z)+.16*(this.prepared(x-1.55,z)+this.prepared(x+1.55,z)
+        +this.prepared(x,z-1.55)+this.prepared(x,z+1.55));
     const y=g.getPreparedHeight(x,z,park ? MathUtils.lerp(h,g.getBaseHeight(x,z),park) : h);
     return g.aprons ? g.aprons.height(x,z,y) : y;
   }

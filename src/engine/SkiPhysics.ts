@@ -1,4 +1,5 @@
 import { RidingSurface } from './RidingSurface';
+import { SnowSupport } from './SnowSupport';
 import { approachDrag, kickerPop, hillLift } from './Takeoff';
 import { CarveModel, G, SteeringSamples } from './CarveModel';
 import { FallMotion } from './FallMotion';
@@ -37,6 +38,11 @@ export class SkiPhysics {
   public headingRad = 0;
   public edgeAngle = 0;
   public airborne = false;
+  // A passive breakover carries momentum without initiating a trick.
+  coastingAir = false;
+  private readonly support = new SnowSupport();
+  get absorption() { return this.support.absorption; }
+  get terrainContact() { return this.support.terrainContact; }
   public airTime = 0;
   public landingImpact = 0;
   public style: RideStyle = 'snowboard';
@@ -359,7 +365,7 @@ export class SkiPhysics {
     this.fall.start(impact, this.edgeAngle || this.airFlipPitch);
     this.wipedOut = true;
     this.wipeoutTime = this.airHeight = this.ollieCharge = 0;
-    this.airborne = this.halfpipeAir = false;
+    this.coastingAir = this.airborne = this.halfpipeAir = false;
     this.butter.reset();
     this.resetTrickAirState();
     this.carve.reset();
@@ -368,11 +374,12 @@ export class SkiPhysics {
   }
 
   private resetMotion() {
+    this.support.reset();
     this.accumulator = 0;
     this.steering.reset();
     this.collisions.net.reset();
     this.edgeAngle = 0;
-    this.airborne = false;
+    this.coastingAir = this.airborne = false;
     this.airTime = 0;
     this.landingImpact = 0;
     this.grinding = false;
@@ -437,6 +444,7 @@ export class SkiPhysics {
   }
 
   private tick(safeDt: number, input: ControlInput, analogS: number) {
+    this.support.begin();
     this.surface.update(Math.hypot(this.vel.x,this.vel.z),safeDt);
     this.lastSlopeChangeRate=0;
     this.landingImpact = Math.max(0, this.landingImpact - safeDt * 3.8);
@@ -667,7 +675,7 @@ export class SkiPhysics {
     const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
     const pow = this.powderDepth;
     const wall = hpState && hpState.inPipe && hpState.wallEnv > .25;
-    if (wall || this.airborne) {
+    if (wall || (this.airborne && !this.coastingAir)) {
       this.carve.reset();
       this.edgeAngle += (-steer-this.edgeAngle)*(1-Math.exp(-safeDt*5));
       if (!this.airborne) {
@@ -694,7 +702,7 @@ export class SkiPhysics {
       } else {
         this.grabbing = false;
       }
-    } else if (this.airborne) {
+    } else if (this.airborne && !this.coastingAir) {
       // AAA DECOUPLED AERIAL TRICK CONTROLS:
       // Three.js right-handed +X right, +Y up, -Z forward:
       //   Negative X rotation (-dFlip) = Head dives FORWARD over toes -> TRUE FRONTFLIP (前空翻)!
@@ -870,6 +878,11 @@ export class SkiPhysics {
         this.vel.y = lipInfo.kicker && lipInfo.onLip
           ? kickerPop(this.surface,lipInfo.kicker,this.pos,this.vel,terrainSlopeVy,triggerJumpPower,safeDt)
           : terrainSlopeVy + triggerJumpPower;
+      } else if (!inHalfpipeNow && !butter.active && horizSpeed>3 &&
+                 this.support.release(this.surface,this.pos,this.vel,nextGroundH,safeDt,this.park.kickers)) {
+        this.coastingAir = this.airborne = true;
+        this.airTime = safeDt;
+        this.airStartY = this.pos.y;
       } else if (lipInfo.onLip && lipInfo.kicker && horizSpeed > 7.2) {
         const k = lipInfo.kicker;
         const along = (this.pos.x-k.cx)*k.fx + (this.pos.z-k.cz)*k.fz;
@@ -883,11 +896,6 @@ export class SkiPhysics {
         } else {
           this.vel.y = terrainSlopeVy;
         }
-      } else if (this.vel.y > 0 && this.vel.y - terrainSlopeVy > 4.2 && horizSpeed > 15.5) {
-        this.airborne = true;
-        this.airTime = 0;
-        this.airStartY = this.pos.y;
-        this.resetTrickAirState();
       } else {
         this.vel.y = terrainSlopeVy;
       }
@@ -918,7 +926,7 @@ export class SkiPhysics {
       }
 
       // Check Magnetic Slopestyle Rail / Funbox Grind Catch!
-      if (this.railCooldown <= 0 && this.airTime > 0.08) {
+      if (!this.coastingAir && this.railCooldown <= 0 && this.airTime > 0.08) {
         const catchRail = this.park.checkRailGrind(this.pos, this.vel.y);
         if (catchRail) {
           this.grinding = true;
@@ -934,10 +942,13 @@ export class SkiPhysics {
     }
 
     // Integrate motion
+    const prevY = this.pos.y;
     const prevX = this.pos.x;
     const prevZ = this.pos.z;
     const airH = this.airborne ? Math.max(0,this.pos.y-groundH) : butter.hop;
     const colRes = this.collisions.move(this.pos,this.vel,safeDt,.55,airH);
+    const bump=this.coastingAir || (!!this.terrain.cover && this.surface.prepared(prevX,prevZ)>0);
+    this.support.absorb(bump,colRes.hitFence || colRes.hitSolid,safeDt);
     if (colRes.hitSolid && colRes.impactSpeed > 17.5 && !this.autoCruise) {
       // High-speed direct tree/pylon crash -> Steep wipeout!
       this.startFall(colRes.impactSpeed);
@@ -988,7 +999,17 @@ export class SkiPhysics {
 
     const newGroundH = this.surface.getHeight(this.pos.x, this.pos.z);
     this.airHeight = Math.max(0, this.pos.y - newGroundH);
-    if (this.airborne) {
+    if (this.coastingAir) {
+      if (this.pos.y <= newGroundH) {
+        const n = this.surface.getNormal(this.pos.x,this.pos.z,this.normalTmp,.75);
+        const impact = Math.max(0,-this.vel.dot(n));
+        this.vel.y = -(this.vel.x*n.x+this.vel.z*n.z)/Math.max(.3,n.y);
+        this.pos.y = newGroundH;
+        this.coastingAir = this.airborne = false;
+        this.airTime = 0;
+        this.landingImpact = .68*THREE.MathUtils.smoothstep(impact,1,9);
+      }
+    } else if (this.airborne) {
       if (this.pos.y <= newGroundH) {
         const wasHalfpipeAir = this.halfpipeAir;
         this.pos.y = newGroundH;
@@ -1105,8 +1126,9 @@ export class SkiPhysics {
     } else {
       // A short, snow-relative pop stays in the ground trick controller.
       // It has collision clearance but cannot also trigger an aerial grab.
-      this.airHeight = butter.hop;
-      this.pos.y = newGroundH + butter.hop;
+      const stable = !butter.active && !inHalfpipeNow && !this.wipedOut && !colRes.hitSolid && !colRes.hitFence;
+      this.airHeight = this.support.settle(this.vel,prevY,newGroundH,safeDt,stable,butter.hop);
+      this.pos.y = newGroundH + this.airHeight;
       // Rhythmic Pure-Alpine S-Turn Carving Flow System ("完美换刃 PERFECT CARVE ×N")!
       if (!this.grinding && !this.wipedOut && onPiste && this.carve.linking && horizSpeed > 11.8 && braking < 0.08 && Math.abs(this.edgeAngle) > 0.46) {
         const sign = this.edgeAngle > 0 ? 1 : -1;
@@ -1202,7 +1224,7 @@ export class SkiPhysics {
     } else if (this.jumpFlightHill && this.airborne) {
       liveTrickText = `K${this.jumpFlightHill.kPoint} 空中滑翔 · ${this.jumpFlightDistM.toFixed(1)}M`;
       liveTrickPoints = Math.round(this.jumpFlightDistM * 28);
-    } else if (this.airborne && this.airTime > 0.15) {
+    } else if (this.airborne && !this.coastingAir && this.airTime > 0.15) {
       if (this.airTotalFlipDeg > 110) liveTrickText = this.airFlipSignedDeg < 0 ? '前空翻 FRONTFLIP' : '后空翻 BACKFLIP';
       if (this.airTotalSpinDeg > 100) liveTrickText += (liveTrickText ? ' + ' : '') + Math.round(this.airTotalSpinDeg / 90) * 90 + '°';
       if (this.grabbing) liveTrickText += (liveTrickText ? ' + ' : '') + this.getGrabName();

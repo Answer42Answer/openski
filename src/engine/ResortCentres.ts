@@ -134,7 +134,7 @@ export class ResortCentres {
       g.add(mesh);
       return mesh;
     };
-    const surface=(u:number,t:number)=>this.terrain.getHeight(x+u*Math.cos(yaw)+t*Math.sin(yaw),
+    const surface=(u:number,t:number)=>this.terrain.getBaseHeight(x+u*Math.cos(yaw)+t*Math.sin(yaw),
       z-u*Math.sin(yaw)+t*Math.cos(yaw))-y;
     const trim=chalet?'timberDark':'steelDark';
     const glass=hall||use==='terrace'?'glassTeal':'glassWarm';

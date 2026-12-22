@@ -18,6 +18,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer as offlineServer } from 'node:http';
 import path from 'node:path';
 import { gunzipSync, inflateSync } from 'node:zlib';
+import * as THREE from 'three';
 import { createServer } from 'vite';
 
 const VALID_REASONS = new Set([
@@ -215,28 +216,39 @@ function loadResortTerrain(resortDir) {
   const half = ws * 0.5;
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
+  const getHeight = (x, z) => {
+    const u = clamp(((x + half) / ws) * (gs - 1), 0, gs - 1.001);
+    const v = clamp(((z + half) / ws) * (gs - 1), 0, gs - 1.001);
+    const x0 = Math.floor(u);
+    const y0 = Math.floor(v);
+    const dx = u - x0;
+    const dy = v - y0;
+    const r0 = y0 * gs;
+    const r1 = (y0 + 1) * gs;
+    return (
+      heights[r0 + x0] * (1 - dx) * (1 - dy) +
+      heights[r0 + x0 + 1] * dx * (1 - dy) +
+      heights[r1 + x0] * (1 - dx) * dy +
+      heights[r1 + x0 + 1] * dx * dy
+    );
+  };
+
   return {
     meta,
     baseElev: meta.baseElev,
     valleyBuildingMaxElev: meta.valleyBuildingMaxElev,
     originLat: meta.originLat,
     originLon: meta.originLon,
-    getHeight(x, z) {
-      const u = clamp(((x + half) / ws) * (gs - 1), 0, gs - 1.001);
-      const v = clamp(((z + half) / ws) * (gs - 1), 0, gs - 1.001);
-      const x0 = Math.floor(u);
-      const y0 = Math.floor(v);
-      const dx = u - x0;
-      const dy = v - y0;
-      const r0 = y0 * gs;
-      const r1 = (y0 + 1) * gs;
-      return (
-        heights[r0 + x0] * (1 - dx) * (1 - dy) +
-        heights[r0 + x0 + 1] * dx * (1 - dy) +
-        heights[r1 + x0] * (1 - dx) * dy +
-        heights[r1 + x0 + 1] * dx * dy
-      );
+    getHeight,
+    getBaseHeight: getHeight,
+    getNormal(x, z, out = new THREE.Vector3(), eps = 3.0) {
+      const hL = getHeight(x - eps, z);
+      const hR = getHeight(x + eps, z);
+      const hU = getHeight(x, z - eps);
+      const hD = getHeight(x, z + eps);
+      return out.set(hL - hR, 2 * eps, hU - hD).normalize();
     },
+    winterCover: wcData ? { data: wcData, width: wcSize, height: wcSize } : null,
     sampleSplat: splat
       ? (x, z) => {
           const px = Math.floor(clamp(((x + half) / ws) * (splat.width - 1), 0, splat.width - 1));
@@ -383,7 +395,12 @@ const server = await createServer({
 
 try {
   const { PisteEdges } = await server.ssrLoadModule('/src/engine/PisteEdges.ts');
-  const { planResortFacilities } = await server.ssrLoadModule('/src/engine/FacilityRules.ts');
+  const { isGroomedRun, isSelfSwitchbackOverlap, measureNetEndFlare, planResortFacilities } = await server.ssrLoadModule('/src/engine/FacilityRules.ts');
+  const { generateForestPlacement } = await server.ssrLoadModule('/src/engine/ForestPlacement.ts');
+  const { CollisionWorld } = await server.ssrLoadModule('/src/engine/CollisionWorld.ts');
+  const { Footprint } = await server.ssrLoadModule('/src/engine/Footprint.ts');
+  const { fitSupports, spaceStations } = await server.ssrLoadModule('/src/engine/LiftSupports.ts');
+  const { getTreeCrownRadius } = await server.ssrLoadModule('/src/engine/TreeSpecies.ts');
 
   const failures = [...validateFencingProfilesData()];
   const resortsRoot = path.resolve('public/data/resorts');
@@ -489,10 +506,144 @@ try {
     let maxBNetOff = -Infinity;
     let overlapIssues = 0;
     let specIssues = 0;
+    let unFlaredEndCount = 0;
+    let aNetHeavyIssues = 0;
+    let obstacleClipCount = 0;
+    const unFlaredExamples = [];
+
+    // Reconstruct lift portals, boxes, and carpet endpoints for real-opening and end-anchor checks
+    const spacedLifts = spaceStations(rd.lifts);
+    const valBoxes = [];
+    const valLiftPortals = [];
+    const valCarpetEnds = [];
+    for (const lf of spacedLifts) {
+      if (lf.type === 'magic_carpet') {
+        if (lf.pylons.length >= 2) {
+          valCarpetEnds.push({ x: lf.pylons[0][0], z: lf.pylons[0][2] }, { x: lf.pylons[lf.pylons.length - 1][0], z: lf.pylons[lf.pylons.length - 1][2] });
+        }
+        continue;
+      }
+      if (lf.pylons.length < 2) continue;
+      const isG = lf.type === 'gondola';
+      const sc = isG ? 1.0 : 0.82;
+      const pyls = fitSupports(lf, terrain, isG ? 3.3 : 2.7, isG ? 14.0 : 12.2);
+      if (pyls.length < 2) continue;
+      const p0 = pyls[0], p1 = pyls[1], pp = pyls[pyls.length - 2], pl = pyls[pyls.length - 1];
+      const bYaw = Math.atan2(p1[0] - p0[0], p1[2] - p0[2]);
+      const tYaw = Math.atan2(pl[0] - pp[0], pl[2] - pp[2]) + Math.PI;
+      valLiftPortals.push({ baseX: p0[0], baseZ: p0[2], baseYaw: bYaw, scale: sc, topX: pl[0], topZ: pl[2], topYaw: tYaw });
+      valBoxes.push(new Footprint(`st-${lf.id}-b`, p0[0], p0[2], bYaw, 6.73 * sc, 10.4 * sc, p0[1] + 12));
+      valBoxes.push(new Footprint(`st-${lf.id}-t`, pl[0], pl[2], tYaw, 6.73 * sc, 10.4 * sc, pl[1] + 12));
+    }
+    for (const [wid, ring] of Object.entries(rd.footprints ?? {})) {
+      if (!ring || ring.length < 3) continue;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [rx, rz] of ring) { if (rx < minX) minX = rx; if (rx > maxX) maxX = rx; if (rz < minZ) minZ = rz; if (rz > maxZ) maxZ = rz; }
+      const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
+      if (edges.clearance(cx, cz) > 2.0) valBoxes.push(new Footprint(`fp-${wid}`, cx, cz, 0, (maxX - minX) * 0.5, (maxZ - minZ) * 0.5, Infinity));
+    }
+    for (const lm of rd.landmarks ?? []) {
+      if (lm.kind === 'city' || lm.kind === 'peak' || lm.kind === 'ski_jump') continue;
+      const hw = lm.kind === 'base_lodge' ? 21.5 : lm.kind === 'summit_lodge' ? 15.0 : 8.0;
+      const hd = lm.kind === 'base_lodge' ? 11.0 : lm.kind === 'summit_lodge' ? 8.0 : 7.0;
+      const lx = lm.kind === 'summit_lodge' ? lm.pos[0] - 8.5 : lm.pos[0];
+      const lz = lm.kind === 'summit_lodge' ? lm.pos[2] - 26.0 : lm.pos[2];
+      if (edges.clearance(lx, lz) > Math.max(hw, hd) + 2.0) valBoxes.push(new Footprint(`lm-${lm.id}`, lx, lz, 0, hw, hd, Infinity));
+    }
+    const maxBldgElevVal = terrain.valleyBuildingMaxElev ?? 985;
+    for (let ci = 0; ci < (city.buildings?.length ?? 0); ci++) {
+      const [cx, cy, cz, bw, , bd, ang] = city.buildings[ci];
+      if (cy + (terrain.baseElev ?? 0) > maxBldgElevVal) continue;
+      if (edges.clearance(cx, cz) < Math.max(bw, bd) * 0.5 + 8.0) continue;
+      valBoxes.push(new Footprint(`city-${ci}`, cx, cz, -ang, bw * 0.5, bd * 0.5, Infinity));
+    }
+    const inValBox = (x, z, margin) => valBoxes.some((b) => b.contains(x, z, b.owner === 'jilin-lookout' ? Math.max(margin, 22) : margin));
+    const inValLiftAccess = (x, z) => {
+      for (const lp of valLiftPortals) {
+        const rad = 16.5 * lp.scale;
+        const bx = lp.baseX - Math.sin(lp.baseYaw) * 11.5 * lp.scale;
+        const bz = lp.baseZ - Math.cos(lp.baseYaw) * 11.5 * lp.scale;
+        if ((x - bx) ** 2 + (z - bz) ** 2 < rad * rad) return true;
+        const tx = lp.topX - Math.sin(lp.topYaw) * 10.5 * lp.scale;
+        const tz = lp.topZ - Math.cos(lp.topYaw) * 10.5 * lp.scale;
+        if ((x - tx) ** 2 + (z - tz) ** 2 < rad * rad) return true;
+      }
+      for (const ce of valCarpetEnds) {
+        if ((x - ce.x) ** 2 + (z - ce.z) ** 2 < 8.5 * 8.5) return true;
+      }
+      return false;
+    };
+
+    // Build spatial hash of all net segments for obstacle & tree-crown checks
+    const netSegGrid = new Map();
+    const registerNetSeg = (ax, az, bx, bz) => {
+      const minX = Math.floor(Math.min(ax, bx) / 16) - 1;
+      const maxX = Math.floor(Math.max(ax, bx) / 16) + 1;
+      const minZ = Math.floor(Math.min(az, bz) / 16) - 1;
+      const maxZ = Math.floor(Math.max(az, bz) / 16) + 1;
+      const dx = bx - ax, dz = bz - az, len2 = Math.max(1e-6, dx * dx + dz * dz);
+      const seg = { ax, az, dx, dz, len2 };
+      for (let cx = minX; cx <= maxX; cx++) {
+        for (let cz = minZ; cz <= maxZ; cz++) {
+          const k = (cx + 16384) * 32768 + (cz + 16384);
+          let arr = netSegGrid.get(k);
+          if (!arr) { arr = []; netSegGrid.set(k, arr); }
+          arr.push(seg);
+        }
+      }
+    };
+    const minDistToAnyNet = (x, z) => {
+      const list = netSegGrid.get((Math.floor(x / 16) + 16384) * 32768 + (Math.floor(z / 16) + 16384));
+      if (!list) return Infinity;
+      let best = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        const u = Math.max(0, Math.min(1, ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.len2));
+        const d2 = (x - (s.ax + s.dx * u)) ** 2 + (z - (s.az + s.dz * u)) ** 2;
+        if (d2 < best) best = d2;
+      }
+      return best < Infinity ? Math.sqrt(best) : Infinity;
+    };
 
     for (const net of plan.nets) {
       if (!VALID_REASONS.has(net.reason)) {
         failures.push(`${id}: net on ${net.trailId} invalid reason '${net.reason}'`);
+      }
+
+      // Check both open-slope ends of every B-net span for an intentional outward flare!
+      if (net.sections.length > 0) {
+        const firstPts = net.sections[0].points;
+        const lastPts = net.sections[net.sections.length - 1].points;
+        const tipStart = firstPts[0];
+        const tipEnd = lastPts[lastPts.length - 1];
+        const joinsAdjacentNet = (tip) =>
+          plan.nets.some((other) => {
+            if (other === net || other.trailId !== net.trailId || other.side !== net.side || other.sections.length === 0) return false;
+            const oFirst = other.sections[0].points[0];
+            const oLastSec = other.sections[other.sections.length - 1];
+            const oLast = oLastSec.points[oLastSec.points.length - 1];
+            return Math.hypot(tip.x - oFirst.x, tip.z - oFirst.z) < 3.5 || Math.hypot(tip.x - oLast.x, tip.z - oLast.z) < 3.5;
+          });
+        const hasGatePoleNear = (tip) =>
+          plan.edgePoles.some((ep) => Math.hypot(ep.x - tip.x, ep.z - tip.z) < 1.25);
+        const checkOpenEnd = (pts, isStart, tip) => {
+          if (inValBox(tip.x, tip.z, 2.2) || joinsAdjacentNet(tip)) return;
+          const fl = measureNetEndFlare(pts, isStart);
+          if (fl.outwardShiftM >= 0.42 && fl.flareAngleDeg >= 6.0) return;
+          // If the tip is hemmed in on its hazard side by an adjacent merging/parallel run
+          // (narrow run divider where swinging outward would enter the neighboring run!),
+          // it must terminate intentionally with a gate edge pole.
+          const hazClr = edges.clearance(tip.x + tip.hx * 1.4, tip.z + tip.hz * 1.4);
+          if (hazClr < 0.35 && hasGatePoleNear(tip)) return;
+          unFlaredEndCount++;
+          if (unFlaredExamples.length < 4) {
+            unFlaredExamples.push(
+              `${net.trailName}(${net.side < 0 ? 'L' : 'R'}) ${isStart ? 'start' : 'end'} shift=${fl.outwardShiftM.toFixed(2)}m ang=${fl.flareAngleDeg.toFixed(1)}° hazClr=${hazClr.toFixed(2)}m`
+            );
+          }
+        };
+        checkOpenEnd(firstPts, true, tipStart);
+        checkOpenEnd(lastPts, false, tipEnd);
       }
 
       for (let si = 0; si < net.sections.length; si++) {
@@ -547,14 +698,18 @@ try {
             const bay = Math.hypot(p.x - q.x, p.z - q.z);
             if (bay < 1.4 || bay > 2.3) specIssues++;
             checkSegment('b-net', q.x, q.z, p.x, p.z);
+            registerNetSeg(q.x, q.z, p.x, p.z);
           }
         }
       }
 
       for (const aSec of net.secondRow) {
         if (aSec.heightM < 2.5 - 1e-4) specIssues++;
+        if (aSec.paddedPosts) aNetHeavyIssues++;
         for (let i = 0; i < aSec.points.length; i++) {
           const p = aSec.points[i];
+          const leanDeg = (Math.atan2(Math.hypot(p.leanX, p.leanZ), aSec.heightM) * 180) / Math.PI;
+          if (leanDeg > 2.5) aNetHeavyIssues++;
           checkOutside('a-net', p.x, p.z);
           checkOutside('a-post', p.poleX, p.poleZ);
           if (i > 0) {
@@ -562,6 +717,7 @@ try {
             const aBay = Math.hypot(p.x - q.x, p.z - q.z);
             if (aBay < 1.8 || aBay > 3.2) specIssues++;
             checkSegment('a-net', q.x, q.z, p.x, p.z);
+            registerNetSeg(q.x, q.z, p.x, p.z);
           }
         }
       }
@@ -576,8 +732,176 @@ try {
           if (i > 0) {
             const q = sec.points[i - 1];
             checkSegment(`c-${cn.kind}`, q.x, q.z, p.x, p.z);
+            registerNetSeg(q.x, q.z, p.x, p.z);
           }
         }
+      }
+    }
+
+    // Defect 5 check: NO net (A, B, or C) may pass through any lamp post, snow gun, or hydrant!
+    for (const lm of plan.floodlights) {
+      if (minDistToAnyNet(lm.x, lm.z) < 0.55) obstacleClipCount++;
+    }
+    for (const sg of plan.snowGuns) {
+      if (minDistToAnyNet(sg.x, sg.z) < 1.05) obstacleClipCount++;
+      if (minDistToAnyNet(sg.hydrantX, sg.hydrantZ) < 0.36) obstacleClipCount++;
+    }
+
+    // Defect 1 check: No unexplained gap > 15 m on fenced profiles (or mode='both'/'left'/'right' runs),
+    // and NO exterior steep drop-off side > 15 m left open on ANY profile!
+    let unexplainedGapCount = 0;
+    let openDropoffCount = 0;
+    const gapExamples = [];
+    const overrideMap = new Map();
+    for (const ov of facilities?.fencing?.runOverrides ?? []) {
+      const k = String(ov.trail).trim().toLowerCase();
+      for (const tr of rd.trails) {
+        if (
+          tr.id.toLowerCase() === k ||
+          tr.name.trim().toLowerCase() === k ||
+          tr.en.trim().toLowerCase() === k ||
+          (tr.osmWays && tr.osmWays.some((w) => String(w) === k || `tr_${w}` === k))
+        ) {
+          overrideMap.set(tr.id, ov);
+        }
+      }
+    }
+    for (const tr of rd.trails) {
+      if (!isGroomedRun(tr)) continue;
+      const samples = edges.samples(tr.id);
+      if (samples.length < 3) continue;
+      const totalLen = samples[samples.length - 1].dist;
+      if (totalLen < 40) continue;
+      const ov = overrideMap.get(tr.id);
+      const gateDists = (ov?.offPisteGates ?? []).map((f) => Math.max(0.08, Math.min(0.92, f)) * totalLen);
+      const endApron = totalLen >= 160 ? 4.5 : 3.0;
+
+      for (const side of [-1, 1]) {
+        const isFencedSide =
+          (plan.fencingProfile.fenceBothSidesDefault && ov?.mode !== 'none' && ov?.mode !== 'hazard-only' &&
+            !(ov?.mode === 'left' && side === 1) && !(ov?.mode === 'right' && side === -1)) ||
+          ov?.mode === 'both' ||
+          (ov?.mode === 'left' && side === -1) ||
+          (ov?.mode === 'right' && side === 1);
+
+        const sideNets = plan.nets.filter((n) => n.trailId === tr.id && n.side === side);
+        const STEP = 2.0;
+        const cnt = Math.floor(totalLen / STEP) + 1;
+        let unexpRun = 0;
+        let dropRun = 0;
+        let unexpStart = 0;
+        let dropStart = 0;
+        let prevEx = NaN;
+        let prevEz = NaN;
+
+        for (let k = 0; k < cnt; k++) {
+          const d = Math.min(totalLen, k * STEP);
+          // Interpolate edge sample at distance d (need physical 2D edge length so tight 110° inside corners
+          // measure true edge metres rather than inflated centerline arc!)
+          let lo = 0, hi = samples.length - 1;
+          while (lo + 1 < hi) { const mid = (lo + hi) >> 1; if (samples[mid].dist <= d) lo = mid; else hi = mid; }
+          const a = samples[lo], b = samples[hi];
+          const f = Math.max(0, Math.min(1, (d - a.dist) / Math.max(1e-4, b.dist - a.dist)));
+          let tx = a.tx + (b.tx - a.tx) * f, tz = a.tz + (b.tz - a.tz) * f;
+          const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+          const x = a.x + (b.x - a.x) * f, z = a.z + (b.z - a.z) * f;
+          const ew = side < 0 ? a.left + (b.left - a.left) * f : a.right + (b.right - a.right) * f;
+          const sx = -tz * side, sz = tx * side;
+          const ex = x + sx * ew, ez = z + sz * ew;
+          const physDs = Number.isFinite(prevEx) ? Math.min(STEP * 1.5, Math.hypot(ex - prevEx, ez - prevEz)) : 0;
+          prevEx = ex;
+          prevEz = ez;
+
+          const covered =
+            sideNets.some((n) => d >= n.startDist - 1.5 && d <= n.endDist + 1.5) ||
+            minDistToAnyNet(ex + sx * 1.2, ez + sz * 1.2) < 2.8;
+          if (covered) {
+            if (isFencedSide && unexpRun > 15.0) {
+              unexplainedGapCount++;
+              if (gapExamples.length < 4) gapExamples.push(`${tr.id}(${tr.name}) ${side < 0 ? 'L' : 'R'} [${Math.round(unexpStart)}-${Math.round(d)}m, phys=${Math.round(unexpRun)}m]`);
+            }
+            if (dropRun > 15.0) {
+              openDropoffCount++;
+              if (gapExamples.length < 4) gapExamples.push(`DROPOFF ${tr.id}(${tr.name}) ${side < 0 ? 'L' : 'R'} [${Math.round(dropStart)}-${Math.round(d)}m, phys=${Math.round(dropRun)}m]`);
+            }
+            unexpRun = 0;
+            dropRun = 0;
+            continue;
+          }
+          const probeX = ex + sx * 0.9, probeZ = ez + sz * 0.9;
+
+          const isRealOpening =
+            edges.clearance(ex + sx * 0.55, ez + sz * 0.55, tr.id) < 0.38 ||
+            isSelfSwitchbackOverlap(samples, d, ex + sx * 0.55, ez + sz * 0.55, 0.45, tx, tz) ||
+            d < endApron ||
+            totalLen - d < endApron ||
+            gateDists.some((gd) => Math.abs(d - gd) <= 8.0) ||
+            inValLiftAccess(probeX, probeZ) ||
+            inValBox(probeX, probeZ, 0.85);
+
+          if (isRealOpening) {
+            if (isFencedSide && unexpRun > 15.0) {
+              unexplainedGapCount++;
+              if (gapExamples.length < 4) gapExamples.push(`${tr.id}(${tr.name}) ${side < 0 ? 'L' : 'R'} [${Math.round(unexpStart)}-${Math.round(d)}m, phys=${Math.round(unexpRun)}m]`);
+            }
+            if (dropRun > 15.0) {
+              openDropoffCount++;
+              if (gapExamples.length < 4) gapExamples.push(`DROPOFF ${tr.id}(${tr.name}) ${side < 0 ? 'L' : 'R'} [${Math.round(dropStart)}-${Math.round(d)}m, phys=${Math.round(dropRun)}m]`);
+            }
+            unexpRun = 0;
+            dropRun = 0;
+          } else {
+            if (unexpRun === 0) unexpStart = d;
+            unexpRun += physDs;
+            const hEdge = terrain.getHeight(ex + sx * 0.8, ez + sz * 0.8);
+            const hOut7 = terrain.getHeight(ex + sx * 7.8, ez + sz * 7.8);
+            const dropDeg = (Math.atan2(hEdge - hOut7, 7.0) * 180) / Math.PI;
+            if (dropDeg >= 20.0) {
+              if (dropRun === 0) dropStart = d;
+              dropRun += physDs;
+            } else {
+              if (dropRun > 15.0) {
+                openDropoffCount++;
+                if (gapExamples.length < 4) gapExamples.push(`DROPOFF ${tr.id}(${tr.name}) ${side < 0 ? 'L' : 'R'} [${Math.round(dropStart)}-${Math.round(d)}m, phys=${Math.round(dropRun)}m]`);
+              }
+              dropRun = 0;
+            }
+          }
+        }
+        if (isFencedSide && unexpRun > 15.0) {
+          unexplainedGapCount++;
+          if (gapExamples.length < 4) gapExamples.push(`${tr.id}(${tr.name}) ${side < 0 ? 'L' : 'R'} [${Math.round(unexpStart)}-${Math.round(totalLen)}m, phys=${Math.round(unexpRun)}m]`);
+        }
+        if (dropRun > 15.0) {
+          openDropoffCount++;
+          if (gapExamples.length < 4) gapExamples.push(`DROPOFF ${tr.id}(${tr.name}) ${side < 0 ? 'L' : 'R'} [${Math.round(dropStart)}-${Math.round(totalLen)}m, phys=${Math.round(dropRun)}m]`);
+        }
+      }
+    }
+
+    // Defect 3 check: NO tree crown may reach ANY net line (reading net plan via generateForestPlacement)!
+    let treeCrownOnNetCount = 0;
+    if (terrain.sampleSplat && netSegGrid.size > 0) {
+      const forest = generateForestPlacement({
+        terrain,
+        pisteEdges: edges,
+        trails: rd.trails,
+        lifts: spacedLifts,
+        landmarks: rd.landmarks ?? [],
+        chaletZones: [],
+        city: { buildings: city.buildings ?? [], roads: city.roads ?? [], rivers: city.rivers ?? [] },
+        collisions: new CollisionWorld(),
+        park: { isNearFeature: () => false },
+        netPlan: plan,
+        hasJilinLandmarks: Boolean(rd.footprints?.[1363031691] || rd.footprints?.[906756831]),
+        mobilePerf: false,
+      });
+      for (let ti = 0; ti < forest.count; ti++) {
+        const dNet = minDistToAnyNet(forest.tx[ti], forest.tz[ti]);
+        if (dNet >= 16.0) continue;
+        const sp = forest.activeSpecies[forest.speciesIdx[ti]];
+        const crownR = getTreeCrownRadius(sp, forest.variantIdx[ti], forest.scaleXZ[ti]);
+        if (dNet < crownR) treeCrownOnNetCount++;
       }
     }
 
@@ -605,6 +929,23 @@ try {
     }
     if (specIssues > 0) {
       failures.push(`${id}: ${specIssues} GB/T 43701-2024 net height/gap/spacing spec issues`);
+    }
+    if (unexplainedGapCount > 0 || openDropoffCount > 0) {
+      failures.push(
+        `${id}: ${unexplainedGapCount} unexplained gap(s) >15m + ${openDropoffCount} open drop-off(s) >15m (${gapExamples.join(', ')})`
+      );
+    }
+    if (unFlaredEndCount > 0) {
+      failures.push(`${id}: ${unFlaredEndCount} net end(s) in open slope without a flare (${unFlaredExamples.join(', ')})`);
+    }
+    if (treeCrownOnNetCount > 0) {
+      failures.push(`${id}: ${treeCrownOnNetCount} tree crown(s) reaching a net line`);
+    }
+    if (obstacleClipCount > 0) {
+      failures.push(`${id}: ${obstacleClipCount} net(s) running through a lamp post, snow gun, or hydrant`);
+    }
+    if (aNetHeavyIssues > 0) {
+      failures.push(`${id}: ${aNetHeavyIssues} A-net post lean (>2.5°) or pad-behind-B-net issues`);
     }
 
     const st = plan.fencingStats;

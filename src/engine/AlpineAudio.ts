@@ -5,6 +5,7 @@
  * - Organic granular snow-crystal edge-carve, hockey-stop spray, deep powder whoosh, park rail slide & landing thump
  */
 
+import { RideSound } from './RideSound';
 import { assetUrl } from '../utils/assetUrl';
 
 export type BgmTrackId = 'sunset_dreams' | 'alpine_groove' | 'horizon_daydream' | 'sunny_slope' | 'off';
@@ -51,6 +52,7 @@ export const BGM_TRACKS: BgmTrackMeta[] = [
 
 export class AlpineAudio {
   private ctx: AudioContext | null = null;
+  private glide?: RideSound;
   private masterGain: GainNode | null = null;
   public get effectsBus() { return this.masterGain; }
   private carveGain: GainNode | null = null;
@@ -162,6 +164,7 @@ export class AlpineAudio {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.sfxMasterVolume;
       this.masterGain.connect(this.ctx.destination);
+      this.glide = new RideSound(this.ctx,this.masterGain);
 
       // Synthesize a 4-second HISS-FREE Organic Granular Snow-Crystal Buffer
       // (brownian snow body + soft ice-crystal micro-grains + subtle corduroy texture, zero harsh white-noise static!)
@@ -367,7 +370,9 @@ export class AlpineAudio {
     airborne: boolean,
     skiActive: boolean,
     offPiste = false,
-    grinding = false
+    grinding = false,
+    corduroy = 0,
+    edge = 0
   ): void {
     if (
       !this.started ||
@@ -382,7 +387,8 @@ export class AlpineAudio {
     }
     const now = this.ctx.currentTime;
 
-    // 100% SILENT SFX FLOOR when in Overview, Preview, Gondola, Airborne, or Stationary (< 3.2 km/h)!
+    this.glide?.update(skiActive?speedKmh:0,airborne||grinding?0:corduroy,edge,now);
+    // Contact layers go silent in the air and outside riding mode.
     if (!skiActive || speedKmh < 3.2) {
       this.carveGain.gain.setTargetAtTime(0.0, now, 0.06);
       this.powderGain.gain.setTargetAtTime(0.0, now, 0.06);
@@ -437,6 +443,8 @@ export class AlpineAudio {
       this.bgmEl = null;
     }
     if (this.ctx) {
+      this.glide?.dispose();
+      this.glide=undefined;
       this.ctx.close().catch(() => {});
       this.ctx = null;
     }

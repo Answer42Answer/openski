@@ -2136,7 +2136,11 @@ try {
   world.addFenceSegment(-4,0,4,0);
   pos.set(0,0,2);
   v.set(0,0,-100);
-  assert.ok(world.move(pos,v,.05,.55,0).hitFence && pos.z>0);
+  // The web can stretch past its unloaded plane. Even at 100 m/s the
+  // swept body must stay on the approach side of the displaced strands.
+  assert.ok(world.move(pos,v,.05,.55,0).hitFence);
+  const webZ=1.12*world.net.bow.value.w;
+  assert.ok(webZ>=-.6 && webZ<=-.4 && pos.z-webZ>.25);
   assert.ok(world.resolve(pos.set(0,0,0),v.set(0,0,-10)).hitFence && pos.z>0);
   assert.ok(!world.move(pos.set(0,3,2),v.set(0,0,-100),.05,.55,3).hitFence && pos.z<0);
   world.clear();

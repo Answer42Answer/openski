@@ -49,7 +49,7 @@ export class DeckFlex {
     this.tail = board ? .83 : .8836;
   }
 
-  set(load: number, tailPress: boolean, carve: number, pressure = 1, press = true) {
+  set(load: number, tailPress: boolean, carve: number, pressure = 1, press = true, vibration = 0) {
     const direction = tailPress ? -1 : 1;
     const free = pressure < 1;
     const centre = this.board ? .115 : free ? .29 : .145;
@@ -63,6 +63,10 @@ export class DeckFlex {
     this.bend.value.set(Math.sin(angle),Math.cos(angle)-1,0,0);
     this.ride.value.set(.019 * carve * (1-THREE.MathUtils.smoothstep(load,0,.5)),
       1-.90*THREE.MathUtils.smoothstep(load,0,.48));
+    // Flex only the manufactured rockers (aRocker is zero between
+    // contacts). No displacement reaches boots, body, or camera.
+    this.flex.value.w+=vibration;
+    this.ride.value.y-=vibration*.72;
     if (!this.board) {
       this.base(0,this.mount.position);
       this.mount.rotation.x = this.pitch(0);

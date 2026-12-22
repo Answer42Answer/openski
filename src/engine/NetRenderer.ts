@@ -336,17 +336,22 @@ export function buildSafetyNets(plan: ResortFacilityPlan, ctx: NetRenderContext)
         const tx = bx + leanX + nx * windBelly;
         const tz = bz + leanZ + nz * windBelly;
 
+        // A load-bearing band at chest height lets the web cup around
+        // the rider independently of the anchored foot and top rope.
         const vIdx = buf.vertCount;
-        buf.pos.push(bx, bottomY, bz, tx, topY, tz);
-        buf.norm.push(-nx, 0.06, -nz, -nx, 0.06, -nz);
-        buf.uv.push(sHere, 0, sHere, 1);
-        buf.col.push(c.r, c.g, c.b, c.r, c.g, c.b);
-        buf.spec.push(sec.heightM, sec.meshPitchM, duty, sec.heightM, sec.meshPitchM, duty);
-
-        if (j > 0 || i > 1) {
-          buf.idx.push(vIdx - 2, vIdx, vIdx - 1, vIdx - 1, vIdx, vIdx + 1);
+        for(let row=0;row<3;row++){
+          const v=row===2?1:row===1?Math.min(.68,1/sec.heightM):0;
+          buf.pos.push(bx+(tx-bx)*v,bottomY+(topY-bottomY)*v,bz+(tz-bz)*v);
+          buf.norm.push(-nx,.06,-nz);
+          buf.uv.push(sHere,v);
+          buf.col.push(c.r,c.g,c.b);
+          buf.spec.push(sec.heightM,sec.meshPitchM,duty);
+          if(row && (j>0 || i>1)){
+            const r=vIdx+row;
+            buf.idx.push(r-4,r-1,r-3,r-3,r-1,r);
+          }
         }
-        buf.vertCount += 2;
+        buf.vertCount+=3;
       }
 
       accDist += segLen;
@@ -432,6 +437,11 @@ export function buildSafetyNets(plan: ResortFacilityPlan, ctx: NetRenderContext)
       new THREE.MeshStandardMaterial({ roughness: 0.34, metalness: 0.14 })
     );
     const inst = new THREE.InstancedMesh(poleGeo, poleMat, polyPoles.length);
+    ctx.collisions.net.patch(poleMat,true);
+    if (!ctx.mobilePerf) {
+      inst.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
+      ctx.collisions.net.patch(inst.customDepthMaterial,true);
+    }
     inst.castShadow = !ctx.mobilePerf;
     inst.receiveShadow = !ctx.mobilePerf;
 

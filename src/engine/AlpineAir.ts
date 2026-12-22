@@ -1,41 +1,42 @@
 import * as THREE from 'three';
 
-// Direction and colour temperature of the solar aureole. Density and
-// ambient colour are supplied by the active resort's weather preset.
+// xyz is the solar direction. w is the horizon tint of the sky dome.
 export const alpineSun={value:new THREE.Vector4(0,1,0,0)};
+export const alpineHorizon={value:new THREE.Color()};
 
-/** Air between a camera and a point on a mountain. Both DEMs and the
- * objects planted on them use the same metric distance. One exponential
- * layer of aerosols follows the valley floor. Integrate its density along
- * the actual line of sight. This is an approximation to single scattering,
- * without multiple-scattering tables or additional texture fetches. */
+/** Single scattering for both DEMs and the objects planted on them.
+ * Heights in metres above the resort DEM minimum. The two inferred
+ * aerosol layers integrate along the sight line, including when looking
+ * down from an aircraft. No depth buffer or additional texture reads. */
 export const alpineAir=/* glsl */`
   uniform vec4 uAlpineSun;
   vec3 throughAir(vec3 radiance,vec3 world,vec3 sky,float density) {
     vec3 ray=world-cameraPosition;
     float d=length(ray);
-    if(d<82.)return radiance;
-    // Elevations are relative to the minimum DEM height at this resort.
-    // Use the analytic limit on level rays, including nearly flat valleys.
-    vec2 h=clamp(vec2(cameraPosition.y,world.y)*.00143,-.21,5.);
-    float dh=h.y-h.x;
-    float column=abs(dh)<.04?exp(-.5*(h.x+h.y)):(exp(-h.x)-exp(-h.y))/dh;
-    float depth=density*d*(.48+1.21*column)*smoothstep(82.,590.,d);
-    vec3 dir=ray/d;
-    float cosine=clamp(dot(dir,uAlpineSun.xyz),-1.,1.);
-    float forward=1./(1.+9.*(1.-cosine));
-    float daylight=smoothstep(.02,.28,sky.b);
+    if(d<45.)return radiance;
+    // Simpson quadrature over the two endpoints and the midpoint.
+    // At dawn the shallow inversion has 1/4 the scale height.
+    vec2 mass=exp2(-clamp(vec2(cameraPosition.y,world.y),-60.,5000.)*.00225);
+    float mid=sqrt(mass.x*mass.y);
+    float column=(mass.x+4.*mid+mass.y)*(1./6.);
     float warm=uAlpineSun.w;
-    // Blue skylight in shadow. At grazing solar angles finer dust
-    // scatters more warm light towards an observer looking up-sun.
-    vec3 air=mix(sky,vec3(.38,.552,.824),daylight*(.57-.47*warm));
-    air*=.88+.14*cosine*cosine;
-    air+=daylight*forward*mix(vec3(.43,.395,.29),vec3(.97,.43,.175),warm);
-    vec3 extinction=mix(vec3(.78,.96,1.21),vec3(.94,1.,1.07),min(1.,.81*column));
-    vec3 transmission=exp(-depth*extinction);
-    vec3 colour=mix(air,radiance,transmission);
-    // Dissolve only the open edge of the outer survey into the sky.
-    float horizon=smoothstep(16500.,26800.,d);
-    return mix(colour,mix(air,vec3(.65,.748,.86),daylight*.87),horizon);
+    float mist=0.;
+    if(warm>.15 && warm<.5){
+      vec2 low=mass*mass;
+      mist=(dot(low,low)+4.*mid*mid*mid*mid)*(1./6.);
+    }
+    // The near valley occupies only part of a long ray across successive
+    // ridges. Retain a thinner free-atmosphere component up to the skyline.
+    float daylight=smoothstep(.02,.28,sky.b);
+    float layers=(4.85*column+8.*mist)/(1.+d*.00017);
+    float depth=density*d*(1.14+daylight*layers)*smoothstep(45.,310.,d);
+    float cosine=clamp(dot(ray,uAlpineSun.xyz)/d,-1.,1.);
+    float forward=1./(1.+11.*(1.-cosine));
+    vec3 horizon=mix(vec3(.42,.584,.815),vec3(.69,.39,.39),warm);
+    vec3 air=mix(sky,horizon,daylight*.77);
+    air+=daylight*(forward*(.68+.64*forward))*mix(vec3(.64,.58,.47),vec3(1.39,.581,.177),warm);
+    air+=vec3(.235,.204,.19)*mist;
+    vec3 extinction=mix(vec3(.8,.96,1.22),vec3(.965,1.,1.04),min(1.,column+mist));
+    return mix(air,radiance,exp(-depth*extinction));
   }
 `;

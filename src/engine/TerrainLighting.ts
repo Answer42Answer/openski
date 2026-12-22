@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { alpineAir,alpineSun } from './AlpineAir';
+import { alpineAir,alpineSun,alpineHorizon } from './AlpineAir';
 
 /**
  * Shared "baked macro terrain lighting" uniforms + a composable material patch.
@@ -72,6 +72,11 @@ export function snowBounce(shader:THREE.WebGLProgramParametersWithUniforms){
       irradiance+=snowFlux*lowerHemisphere*.77;
       reflectedLight.indirectSpecular+=snowFlux*returnLobe*RECIPROCAL_PI
         *(.54+.36*lowAngle*lowAngle)*material.specularColor;
+      // Cloth fibres catch a broad strip of warm sky on the sunward
+      // silhouette. The solar disc itself still obeys both shadow maps.
+      float facingSky=saturate(.24+.83*dot(normal,directionalLights[0].direction));
+      reflectedLight.indirectSpecular+=vec3(1.14,.468,.138)*lowAngle*lowAngle
+        *facingSky*uAlpineSun.w*tlSkyVis*(.55+.45*tlSnowSun);
     #endif
     #include <lights_fragment_end>`);
 }
@@ -84,6 +89,7 @@ uniform vec4 uTlBounds;
 uniform float uTlSunStrength;
 uniform float uTlAoStrength;
 uniform float uTlDebug;
+uniform vec3 uAlpineHorizon;
 `;
 
 // A broad, local ground reflection complements the existing visor
@@ -125,14 +131,18 @@ const FRAG_DEBUG = /* glsl */ `
 const FRAG_PRE = /* glsl */ `
   vec2 tlUv = clamp((vTlWorldPos.xz - uTlBounds.xy) / uTlBounds.zw, 0.0, 1.0);
   vec3 tlSunSample = texture2D(uTlSunVis, tlUv).rgb;
-  float tlSunVis = mix(1.0, tlSunSample.r, uTlSunStrength);
+  float tlSnowSun = mix(1.0, tlSunSample.r, uTlSunStrength);
   // A body can shadow itself while the snow beside it is still sunlit.
   #define TERRAIN_IRRADIANCE
-  float tlSnowSun=tlSunVis;
+  // RiderShadow inserts the near caster visibility here. Keep local
+  // occlusion separate for the warm sky above a hidden solar disc.
+  float tlSunVis=1.;
   vec4 tlSkySample = texture2D(uTlSkyVis, tlUv);
   // R = combined ambient factor stored as 0..1 for a 0..1.5 range; keep luminous shadow floor (0.68..1.08) so shaded snow stays airy & soft
   float tlSkyVis = mix(1.0, clamp(tlSkySample.r * 1.5, 0.68, 1.08), uTlAoStrength);
   float tlExposure = mix(.5,tlSkySample.g,uTlAoStrength);
+  float tlLocalSun=tlSunVis;
+  tlSunVis*=tlSnowSun;
 `;
 
 /**
@@ -186,8 +196,7 @@ const groundShadow=/* glsl */`
         vec2 span=axis.xy*size;
         float width2=dot(span,span);
       #endif
-      // Take derivatives before the nonuniform early-out. A fully
-      // terrain-occluded receiver needs no local shadow lookups.
+      // Take derivatives before the nonuniform early-out.
       if(sun<=0. || edge>=.995 || p.z>1.)return 1.;
       #ifdef SNOW_FOOTPRINT
         if(width2>16.){
@@ -276,8 +285,14 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
       if(options.snowDepth && lights.includes(directional)){
         shader.uniforms.uSnowDepth={value:options.snowDepth};
         frag=(options.shadowFootprint?'#define SNOW_FOOTPRINT\n':'')+groundShadow+frag;
-        lights=lights.replace(directional,'getSnowShadow(')
-          .replace('vDirectionalShadowCoord[ i ] )','vDirectionalShadowCoord[ i ], tlSunVis )');
+        // Reuse the main cascade for directional horizon light. In a
+        // shaded valley only the low-sun presets need its PCF result.
+        lights=lights.replace('directLight.color *= ( directLight.visible && receiveShadow ) ? '+directional,
+          'float tlCascade = ( directLight.visible && receiveShadow ) ? getSnowShadow(')
+          .replace('vDirectionalShadowCoord[ i ] ) : 1.0;',`
+            vDirectionalShadowCoord[ i ], max(tlSunVis,uAlpineSun.w) ) : 1.0;
+            directLight.color *= tlCascade;
+            tlLocalSun *= tlCascade;`);
       }
       frag = frag.replace('#include <lights_fragment_begin>', `${receiver}\n${lights}`);
       if (useAo) {
@@ -301,12 +316,19 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
       // Use the same atmospheric path for snow, distant vegetation and
       // buildings so that the town never cuts through the haze layer.
       shader.uniforms.uAlpineSun=alpineSun;
-      shader.fragmentShader=alpineAir+frag.replace('#include <fog_fragment>',`
-        #if defined(USE_FOG) && defined(FOG_EXP2)
-          gl_FragColor.rgb=throughAir(gl_FragColor.rgb,vTlWorldPos,fogColor,fogDensity);
-        #else
-          #include <fog_fragment>
-        #endif`);
+      // Three converts fogColor to the output colour space. Scatter in
+      // linear light even when rendering straight to a mobile canvas.
+      shader.uniforms.uAlpineHorizon=alpineHorizon;
+      shader.fragmentShader=alpineAir+frag
+        .replace('#include <fog_fragment>',`
+          #ifndef FOG_EXP2
+            #include <fog_fragment>
+          #endif`)
+        .replace('#include <tonemapping_fragment>',`
+          #if defined(USE_FOG) && defined(FOG_EXP2)
+            gl_FragColor.rgb=throughAir(gl_FragColor.rgb,vTlWorldPos,uAlpineHorizon,fogDensity);
+          #endif
+          #include <tonemapping_fragment>`);
     }
 
     if(options.shadowFootprint){

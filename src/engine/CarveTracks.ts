@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getTileableNoiseLUT } from './TerrainField';
 import type { TerrainField } from './TerrainField';
 import { cutOffset, cutWidth, skidSpread } from './TrackContact';
+import { PowderTracks } from './PowderLayer';
 import { looseSnow } from './SnowImprint';
 import type { RideStyle } from '../types';
 
@@ -46,6 +47,7 @@ export class CarveTracks {
   private connected = false;
   private runLength = 0;
   private style?: RideStyle;
+  private powder:PowderTracks;
 
   constructor(private terrain: TerrainField) {
     const geo = new THREE.BufferGeometry();
@@ -73,11 +75,13 @@ export class CarveTracks {
     geo.setAttribute('normal', this.normal.setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('color', new THREE.BufferAttribute(color,4));
     geo.setDrawRange(0,0);
+    this.powder=new PowderTracks(terrain,geo);
     this.mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
       vertexColors:true, transparent:true, roughness:.97, depthWrite:false,
       side:THREE.DoubleSide, forceSinglePass:true, polygonOffset:true, polygonOffsetFactor:-1,
     }));
     (this.mesh.material as THREE.MeshStandardMaterial).onBeforeCompile = shader => {
+      this.powder.patch(shader);
       shader.uniforms.uSnowBits={value:getTileableNoiseLUT()};
       shader.fragmentShader = 'uniform sampler2D uSnowBits;\n'+shader.fragmentShader.replace('#include <color_fragment>', `
         #include <color_fragment>
@@ -159,7 +163,8 @@ export class CarveTracks {
       // under the outside ski, leaving a broken stroke behind the rider.
       const bed = followsSnow ? this.terrain.getHeight(x,z) :
         p.y - (n.x*rx + n.z*rz)*offset / Math.max(.25,n.y);
-      const wallScale = Math.min(2.85, (1 + .36*load + .14*scrape + .40*outside) * (1 + 1.55*pow))
+      // The distant ribbon continues the slumped lip of the live cut.
+      const wallScale = Math.min(2.85, (1 + .36*load + .14*scrape + .40*outside) * (1 - .24*pow))
         * (1-.81*clean);
       const height = bed + .001*clean + ridge * wallScale * (1 + .06*smoothSwell);
       const a = start+j, b = a+ROW, k = j*6;
@@ -220,6 +225,7 @@ export class CarveTracks {
     this.last.copy(p);
     this.connected = true;
     if (!append) return;
+    this.powder.sync(this.position,start,STRIDE);
     tint.addUpdateRange(start*4,STRIDE*4);
     tint.needsUpdate=true;
     this.position.addUpdateRange(start*3,STRIDE*3);

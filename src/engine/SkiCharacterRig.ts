@@ -1154,6 +1154,8 @@ export class SkiCharacterRig {
     } else if (this.style === 'snowboard' && this.boarderRig) {
       this.animateSnowboarder(this.boarderRig,inp,pose);
     }
+    const contact=inp.ground?.cover?.contact;
+    if(inp.frame && contact)contact.pressure.x=0;
     if(grounded && inp.ground) {
       const base=this.style==='ski'?this.skiBase:this.boardBase;
       const gap=base.clearance(inp.ground,this.compact) - (inp.butter?.hop ?? 0);
@@ -1162,17 +1164,10 @@ export class SkiCharacterRig {
         // flight path, rail tricks and deliberately lifted boards unchanged.
         const slack=this.trickGroup.position.y>.05?0:.025;
         let delta=THREE.MathUtils.clamp(.002-gap,-slack,.28);
-        // Real deep off-piste powder immersion: skis/board sink 9–20 cm into thick loose snow
-        // (deeper when slow, planing higher at fast surfing speed) with subtle nose-up float!
-        const immersion = pow*(1-THREE.MathUtils.smoothstep(butter,0,.76));
-        if (immersion > 0.001) {
-          const planing = THREE.MathUtils.smoothstep(inp.speedMs, 3.0, 19.0);
-          const sinkM = immersion * (this.style === 'snowboard' ? THREE.MathUtils.lerp(0.18, 0.095, planing) : THREE.MathUtils.lerp(0.21, 0.115, planing));
-          const undulate = snowChatter * .022 * immersion;
-          delta -= sinkM + undulate;
-          // Gentle powder-surfing nose/tip lift (+4°..+7.5° pitch back onto tail so nose floats over snow!)
-          const noseLift = immersion * (0.068 + 0.055 * planing) * (1 - air);
-          this.container.rotateX(noseLift);
+        const immersion=pow*(1-THREE.MathUtils.smoothstep(butter,0,.76));
+        if(contact && immersion>.001){
+          delta=contact.settle(inp.ground,this.container,inp.headingRad,this.style==='ski',
+            inp.speedMs,immersion,delta,!!inp.frame);
         }
         this.container.position.y+=delta;
         this.contactShadow.position.y-=delta;

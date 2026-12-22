@@ -2,6 +2,8 @@ import { PisteSurface, ceiling } from './PisteSurface';
 import { PisteEdges } from './PisteEdges';
 import { WinterCover } from './WinterCover';
 import { LiftAprons } from './LiftAprons';
+import { SnowCover, powderSupport } from './SnowCover';
+import { corduroyStrength } from './Grooming';
 import { SnowImprint } from './SnowImprint';
 import type { RiderShadow } from './RiderShadow';
 import { DoorTraffic,pisteWearMap } from './PisteWear';
@@ -24,8 +26,7 @@ export class TerrainField {
   private heights!: Float32Array;
   private splatData!: Uint8ClampedArray;
   private splatSize = 1024;
-  private flowMaskCpu: Float32Array | null = null;
-  private flowMaskSize = 0;
+  cover?: SnowCover;
   private flowBoundsCpu = new THREE.Vector4(-2000, -2000, 4000, 4000);
   private meshSegs = 640; // High-density 640x640 alpine terrain mesh (~13m vertex spacing -> razor-sharp ridges & couloirs!)
   pisteSurface?:PisteSurface;
@@ -52,7 +53,7 @@ export class TerrainField {
   // The park shares the terrain's world-space relief, imprints and light.
   // Its per-vertex colours carry only the dye at lips and guide lines.
   get parkSnow() {
-    return this.paintedSnow ??= terrainMaterial(this, this.mobilePerf, true);
+    return this.paintedSnow ??= terrainMaterial(this, this.mobilePerf, 'park');
   }
   public mesh!: THREE.Mesh;
   public shaderUniforms: {
@@ -198,6 +199,7 @@ export class TerrainField {
    * crossed terrain triangle to the square in its own sample coordinates. */
   upperPlane(x:number,z:number,r:number,result:THREE.Vector3){
     if(!this.meshVertexHeights || this.heightModifier || r>3 || this.aprons?.nearby(x,z) ||
+       (this.cover && !this.cover.planeClear(x,z,r)) ||
        (this.heightOverride && (!this.parkIntersects||this.parkIntersects(x,z,r))))return false;
     const n=this.meshSegs,unit=n/this.meta.worldSize,cols=n+1;
     const u=x*unit+n*.5,v=z*unit+n*.5,b=r*unit;
@@ -292,7 +294,8 @@ export class TerrainField {
     const base = this.getBaseHeight(x, z);
     const surface=this.heightOverride?this.heightOverride(x,z,base):
       this.heightModifier ? base + this.heightModifier(x, z) : base;
-    return this.aprons?this.aprons.height(x,z,surface):surface;
+    const snow=this.cover && surface===base ? powderSupport(this,x,z,base) : surface;
+    return this.aprons?this.aprons.height(x,z,snow):snow;
   }
 
   public getElevationMeters(x: number, z: number): number {
@@ -313,16 +316,18 @@ export class TerrainField {
     return THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(n.y, -1, 1)));
   }
 
-  /** Unified groomed-piste check combining terrain_splat.png AND the exact 768x768 curve-aligned flow map (includes ski_jump & snow_park!) */
+  /** Share the maintained boundary with the displaced snow. An older
+   * splat alone can extend several metres beyond the groomer's cut. */
   public samplePisteMask(x: number, z: number): number {
-    const splatR = this.sampleSplat(x, z)[0];
-    if (!this.flowMaskCpu || this.flowMaskSize === 0) return splatR;
-    const u = (x - this.flowBoundsCpu.x) / this.flowBoundsCpu.z;
-    const v = (z - this.flowBoundsCpu.y) / this.flowBoundsCpu.w;
-    if (u <= 0 || u >= 1 || v <= 0 || v >= 1) return splatR;
-    const px = Math.min(this.flowMaskSize - 1, Math.max(0, Math.floor(u * this.flowMaskSize)));
-    const py = Math.min(this.flowMaskSize - 1, Math.max(0, Math.floor(v * this.flowMaskSize)));
-    return Math.max(splatR, this.flowMaskCpu[py * this.flowMaskSize + px]);
+    // Equipment drag uses the soft transition at the cut. A bare cliff
+    // or frozen lake must never score as a maintained run.
+    if (!this.cover) return this.sampleSplat(x,z)[0];
+    return THREE.MathUtils.smoothstep(this.cover.groomed(x,z),.505,.735);
+  }
+
+  /** World-space fraction of intact grooming for motion and audio. */
+  public corduroyAt(x:number,z:number): number {
+    return corduroyStrength(this,x,z);
   }
 
   public sampleSplat(x: number, z: number): [number, number, number, number] {
@@ -480,11 +485,11 @@ export class TerrainField {
       // Inferred wind deposit along the union of maintained runs. A
       // distance envelope keeps junctions clear even when several adjacent
       // samples describe the same run. Keep the broad part on the DEM grid
-      // shared with contact. The fine lip is shaded in TerrainMaterial.
+      // shared with contact. The upper lip is displaced by PowderLayer.
       if (edgeDistance > -3 && edgeDistance < 16) {
         const rise = THREE.MathUtils.smoothstep(edgeDistance, -3, 5);
         const fall = 1 - THREE.MathUtils.smoothstep(edgeDistance, 5, 16);
-        const drift = .45 + .13 * Math.sin(.06 * vx - .087 * vz);
+        const drift = .14 + .052 * Math.sin(.06 * vx - .087 * vz);
         newY += rise * fall * drift;
       }
       if (Math.abs(newY - rawY) > 0.002) {
@@ -501,6 +506,7 @@ export class TerrainField {
 
     this.pisteSurface=new PisteSurface(this.meshSegs+1,this.mobilePerf?4:5,this.meshVertexHeights,marked);
     this.buildTrailFlowMap(trails);
+    this.cover?.wind.inferExposure(this.heights,this.meta.gridSize,this.meta.worldSize);
   }
 
   /**
@@ -597,7 +603,10 @@ export class TerrainField {
       }
     }
 
-    if (!isFinite(minX)) return;
+    if (!isFinite(minX)) {
+      this.cover=new SnowCover(this.flowBoundsCpu,new Float32Array(1),1,this.splatData,this.splatSize,this.meta.worldSize);
+      return;
+    }
     minX -= 40;
     minZ -= 40;
     const spanX = Math.max(200, maxX - minX + 80);
@@ -666,9 +675,8 @@ export class TerrainField {
       }
     }
 
-    this.flowMaskCpu = cpuMask;
-    this.flowMaskSize = texSize;
     this.flowBoundsCpu.set(minX, minZ, spanX, spanZ);
+    this.cover=new SnowCover(this.flowBoundsCpu,cpuMask,texSize,this.splatData,this.splatSize,this.meta.worldSize);
 
     const flowTex = new THREE.DataTexture(data, texSize, texSize, THREE.RGBAFormat, THREE.HalfFloatType);
     flowTex.wrapS = THREE.ClampToEdgeWrapping;

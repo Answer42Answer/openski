@@ -30,6 +30,7 @@ import { LiftModels, detailTower, carrierWindow, chairParts } from './LiftModels
 import { fitSupports, spaceStations } from './LiftSupports';
 import { Footprint } from './Footprint';
 import { TerrainTiles } from './TerrainTiles';
+import { PowderLayer } from './PowderLayer';
 import { InstanceDetail, liftProxy, modelParts } from './SceneDetail';
 import { foundation, ResortArchitecture, terminalFloor } from './Architecture';
 import { JilinLandmarks } from './JilinLandmarks';
@@ -67,6 +68,7 @@ export class ResortBuilder {
   private readonly view = new THREE.Matrix4();
   private readonly frustum = new THREE.Frustum();
   private tiles!: TerrainTiles;
+  private powder?: PowderLayer;
   private readonly staticBatches: StaticVisibility[] = [];
   public detailRange = 1;
   private frameHeight={value:720};
@@ -146,7 +148,7 @@ export class ResortBuilder {
       this.jilin = new JilinLandmarks(this.terrain, this.collisions, !!resort.footprints[1363031691]);
       this.group.add(this.jilin.group);
     }
-    this.buildLifts(resort.lifts, gondolaGltf.scene, chairGltf.scene, pylonGltf.scene, terminalGltf.scene);
+    const pylons = this.buildLifts(resort.lifts, gondolaGltf.scene, chairGltf.scene, pylonGltf.scene, terminalGltf.scene);
     const chaletZones = this.buildLandmarks(
       resort, city,
       summitGltf.scene,
@@ -162,6 +164,10 @@ export class ResortBuilder {
     this.buildSignatureResortLandmarks(resort);
     this.buildAlpineRockOutcrops(resort.trails, resort.lifts);
     this.buildNightFloodlights(resort.trails);
+    this.terrain.cover?.banks.build(this.collisions.structures, pylons, this.facilityPlan!.floodlights,
+      this.forestSystem?.placement, this.park);
+    this.powder = new PowderLayer(this.terrain, this.mobilePerf);
+    this.tiles.mesh.add(this.powder.mesh);
     this.buildCannonSnowPlumes();
   }
 
@@ -260,7 +266,7 @@ export class ResortBuilder {
     chairScene: THREE.Group,
     pylonScene: THREE.Group,
     terminalScene: THREE.Group
-  ): void {
+  ): THREE.Matrix4[] {
     // One atlas and one draw for both ends of every line. Keep surveyed names
     // and elevations legible when approaching either end.
     const faces: THREE.BufferGeometry[] = [];
@@ -599,6 +605,7 @@ export class ResortBuilder {
     }
 
     this.updateCabins(0, 0);
+    return pylonMatrices;
   }
 
   private buildWindFlag(x: number, y: number, z: number, colorHex: number): void {
@@ -1281,6 +1288,7 @@ export class ResortBuilder {
       dummy.rotation.set(pitch,yaw,0,'YXZ');
       dummy.scale.set(width, relief, depth);
       dummy.updateMatrix();
+      this.terrain.cover?.banks.outcrop(dummy.matrix);
       if (attempts % 2 === 0) matricesA.push(dummy.matrix.clone());
       else matricesB.push(dummy.matrix.clone());
     }
@@ -1542,6 +1550,7 @@ export class ResortBuilder {
     this.architecture.reflections.focus(camera.position);
     this.mastDetail?.update(this.frustum,camera.position,height*camera.projectionMatrix.elements[5]*.5);
     this.tiles.update(camera.position, this.frustum, this.detailRange);
+    this.powder?.update(camera.position, this.tiles.mesh.visible);
     for(const batch of this.staticBatches){
       batch.update(this.frustum,camera.position);
       if(!this.mobilePerf)batch.refine(this.frustum,lightView,camera.position);

@@ -330,11 +330,11 @@ export const AIRBORNE_SNOW_VERT_PARS = /* glsl */ `
     }
 
     vec3 sunTint = mix(uSunColor, uTintColor * uSunColor, 0.35);
-    vec3 sunDirect = sunTint * (uSunIntensity * (0.25 + 0.23 * solarElev) * (0.31831 * 0.92) * sunGate);
+    vec3 sunDirect = sunTint * (uSunIntensity * (0.34 + 0.28 * solarElev) * (0.31831 * 0.96) * sunGate);
 
-    shadeCol = shadowBelly + sunDirect * mix(0.28, 0.22, powderMode) + nightLamp * 0.42;
+    shadeCol = shadowBelly + sunDirect * mix(0.24, 0.20, powderMode) + nightLamp * 0.42;
     litCol = shadowLit + sunDirect * (1.0 + retro) + nightLamp;
-    rimGlow = sunTint * (uSunIntensity * 0.31831 * miePhase * backlitScale * 0.56 * sunGate);
+    rimGlow = sunTint * (uSunIntensity * 0.31831 * miePhase * backlitScale * 0.58 * sunGate);
 
     if (camDist > 82.0) {
       litCol = throughAir(litCol, worldPos, uFogColor, uFogDensity);
@@ -380,8 +380,8 @@ export const AIRBORNE_SNOW_FRAG_SHADER = /* glsl */ `
   void main() {
     if (vAlpha <= 0.005) discard;
     vec4 tex = texture2D(uSnowAtlas, vAtlasUv);
-    // Strengthen opaque interior core on powder waves while keeping feathery outer margins soft
-    float mask = mix(tex.r, smoothstep(0.06, 0.66, tex.r), vCoreBoost);
+    // Strengthen dense snow interior while preserving FBM-torn ragged outer margins (zero round-ball inflation)
+    float mask = mix(tex.r, smoothstep(0.08, 0.86, tex.r) * (0.68 + 0.32 * tex.r), vCoreBoost);
     float alpha = clamp(mask * vAlpha, 0.0, 0.97);
     if (alpha <= 0.008) discard;
 

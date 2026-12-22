@@ -261,13 +261,17 @@ export class SprayVolume implements SpraySpawnSink {
             return;
           }
 
-          float effRadius = min(radius * mix(1.04, 0.86, t), max(0.010, camDist * 0.028));
-          float form = smoothstep(0.0, 0.012, age);
+          float effRadius = min(radius * mix(1.06, 0.86, t), max(0.010, camDist * 0.028));
+          // Keep sparkling fine crystals crisp at 5.5 m chase camera without mip-vanishing
+          if (isChip > 0.5) {
+            effRadius = max(effRadius, min(0.022, camDist * 0.0022));
+          }
+          float form = smoothstep(0.0, 0.010, age);
           float decay = isClump > 0.5
             ? (1.0 - smoothstep(0.55, 1.0, t))
-            : (1.0 - smoothstep(0.28, 1.0, t));
+            : (1.0 - smoothstep(0.32, 1.0, t));
           float lensFade = smoothstep(0.55, 1.35, camDist);
-          float baseOp = isClump > 0.5 ? mix(0.90, 0.48, settled) : (0.82 + 0.15 * seed);
+          float baseOp = isClump > 0.5 ? mix(0.90, 0.48, settled) : (0.86 + 0.14 * seed);
 
           float focal = 0.5 * uBufferHeight * projectionMatrix[1][1];
           float pxSize = (2.0 * effRadius * focal) / max(1.0, camDist);
@@ -334,15 +338,15 @@ export class SprayVolume implements SpraySpawnSink {
           vAtlasUv = snowAtlasUv(position.xy, tileIdx, flipX, flipY);
           vAlpha = alpha;
 
-          // Elevated fine grains breaking off waist/chest crests catch open zenith skylight cleanly in shade
+          // Elevated fine grains breaking off crests catch open zenith skylight cleanly in shade
           float hAbove = max(0.0, centerPos.y - bedY);
           float crestSky = 0.52 * smoothstep(0.36, 1.12, hAbove);
-          float useShadow = camDist < 22.0 ? 1.0 : 0.0;
+          float useShadow = camDist < 14.0 ? 1.0 : 0.0;
           float sunVis;
           computeSnowVertexLight(
             centerPos,
             camDist,
-            isChip > 0.5 ? 1.50 : (isClump > 0.5 ? 0.90 : 1.25),
+            isChip > 0.5 ? 1.65 : (isClump > 0.5 ? 0.90 : 1.32),
             crestSky,
             useShadow,
             vLitColor,
@@ -350,6 +354,16 @@ export class SprayVolume implements SpraySpawnSink {
             vBacklitGlow,
             sunVis
           );
+          // Tumbling facet sun-glint sparkle on breaking snow grains & crystals (zero FS overhead)
+          if (sunVis > 0.04 && uNightFactor < 0.70 && isClump < 0.5) {
+            float gPhase = uSnowTime * (9.5 + 11.5 * seed) + seed2 * 6.283185;
+            vec3 facetN = normalize(vec3(sin(gPhase) * cos(gPhase * 0.73), cos(gPhase), sin(gPhase) * sin(gPhase * 0.73)));
+            vec3 halfV = normalize(uSunDir - camFwd);
+            float spec = pow(smoothstep(0.74, 0.994, abs(dot(facetN, halfV))), 2.2);
+            float glint = spec * (isChip > 0.5 ? 1.35 : 0.42) * sunVis * (1.0 - uNightFactor);
+            vLitColor = min(vec3(8.0), vLitColor + uSunColor * (uSunIntensity * 0.15 * glint));
+            vBacklitGlow = min(vec3(6.0), vBacklitGlow + uSunColor * (uSunIntensity * 0.12 * glint));
+          }
           vec3 domLight = normalize(mix(vec3(0.0, 1.0, 0.0), uSunDir, clamp(sunVis * (1.0 - uNightFactor) * 1.15, 0.0, 0.85)));
           vSunInQuad = normalize(vec2(dot(domLight, axisU) * flipX, dot(domLight, axisV) * flipY) + vec2(0.0, 0.22 * flipY));
           float quadUp = dot(axisU * position.x + axisV * position.y, vec3(0.0, 1.0, 0.0));
@@ -489,30 +503,31 @@ export class SprayVolume implements SpraySpawnSink {
           }
 
           float form = isSheetPuff > 0.5
-            ? smoothstep(0.0, 0.020, age)
+            ? smoothstep(0.0, 0.016, age)
             : isPowderWave > 0.5
               ? smoothstep(0.0, 0.022, age)
               : smoothstep(0.0, 0.085, age);
-          // Powder wave holds an opaque hanging curling crest through t=0..0.52 (0.6-1.2 s), then thins cleanly!
+          // Piste sheet holds brightest & densest right at the loaded edge, then thins cleanly into grains;
+          // Powder wave hangs thick through t=0..0.46, then feathers softly so aging wisps never look like marbles.
           float decay = isSheetPuff > 0.5
-            ? (1.0 - smoothstep(0.16, 1.0, t)) * (1.0 - 0.28 * t)
+            ? (1.0 - smoothstep(0.22, 1.0, t)) * (1.0 - 0.30 * t)
             : isPowderWave > 0.5
-              ? (1.0 - smoothstep(0.50, 1.0, t)) * (1.0 - 0.10 * t)
-              : (1.0 - smoothstep(0.28, 1.0, t)) * (1.0 - 0.20 * t);
+              ? (1.0 - smoothstep(0.44, 1.0, t)) * (1.0 - 0.14 * t)
+              : (1.0 - smoothstep(0.28, 1.0, t)) * (1.0 - 0.22 * t);
           float lensFade = (isPowderWave > 0.5 || isSheetPuff > 0.5)
             ? smoothstep(0.70, 1.55, camDist)
             : smoothstep(1.15, 2.35, camDist);
           float bedFade = isSheetPuff > 0.5
-            ? smoothstep(-0.02, 0.04, centerPos.y - bedY)
+            ? smoothstep(-0.02, 0.035, centerPos.y - bedY)
             : isPowderWave > 0.5
               ? smoothstep(-0.02, 0.05, centerPos.y - bedY)
               : smoothstep(-0.01, 0.08, centerPos.y - bedY);
-          // Opaque white root (0.90–0.97) on powder waves; calibrated piste sheet & soft trailing cloud
+          // Brightest right at the loaded edge on piste carve sheets (0.84 -> 0.32); dense torn powder wave root
           float baseOp = isSheetPuff > 0.5
-            ? (0.37 + 0.14 * seed)
+            ? (mix(0.84, 0.30, smoothstep(0.14, 0.72, t)) * (0.88 + 0.12 * seed))
             : isPowderWave > 0.5
-              ? (mix(0.96, 0.78, smoothstep(0.22, 0.78, t)) * (0.92 + 0.08 * seed))
-              : (0.34 + 0.18 * seed);
+              ? (mix(0.92, 0.52, smoothstep(0.24, 0.80, t)) * (0.90 + 0.10 * seed))
+              : (0.30 + 0.16 * seed);
 
           float alpha = form * decay * lensFade * bedFade * baseOp;
           if (alpha <= 0.005) {
@@ -521,13 +536,13 @@ export class SprayVolume implements SpraySpawnSink {
             return;
           }
 
-          // Compact opaque root at edge expanding cleanly into billowing curling powder crest (<= 0.56 m)
+          // Compact bright root off the edge expanding cleanly into torn breaking sheet / billowing crest
           float radius = isSheetPuff > 0.5
-            ? min(0.28, baseR * (0.76 + 0.52 * smoothstep(0.0, 0.85, t)))
+            ? min(0.30, baseR * (0.78 + 0.64 * smoothstep(0.0, 0.88, t)))
             : isPowderWave > 0.5
-              ? min(0.56, baseR * (0.76 + 1.08 * smoothstep(0.0, 0.88, t)))
-              : min(0.62, baseR * (0.86 + 0.92 * smoothstep(0.0, 0.92, t)));
-          float screenCap = isSheetPuff > 0.5 ? 0.065 : isPowderWave > 0.5 ? 0.135 : 0.125;
+              ? min(0.54, baseR * (0.78 + 1.02 * smoothstep(0.0, 0.88, t)))
+              : min(0.60, baseR * (0.86 + 0.92 * smoothstep(0.0, 0.92, t)));
+          float screenCap = isSheetPuff > 0.5 ? 0.072 : isPowderWave > 0.5 ? 0.130 : 0.120;
           radius = min(radius, max(0.06, camDist * screenCap));
 
           // Early view-space frustum cull BEFORE lighting & texture lookups
@@ -545,44 +560,46 @@ export class SprayVolume implements SpraySpawnSink {
           vec3 axisU;
           vec3 axisV;
           float aspect;
-          if (isSheetPuff > 0.5 || (isPowderWave > 0.5 && t < 0.36)) {
-            // Cohesive flow alignment near the loaded edge knits the root into ONE sculpted wave wall
+          if (isSheetPuff > 0.5 || isPowderWave > 0.5) {
+            // Keep torn flow-aligned elongation along the breaking trajectory (never reverting to round 1:1 balls!)
             vec3 instVel = vec3(iVelocity.x * att, (iVelocity.y + gOverK) * att - gOverK, iVelocity.z * att);
             vec3 proj = instVel - camFwd * dot(instVel, camFwd);
             float pLen = length(proj);
-            float flowBlend = isSheetPuff > 0.5 ? 1.0 : (1.0 - smoothstep(0.14, 0.36, t));
-            if (pLen > 0.8) {
+            float flowBlend = isSheetPuff > 0.5 ? 1.0 : mix(0.92, 0.48, smoothstep(0.16, 0.82, t));
+            if (pLen > 0.45) {
               vec3 flowU = proj / pLen;
-              float spin = seed2 * 6.283185 + (seed - 0.5) * 0.65 * age;
+              float spin = seed2 * 6.283185 + (seed - 0.5) * 0.55 * age;
               vec3 spinU = camRight * cos(spin) + camUp * sin(spin);
               axisU = normalize(mix(spinU, flowU, flowBlend));
               axisV = normalize(cross(camFwd, axisU));
-              aspect = mix(1.0 + 0.16 * seed, clamp(1.0 + pLen * 0.040, 1.0, 1.32), flowBlend);
+              aspect = isSheetPuff > 0.5
+                ? clamp(1.18 + pLen * 0.062, 1.18, ${MAX_VELOCITY_STRETCH.toFixed(2)})
+                : clamp(1.26 + 0.24 * seed + pLen * 0.032 * flowBlend, 1.24, 1.72);
             } else {
-              float spin = seed2 * 6.283185;
+              float spin = seed2 * 6.283185 + (seed - 0.5) * 0.55 * age;
               float cs = cos(spin), sn = sin(spin);
               axisU = camRight * cs + camUp * sn;
               axisV = -camRight * sn + camUp * cs;
-              aspect = 1.12;
+              aspect = 1.28 + 0.24 * seed;
             }
           } else {
-            float spin = seed2 * 6.283185 + (seed - 0.5) * (isPowderWave > 0.5 ? 0.68 : 1.00) * age;
+            float spin = seed2 * 6.283185 + (seed - 0.5) * 0.85 * age;
             float cs = cos(spin), sn = sin(spin);
             axisU = camRight * cs + camUp * sn;
             axisV = -camRight * sn + camUp * cs;
-            aspect = 1.0 + 0.18 * seed;
+            aspect = 1.32 + 0.30 * seed;
           }
 
           vec3 wp = centerPos
             + axisU * (position.x * radius * 2.0 * aspect)
             + axisV * (position.y * radius * 2.0);
 
-          // Row 2: dense sculpted opaque-core billows (76% of powder wave + 100% of piste sheet);
-          // Row 3: fluffy outer crest billows & lingering wake clouds
+          // Row 2: torn multi-lobe breaking snow sheets & waves;
+          // Row 3: shredded wispy outer powder veils & lingering snow clouds
           float tileIdx = isSheetPuff > 0.5
-            ? (8.0 + floor(seed2 * 3.999))
+            ? ((seed > 0.72 ? 12.0 : 8.0) + floor(seed2 * 3.999))
             : isPowderWave > 0.5
-              ? ((seed > 0.76 ? 12.0 : 8.0) + floor(seed2 * 3.999))
+              ? ((seed > 0.62 ? 12.0 : 8.0) + floor(seed2 * 3.999))
               : (12.0 + floor(seed2 * 3.999));
           float flipX = seed > 0.5 ? 1.0 : -1.0;
           float flipY = fract(seed * 9.3) > 0.5 ? 1.0 : -1.0;
@@ -591,12 +608,12 @@ export class SprayVolume implements SpraySpawnSink {
 
           float hAbove = max(0.0, centerPos.y - bedY);
           float waveHeight01 = smoothstep(0.06, 0.98, hAbove);
-          float powderMode = isPowderWave > 0.5 ? 1.0 : (isSheetPuff > 0.5 ? 0.0 : 0.44);
+          float powderMode = isPowderWave > 0.5 ? 1.0 : (isSheetPuff > 0.5 ? 0.16 : 0.44);
           float sunVis;
           computeSnowVertexLight(
             centerPos,
             camDist,
-            isSheetPuff > 0.5 ? 1.30 : isPowderWave > 0.5 ? 1.55 : 1.50,
+            isSheetPuff > 0.5 ? 1.55 : isPowderWave > 0.5 ? 1.55 : 1.50,
             powderMode,
             1.0,
             vLitColor,
@@ -605,22 +622,28 @@ export class SprayVolume implements SpraySpawnSink {
             sunVis
           );
 
+          // Brightest freshly sheared aerated snow right at the loaded steel edge (strictly shadow-gated)
+          if (isSheetPuff > 0.5 && sunVis > 0.02) {
+            float edgeFresh = (1.0 - smoothstep(0.0, 0.42, t)) * sunVis * (1.0 - uNightFactor);
+            vLitColor = min(vec3(8.0), vLitColor * (1.0 + 0.24 * edgeFresh));
+          }
+
           // In mountain shade (sunVis == 0), overhead zenith sky (0,1,0) is the dominant light source!
           vec3 domLight = normalize(mix(vec3(0.0, 1.0, 0.0), uSunDir, clamp(sunVis * (1.0 - uNightFactor) * 1.15, 0.0, 0.85)));
           vSunInQuad = normalize(vec2(dot(domLight, axisU) * flipX, dot(domLight, axisV) * flipY) + vec2(0.0, 0.25 * flipY));
 
-          // Macro self-shadowing: underside belly & inner curl stay deeply shaded; upper wave face &
-          // top breaking crest catch crisp zenith skylight!
+          // Macro self-shadowing: underside belly stays shaded while upper crest catches zenith skylight;
+          // keep per-quad shading gentle so individual powder quads blend as one torn wave (never separate spheres!)
           float quadUp = dot(axisU * position.x + axisV * position.y, vec3(0.0, 1.0, 0.0));
           if (isPowderWave > 0.5) {
-            float crestLift = mix(-0.24, 0.34, waveHeight01);
-            vQuadShade = clamp(quadUp * 0.92 + crestLift, -0.62, 0.62);
-            vCoreBoost = mix(0.86, 0.20, smoothstep(0.22, 0.78, t));
+            float crestLift = mix(-0.26, 0.36, waveHeight01);
+            vQuadShade = clamp(quadUp * 0.50 + crestLift, -0.58, 0.58);
+            vCoreBoost = mix(0.58, 0.0, smoothstep(0.16, 0.56, t));
           } else if (isSheetPuff > 0.5) {
-            vQuadShade = clamp(quadUp * 0.32, -0.25, 0.25);
-            vCoreBoost = 0.22 * (1.0 - t);
+            vQuadShade = clamp(quadUp * 0.46 + mix(-0.14, 0.24, 1.0 - t), -0.34, 0.40);
+            vCoreBoost = 0.36 * (1.0 - smoothstep(0.0, 0.55, t));
           } else {
-            vQuadShade = clamp(quadUp * 0.56 + mix(-0.12, 0.18, waveHeight01), -0.42, 0.42);
+            vQuadShade = clamp(quadUp * 0.42 + mix(-0.12, 0.18, waveHeight01), -0.38, 0.38);
             vCoreBoost = 0.0;
           }
 

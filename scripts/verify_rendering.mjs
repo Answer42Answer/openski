@@ -1216,6 +1216,8 @@ try {
     // NPC ring isolation, <= 6 draw calls, mobilePerf tier, and 30/60/120 Hz timestep invariance.
     const { SnowVFX } = await load('SnowVFX');
     const { BlowingSnow } = await load('BlowingSnow');
+    const { PisteSpindrift } = await load('PisteSpindrift');
+    const { buildSnowSpriteAtlasPixels, SNOW_ATLAS_SIZE } = await load('SnowSpriteAtlas');
     const { terrainLightUniforms } = await load('TerrainLighting');
     const { cellKey32 } = await load('ForestPlacement');
     const {
@@ -1232,12 +1234,15 @@ try {
       DRAG_CLUMP,
       DRAG_GRAIN,
       DRAG_POWDER_WAVE,
+      DRAG_SHEET_PUFF,
       GRAVITY_CLUMP,
       GRAVITY_GRAIN,
       GRAVITY_POWDER_WAVE,
+      GRAVITY_SHEET_PUFF,
     } = await load('SprayEmitter');
 
     assert.equal(BlowingSnow.PROVENANCE, 'inferred');
+    assert.equal(PisteSpindrift.PROVENANCE, 'inferred');
     assert.ok(MAX_VELOCITY_STRETCH <= 2.0, `velocity stretch cap ${MAX_VELOCITY_STRETCH} exceeds 2.0x`);
 
     const flatTerrain = {
@@ -1269,6 +1274,14 @@ try {
             instancedMeshesChecked++;
             let instAttrCount = 0;
             for (const [attrName, attr] of Object.entries(obj.geometry.attributes)) {
+              const byteStride = attr.isInterleavedBufferAttribute
+                ? attr.data.stride * attr.data.array.BYTES_PER_ELEMENT
+                : attr.itemSize * attr.array.BYTES_PER_ELEMENT;
+              assert.equal(
+                byteStride % 4,
+                0,
+                `${obj.name}.${attrName} byte stride ${byteStride} must be a multiple of 4`
+              );
               if (attrName === 'position' || attrName === 'normal' || attrName === 'uv') continue;
               instAttrCount++;
               const hasInstancedInterleaved = Boolean(
@@ -1276,13 +1289,9 @@ try {
                 attr.data?.isInstancedInterleavedBuffer &&
                 (attr.data.meshPerAttribute ?? 0) >= 1
               );
-              const hasInstancedBufferAttr = Boolean(
-                attr.isInstancedBufferAttribute &&
-                (attr.meshPerAttribute ?? 0) >= 1
-              );
               assert.ok(
-                hasInstancedInterleaved || hasInstancedBufferAttr,
-                `${obj.name}.${attrName} must use InstancedInterleavedBuffer or InstancedBufferAttribute (per-instance divisor)`
+                hasInstancedInterleaved,
+                `${obj.name}.${attrName} must use InstancedInterleavedBuffer (per-instance divisor)`
               );
             }
             assert.ok(instAttrCount >= 1, `${obj.name} must declare per-instance attributes`);
@@ -1633,6 +1642,148 @@ try {
       assert.ok(leftSide >= 18 && rightSide >= 18, `landing must throw irregular spray to both sides (L=${leftSide}, R=${rightSide})`);
     }
 
+    // D2e-1: Piste carve fan at 45–60 km/h & >= 35 deg edge spans the whole loaded edge,
+    //        fans fast to the outside of the turn, reaches knee-high at 60 km/h, stays subtle on
+    //        clean light carves, builds & fades smoothly with edge pressure (no binary on/off jump).
+    {
+      const carve60Board = runManeuver({ style: 'snowboard', edge: 0.65, slip: 0.10, load: 1.38, speed: 16.7 });
+      const carve60Ski = runManeuver({ style: 'ski', edge: 0.65, slip: 0.09, load: 1.39, speed: 16.7 });
+      const carve45Board = runManeuver({ style: 'snowboard', edge: 0.59, slip: 0.06, load: 1.28, speed: 12.5 });
+      const lightCarve = runManeuver({ style: 'snowboard', edge: 0.36, slip: 0.02, load: 1.10, speed: 12.5 });
+      const smallSkidCarve = runManeuver({ style: 'snowboard', edge: 0.65, slip: 0.24, load: 1.42, speed: 16.7 });
+
+      // Clean light carve stays subtle; 45–60 km/h 35+ deg carve clearly stronger; small skid more still
+      assert.ok(carve45Board.totalMist > lightCarve.totalMist * 4, '45 km/h 36 deg carve must clearly exceed subtle light carve');
+      assert.ok(carve60Board.totalMist > carve45Board.totalMist * 1.3, '60 km/h carve fan must build over 45 km/h');
+      assert.ok(carve60Ski.totalMist >= 140 && carve60Board.totalMist >= 140, '60 km/h 39 deg ski & board carves must throw dense fan sheet');
+      assert.ok(smallSkidCarve.totalMist > carve60Board.totalMist, 'small skid must throw clearly more than clean carve');
+
+      // Knee-high sheet (~0.45–0.70 m) and strong outward fan speed at 60 km/h, spanning the WHOLE loaded edge
+      for (const [label, res] of [['board60', carve60Board], ['ski60', carve60Ski]]) {
+        const mArr = res.vfx.volume.mistBuffer.array;
+        const nM = Math.min(PLAYER_MIST_CAP_DESKTOP, res.vfx.volume.mistPlayerCursor || PLAYER_MIST_CAP_DESKTOP);
+        const heights = [], outs = [];
+        let frontEdge = 0, rearEdge = 0;
+        const now = res.vfx.uniforms.uSnowTime.value;
+        const endZ = -16.7 * Math.cos(0.10) * 0.8;
+        for (let i = 0; i < nM; i++) {
+          const o = i * 10;
+          if (mArr[o + 8] <= 0) continue;
+          const kind = Math.floor(mArr[o + 6] / 16 + 0.0001);
+          if (kind !== SPRAY_KIND_SHEET_PUFF) continue;
+          heights.push(ballisticPeakHeight(mArr[o + 4], GRAVITY_SHEET_PUFF, DRAG_SHEET_PUFF));
+          outs.push(-mArr[o + 3]); // edge > 0 -> outside is -X
+          // Check spawn Z relative to rider at birth time (whole loaded edge, not tail-only!)
+          const birthZ = -16.7 * Math.cos(label === 'board60' ? 0.10 : 0.09) * mArr[o + 7];
+          const relZ = mArr[o + 2] - birthZ;
+          if (relZ < -0.20) frontEdge++;
+          if (relZ > 0.20) rearEdge++;
+        }
+        void now; void endZ;
+        heights.sort((a, b) => a - b);
+        outs.sort((a, b) => a - b);
+        const p95H = heights[Math.floor(heights.length * 0.95)];
+        const medOut = outs[Math.floor(outs.length * 0.5)];
+        assert.ok(p95H >= 0.45 && p95H <= 0.72, `${label} sheet p95 height ${p95H.toFixed(3)}m must be knee-high`);
+        assert.ok(medOut >= 4.0, `${label} outward fan speed ${medOut.toFixed(2)}m/s must clear the tail cleanly`);
+        assert.ok(frontEdge >= 15 && rearEdge >= 15, `${label} must throw from whole loaded edge (front=${frontEdge}, rear=${rearEdge})`);
+      }
+
+      // Smooth continuous edge-pressure sweep: no binary switch on/off across edge 0..0.72
+      const pressureSamples = [];
+      for (let s = 0; s <= 18; s++) {
+        const e = (s / 18) * 0.72;
+        const ld = 1.0 + 0.55 * e * e;
+        const r = runManeuver({ style: 'snowboard', edge: e, slip: 0.05 * e, load: ld, speed: 16.0, seconds: 0.25 });
+        pressureSamples.push(r.totalMist);
+      }
+      let maxJump = 0;
+      for (let i = 1; i < pressureSamples.length; i++) {
+        assert.ok(pressureSamples[i] >= pressureSamples[i - 1] - 2, 'carve sheet must build monotonically with edge pressure');
+        maxJump = Math.max(maxJump, pressureSamples[i] - pressureSamples[i - 1]);
+      }
+      const peakMist = pressureSamples[pressureSamples.length - 1];
+      assert.ok(peakMist > 35 && maxJump < peakMist * 0.32, `carve sheet must ramp smoothly (maxJump=${maxJump}/${peakMist})`);
+    }
+
+    // D2e-2: Butter snow — pressed nose/tail scrapes a fan of grains + low scrape puffs,
+    //        leaves a low puff at pop and landing, invariant across 60/120 Hz, and extensible via ButterSnowContact
+    {
+      const butterCounts = [];
+      for (const hz of [60, 120]) {
+        const bvfx = new SnowVFX(flatTerrain, false);
+        const pos = new THREE.Vector3(), patch = new THREE.Vector3(), vel = new THREE.Vector3(0, 0, -7.5);
+        for (let i = 0; i < hz; i++) {
+          const t = i / hz;
+          pos.set(0, 0, -7.5 * t);
+          patch.set(0.36 * Math.sin(t * 7.2), 0.002, pos.z - 0.36 * Math.cos(t * 7.2));
+          const hop = t >= 0.35 && t < 0.60;
+          bvfx.update(1 / hz, pos, pos, vel, 0, 0.2, 0, hop, 0, 'snowboard', true, false, -0.15, 0.15, 0, patch);
+        }
+        const pd = bvfx.pressDiagnostics;
+        assert.ok(pd.totalScrapeGrains >= 250, `butter scrape must emit rich grain fan (got ${pd.totalScrapeGrains})`);
+        assert.ok(pd.totalScrapePuffs >= 25, `butter scrape must emit low snow-dust puffs (got ${pd.totalScrapePuffs})`);
+        assert.ok(pd.totalPopPuffs >= 8, `butter pop must leave a low puff (got ${pd.totalPopPuffs})`);
+        assert.ok(pd.totalLandingPuffs >= 10, `butter landing must leave a low puff (got ${pd.totalLandingPuffs})`);
+        butterCounts.push({ ...pd });
+      }
+      assert.equal(butterCounts[0].totalPopPuffs, butterCounts[1].totalPopPuffs, 'pop puff count invariant across 60/120 Hz');
+      assert.equal(butterCounts[0].totalLandingPuffs, butterCounts[1].totalLandingPuffs, 'landing puff count invariant across 60/120 Hz');
+      assert.ok(Math.abs(butterCounts[0].totalScrapeGrains - butterCounts[1].totalScrapeGrains) <= 3, 'butter scrape grains invariant across 60/120 Hz');
+
+      // Extensible ButterSnowContact interface scales smoothly with explicit pressure & slip
+      const lowP = new SnowVFX(flatTerrain, false);
+      const highP = new SnowVFX(flatTerrain, false);
+      const pos = new THREE.Vector3(), patch = new THREE.Vector3(), vel = new THREE.Vector3(0, 0, -7);
+      for (let i = 0; i < 30; i++) {
+        pos.set(0, 0, -7 * (i / 60));
+        patch.set(0.25, 0.002, pos.z - 0.3);
+        lowP.update(1 / 60, pos, pos, vel, 0, 0, 0, false, 0, 'snowboard', true, false, -0.15, 0.15, 0, { point: patch, pressure: 0.4, slip: 0.2 });
+        highP.update(1 / 60, pos, pos, vel, 0, 0, 0, false, 0, 'snowboard', true, false, -0.15, 0.15, 0, { point: patch, pressure: 1.3, slip: 1.1 });
+      }
+      assert.ok(highP.pressDiagnostics.totalScrapeGrains > lowP.pressDiagnostics.totalScrapeGrains * 2.5, 'ButterSnowContact pressure & slip must drive scrape rate');
+    }
+
+    // D2e-3: Straight powder running breaks up round puffs — torn non-circular Row 2/3 atlas shapes,
+    //        more fine powder per puff, and shorter tighter bow-wave puff life than hanging powder turns
+    {
+      const straightGrainToPuff = powderStraight.totalGrains / Math.max(1, powderStraight.totalMist);
+      const turnGrainToPuff = powderTurn.totalGrains / Math.max(1, powderTurn.totalMist);
+      assert.ok(straightGrainToPuff > turnGrainToPuff * 1.35, `straight powder must favor fine powder over puffs (${straightGrainToPuff.toFixed(1)} vs ${turnGrainToPuff.toFixed(1)})`);
+      const mArr = powderStraight.vfx.volume.mistBuffer.array;
+      const nM = Math.min(PLAYER_MIST_CAP_DESKTOP, powderStraight.vfx.volume.mistPlayerCursor || PLAYER_MIST_CAP_DESKTOP);
+      let maxBowWaveLife = 0;
+      for (let i = 0; i < nM; i++) {
+        const kind = Math.floor(mArr[i * 10 + 6] / 16 + 0.0001);
+        if (kind === SPRAY_KIND_POWDER_WAVE) maxBowWaveLife = Math.max(maxBowWaveLife, mArr[i * 10 + 8]);
+      }
+      assert.ok(maxBowWaveLife > 0.35 && maxBowWaveLife <= 0.68, `straight powder bow-wave puff life ${maxBowWaveLife.toFixed(2)}s must stay tight (no detached floating balls)`);
+
+      const px = buildSnowSpriteAtlasPixels(SNOW_ATLAS_SIZE);
+      const tilePx = SNOW_ATLAS_SIZE / 4;
+      for (const row of [2, 3]) {
+        let cvSum = 0;
+        for (let col = 0; col < 4; col++) {
+          const radii = [];
+          for (let a = 0; a < 32; a++) {
+            const th = (a / 32) * Math.PI * 2;
+            let maxR = 0;
+            for (let step = 1; step < tilePx * 0.48; step++) {
+              const ix = Math.min(tilePx - 1, Math.max(0, Math.round(tilePx * 0.5 + Math.cos(th) * step)));
+              const iy = Math.min(tilePx - 1, Math.max(0, Math.round(tilePx * 0.5 + Math.sin(th) * step)));
+              const alpha = px[((row * tilePx + iy) * SNOW_ATLAS_SIZE + (col * tilePx + ix)) * 4] / 255;
+              if (alpha > 0.22) maxR = step;
+            }
+            radii.push(maxR);
+          }
+          const mean = radii.reduce((a, b) => a + b, 0) / radii.length;
+          const sd = Math.sqrt(radii.reduce((s, r) => s + (r - mean) * (r - mean), 0) / radii.length);
+          cvSum += sd / Math.max(1, mean);
+        }
+        assert.ok(cvSum / 4 >= 0.20, `atlas row ${row} radial CV ${(cvSum / 4).toFixed(3)} too circular (must be torn non-round shapes)`);
+      }
+    }
+
     // 3. 30, 60, and 120 Hz timestep invariance + mobilePerf cheaper path + bounded updateRanges
     const ref60 = runManeuver({ style: 'snowboard', edge: 0.68, slip: 0.22, load: 1.5, powder: 0.35, landing: true, hz: 60, seconds: 1.0 });
     for (const hz of [30, 120]) {
@@ -1716,57 +1867,98 @@ try {
         updatedLabel: 'test',
       };
 
-      // Calm wind (< 15 km/h) at noon must disable spindrift completely (0 probes, 0 draws)
-      ridgeVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
-      ridgeVfx.setWeather({ ...clearColdWx, windKmh: 10 });
-      assert.equal(ridgeVfx.blowing.spindriftStrength, 0, 'calm 10 km/h wind must keep spindrift idle');
-      ridgeVfx.update(1 / 60, new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), 0, 0, 0, false, 0, 'ski', false);
-      assert.equal(ridgeVfx.blowing.mesh.visible, false, 'calm noon BlowingSnow must cost 0 draw calls');
-      assert.equal(ridgeVfx.blowing.mesh.geometry.instanceCount, 0, 'calm noon BlowingSnow must have 0 instances');
+      const clearWarmCalmWx = {
+        ...clearColdWx,
+        tempC: 0,
+        feelsLikeC: -2,
+        windKmh: 6,
+      };
 
-      // Brisk wind (28 km/h) on exposed ridge enables spindrift; cold morning enables diamond dust
+      // Warm & calm noon must disable spindrift & crystals completely (0 probes, 0 draws, 0 instances)
+      ridgeVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
+      ridgeVfx.setWeather(clearWarmCalmWx);
+      assert.equal(ridgeVfx.blowing.spindriftStrength, 0, 'warm calm wind must keep ridge spindrift idle');
+      assert.equal(ridgeVfx.blowing.pisteSpindriftStrength, 0, 'warm calm wind must keep piste spindrift idle');
+      assert.equal(ridgeVfx.blowing.diamondDustStrength, 0, 'warm calm weather must keep drifting crystals idle');
+      ridgeVfx.update(1 / 60, new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), 0, 0, 0, false, 0, 'ski', false);
+      assert.equal(ridgeVfx.blowing.mesh.visible, false, 'warm calm BlowingSnow must cost 0 draw calls');
+      assert.equal(ridgeVfx.blowing.mesh.geometry.instanceCount, 0, 'warm calm BlowingSnow must have 0 instances');
+
+      // Cold piste day (e.g. Jiangjunshan default: -11 C, 12 km/h, noon) brings subtle life:
+      // low piste spindrift snakes + a few near-camera drifting crystals in <= 64 compact instances
+      const pisteVfx = new SnowVFX(flatTerrain, false);
+      pisteVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
+      pisteVfx.setWeather({ ...clearColdWx, tempC: -11, windKmh: 12 });
+      const zero = new THREE.Vector3();
+      for (let f = 0; f < 10; f++) {
+        pisteVfx.update(1 / 60, zero, zero, zero, 0, 0, 0, false, 0, 'ski', false);
+      }
+      assert.ok(pisteVfx.blowing.pisteSpindriftStrength > 0.15, 'cold piste day must enable subtle piste spindrift');
+      assert.ok(pisteVfx.blowing.activePisteSnakeCount > 0, 'open piste must spawn ground-hugging spindrift snakes');
+      assert.ok(pisteVfx.blowing.diamondDustStrength > 0.25, 'cold noon must keep a few subtle drifting crystals');
+      assert.ok(
+        pisteVfx.blowing.mesh.visible && pisteVfx.blowing.mesh.geometry.instanceCount <= 64,
+        `clear cold piste BlowingSnow instanceCount ${pisteVfx.blowing.mesh.geometry.instanceCount} must stay compact (<=64)`
+      );
+
+      // Brisk wind (28 km/h) on exposed ridge enables stronger ridge spindrift; cold morning strengthens crystals
       ridgeVfx.setTint(0xffffff, new THREE.Vector3(0.75, 0.21, 0.62).normalize(), new THREE.Color(0xffdeb8), 0, 'morning');
       ridgeVfx.setWeather(clearColdWx);
       valleyVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
       valleyVfx.setWeather(clearColdWx);
       assert.ok(ridgeVfx.uniforms.uWindVec.value.x > 7.0, 'live westerly wind must drive +X wind vector');
-      assert.ok(ridgeVfx.blowing.diamondDustStrength > 0.75, 'cold clear morning must enable sparse diamond dust');
+      const morningCrystal = ridgeVfx.blowing.diamondDustStrength;
+      assert.ok(morningCrystal > 0.75, 'cold clear morning must enable sparkling drifting crystals');
       assert.equal(ridgeVfx.blowing.flurryStrength, 0, 'clear sky must have zero constant snowfall discs');
+      assert.ok(
+        ridgeVfx.blowing.spindriftStrength > ridgeVfx.blowing.pisteSpindriftStrength,
+        'ridge spindrift must be stronger than piste spindrift'
+      );
 
       ridgeVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
-      assert.equal(ridgeVfx.blowing.diamondDustStrength, 0, 'noon sun must disable morning diamond dust');
+      assert.ok(
+        ridgeVfx.blowing.diamondDustStrength > 0.25 && ridgeVfx.blowing.diamondDustStrength < morningCrystal,
+        'cold noon crystals must stay subtler than crisp morning light'
+      );
 
-      const zero = new THREE.Vector3();
       for (let f = 0; f < 45; f++) {
         ridgeVfx.update(1 / 60, zero, zero, zero, 0, 0, 0, false, 0, 'ski', false);
         valleyVfx.update(1 / 60, zero, zero, zero, 0, 0, 0, false, 0, 'ski', false);
       }
       assert.ok(ridgeVfx.blowing.activeRidgeCount > 0, 'exposed DEM ridge must spawn spindrift anchors');
       assert.equal(valleyVfx.blowing.activeRidgeCount, 0, 'sheltered forested hollow must not spawn ridge spindrift');
-      assert.equal(valleyVfx.blowing.mesh.visible, false, 'idle BlowingSnow must cost 0 draw calls');
-      assert.equal(valleyVfx.blowing.mesh.geometry.instanceCount, 0, 'idle BlowingSnow must have 0 instances');
+      assert.equal(valleyVfx.blowing.activePisteSnakeCount, 0, 'sheltered dense forest must not spawn open-piste spindrift snakes');
 
-      // Moving far away from ridge must evict anchors and drop BlowingSnow back to 0 draw calls
+      // Warm calm sheltered hollow costs 0 draw calls
+      valleyVfx.setWeather(clearWarmCalmWx);
+      valleyVfx.update(1 / 60, zero, zero, zero, 0, 0, 0, false, 0, 'ski', false);
+      assert.equal(valleyVfx.blowing.mesh.visible, false, 'idle warm calm BlowingSnow must cost 0 draw calls');
+      assert.equal(valleyVfx.blowing.mesh.geometry.instanceCount, 0, 'idle warm calm BlowingSnow must have 0 instances');
+
+      // Moving far away from ridge must evict anchors; warm calm hides completely
       const farAway = new THREE.Vector3(500, 0, 500);
       ridgeVfx.update(1 / 60, farAway, farAway, zero, 0, 0, 0, false, 0, 'ski', false);
       assert.equal(ridgeVfx.blowing.activeRidgeCount, 0, 'far ridge anchors must be evicted');
-      assert.equal(ridgeVfx.blowing.mesh.visible, false, 'far BlowingSnow must hide completely');
+      ridgeVfx.setWeather(clearWarmCalmWx);
+      ridgeVfx.update(1 / 60, farAway, farAway, zero, 0, 0, 0, false, 0, 'ski', false);
+      assert.equal(ridgeVfx.blowing.mesh.visible, false, 'warm calm far BlowingSnow must hide completely');
 
-      // Light snow (Songhua Lake default!) uses compact Band 0 only (<= 140 instances, zero dead instances!)
+      // Light snow (Songhua Lake default!) stays compact (<= 164 instances across crystals + piste snakes + flurries)
       ridgeVfx.setWeather({ ...clearColdWx, condition: 'light_snow', windKmh: 10, snowfallCmHr: 0.6 });
       ridgeVfx.update(1 / 60, zero, zero, zero, 0, 0, 0, false, 0, 'ski', false);
       assert.equal(ridgeVfx.blowing.mesh.visible, true);
       assert.ok(
-        ridgeVfx.blowing.mesh.geometry.instanceCount > 0 && ridgeVfx.blowing.mesh.geometry.instanceCount <= 140,
-        `light_snow BlowingSnow instanceCount ${ridgeVfx.blowing.mesh.geometry.instanceCount} must stay compact (<=140)`
+        ridgeVfx.blowing.mesh.geometry.instanceCount > 0 && ridgeVfx.blowing.mesh.geometry.instanceCount <= 164,
+        `light_snow BlowingSnow instanceCount ${ridgeVfx.blowing.mesh.geometry.instanceCount} must stay compact (<=164)`
       );
 
-      // Heavy snow enables flurries
+      // Heavy snow enables flurries and disables near-camera crystals
       ridgeVfx.setWeather({ ...clearColdWx, condition: 'heavy_snow', snowfallCmHr: 2.4 });
       assert.ok(ridgeVfx.blowing.flurryStrength > 0.75 && ridgeVfx.blowing.diamondDustStrength === 0);
 
       // ForestPlacement spatial-cell lookup in CanopySnowfall: straight calm piste run lined by trees
-      // at 14 m lateral offset must stay completely idle (0 bursts, 0 draw calls, 0 GPU uploads)
+      // at 14 m lateral offset must keep CanopySnowfall completely idle (0 bursts, 0 draws), and
+      // BlowingSnow compact on cold days / hidden on warm calm days
       {
         const mockScene = new THREE.Scene();
         const forestGrp = new THREE.Group();
@@ -1783,7 +1975,7 @@ try {
         const forestVfx = new SnowVFX(flatTerrain, false);
         mockScene.add(forestGrp, forestVfx.group);
         forestVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
-        forestVfx.setWeather({ ...clearColdWx, windKmh: 12 });
+        forestVfx.setWeather(clearWarmCalmWx);
         const rPos = new THREE.Vector3(0, 0, 0);
         const rVel = new THREE.Vector3(0, 0, -15);
         for (let s = 0; s < 60; s++) {
@@ -1791,10 +1983,10 @@ try {
           forestVfx.update(1 / 60, rPos, rPos, rVel, 0, 0, 0, false, 0, 'ski', true);
         }
         assert.equal(forestVfx.canopy.totalRiderBursts, 0, 'mid-piste straight ride must not trigger treeline canopy shed');
-        assert.equal(forestVfx.canopy.totalGustBursts, 0, 'calm 12 km/h wind must not trigger canopy gust bursts');
+        assert.equal(forestVfx.canopy.totalGustBursts, 0, 'calm wind must not trigger canopy gust bursts');
         assert.equal(forestVfx.canopy.mesh.visible, false, 'calm forested straight run must keep CanopySnowfall hidden');
         assert.equal(forestVfx.canopy.mesh.geometry.instanceCount, 0);
-        assert.equal(forestVfx.blowing.mesh.visible, false, 'calm forested straight run must keep BlowingSnow hidden');
+        assert.equal(forestVfx.blowing.mesh.visible, false, 'warm calm forested straight run must keep BlowingSnow hidden');
       }
 
       // CanopySnowfall: rider pass at 30, 60, and 120 Hz must trigger the same single tree burst,

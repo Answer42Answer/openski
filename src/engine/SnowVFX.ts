@@ -3,8 +3,15 @@ import type { LiveWeatherInfo, RideStyle, TimeOfDay } from '../types';
 import type { TerrainField } from './TerrainField';
 import type { PressPose } from './PressPose';
 import { CarveTracks } from './CarveTracks';
-import { PressSnow } from './PressSnow';
+import {
+  PressSnow,
+  type ButterSnowContact,
+  type PressContactInput,
+  type PressSnowDiagnostics,
+} from './PressSnow';
 import { patchMaterialWithTerrainLight } from './TerrainLighting';
+
+export type { ButterSnowContact, PressContactInput, PressSnowDiagnostics };
 import { createAirborneSnowUniforms, type AirborneSnowUniforms } from './SprayLighting';
 import {
   PLAYER_SPRAY_CAP,
@@ -112,8 +119,12 @@ export class SnowVFX {
     patchMaterialWithTerrainLight(this.tracks.mesh.material as THREE.Material, {
       snowDepth: terrain.snowDepth,
     });
-    this.press = new PressSnow((p, v, sizeAndKind, life, age, slopePack) =>
-      this.volume.spawnPlayerParticle(p, v, sizeAndKind, life, age, slopePack, this.snowTime)
+    this.press = new PressSnow(
+      (p, v, sizeAndKind, life, age, slopePack) =>
+        this.volume.spawnPlayerParticle(p, v, sizeAndKind, life, age, slopePack, this.snowTime),
+      (p, v, sizeAndKind, life, age, slopePack) =>
+        this.volume.spawnPlayerMist(p, v, sizeAndKind, life, age, slopePack, this.snowTime),
+      mobilePerf
     );
 
     this.group.add(this.tracks.mesh);
@@ -134,6 +145,10 @@ export class SnowVFX {
 
   public get diagnostics(): SprayDiagnostics {
     return this.volume.diagnostics;
+  }
+
+  public get pressDiagnostics(): PressSnowDiagnostics {
+    return this.press.diagnostics;
   }
 
   /**
@@ -225,6 +240,7 @@ export class SnowVFX {
     this.dynamics.inclination = 0;
     this.volume.reset();
     this.canopy.reset();
+    this.press.reset();
     this.press.end(this.tracks);
     this.tracks.clear();
   }
@@ -306,6 +322,10 @@ export class SnowVFX {
     this.volume.emitFallSpray(pose, vx, vz, down, dt, side, this.snowTime);
   }
 
+  private takePressGrains = (rate: number): number =>
+    this.budget.take(this.lastSafeDt, rate, this.mobilePerf);
+  private lastSafeDt = 0;
+
   public update(
     dt: number,
     cameraPos: THREE.Vector3,
@@ -322,9 +342,10 @@ export class SnowVFX {
     leftSki = -0.12,
     rightSki = 0.12,
     powderDepth = 0,
-    pressContact?: THREE.Vector3
+    pressContact?: PressContactInput
   ): void {
     const safeDt = Math.min(Math.max(0, dt), 0.05);
+    this.lastSafeDt = safeDt;
     this.snowTime += safeDt;
     this.uniforms.uSnowTime.value = this.snowTime;
 
@@ -334,14 +355,21 @@ export class SnowVFX {
       this.uniforms.uFloodIntensity.value = 0;
     }
 
-    const pressing = Boolean(pressContact) && !airborne;
-    if (!pressing) {
-      this.press.end(this.tracks);
-    }
+    const pressing = this.press.step(
+      this.terrain,
+      this.tracks,
+      skiModeActive && !grinding ? pressContact : undefined,
+      riderPos,
+      riderVel,
+      airborne,
+      this.dynamics.load,
+      this.dynamics.slip,
+      this.dynamics.press,
+      this.takePressGrains,
+      safeDt
+    );
 
-    if (pressing && pressContact) {
-      const grains = this.budget.take(safeDt, 56 * Math.hypot(riderVel.x, riderVel.z), this.mobilePerf);
-      this.press.stamp(this.terrain, this.tracks, pressContact, grains, safeDt);
+    if (pressing) {
       this.volume.updatePlayer(
         safeDt,
         this.snowTime,

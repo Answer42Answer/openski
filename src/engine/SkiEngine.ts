@@ -28,6 +28,7 @@ import { TerrainField } from './TerrainField';
 import { AtmosphereSystem } from './AtmosphereSystem';
 import { AlpinePostFX } from './PostFX';
 import { ResortBuilder, type AnimatedLiftTrack } from './ResortBuilder';
+import type { ResortFacilitiesData } from './FacilityRules';
 import { TerrainParkSystem } from './TerrainParkSystem';
 import { SkiJumpSystem } from './SkiJumpSystem';
 import { CollisionWorld } from './CollisionWorld';
@@ -454,7 +455,7 @@ export class SkiEngine {
       )
     );
 
-    const [, resortData, cityData, localWays] = await Promise.all([
+    const [, resortData, cityData, localWays, facilitiesData] = await Promise.all([
       this.terrain.load(dataDir, {
         onMeta: tracker.makeReporter('terrain_meta'),
         onHeightmap: tracker.makeReporter('heightmap'),
@@ -465,6 +466,9 @@ export class SkiEngine {
       (this.resortMeta?.id??'jiangjunshan')==='jiangjunshan'
         ? fetch(`${dataDir}/valley_streets.json`).then(r=>r.ok?r.json() as Promise<Pick<CityData,'roads'>>:undefined)
           .catch(()=>undefined) : undefined,
+      fetch(`${dataDir}/facilities.json`)
+        .then((r) => (r.ok ? (r.json() as Promise<ResortFacilitiesData>) : null))
+        .catch(() => null),
       this.character.load((key, loaded, total) => tracker.makeReporter(key)(loaded, total)),
       this.atmosphere.loadRealOuterVista(dataDir, this.terrain.rockRelief,this.terrain.scree,this.terrain.winterCover.texture),
       prefetchSharedModels,
@@ -519,7 +523,7 @@ export class SkiEngine {
       ? `LIT BY @${this.resortMeta.litBy.name || this.resortMeta.litBy.github}`
       : undefined;
     await Promise.all([
-      this.resortBuilder.buildAll(resortData, cityData, litByLabel),
+      this.resortBuilder.buildAll(resortData, cityData, litByLabel, facilitiesData),
       this.crowd.init(resortData.trails, resortData.lifts, resortData.landmarks,this.character.fabricRelief),
     ]);
     if (this.disposed) return;
@@ -2226,7 +2230,9 @@ export class SkiEngine {
       if (stadiumOn > 0.01) {
         const fwdX = -Math.sin(this.physics.headingRad);
         const fwdZ = -Math.cos(this.physics.headingRad);
-        const targetOnPiste = telemetry.inBackcountry ? 0.12 : 1.0;
+        const targetOnPiste = telemetry.inBackcountry
+          ? 0.06
+          : this.resortBuilder.getNightIllumination(this.physics.pos.x, this.physics.pos.z);
         const desiredMain = 56 * stadiumOn * targetOnPiste;
         const desiredAhead = 42 * stadiumOn * targetOnPiste;
         this.nightPisteLight.intensity = THREE.MathUtils.lerp(this.nightPisteLight.intensity, desiredMain, Math.min(1, dt * 6));

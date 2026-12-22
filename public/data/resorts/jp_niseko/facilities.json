@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "resortId": "jp_niseko",
+  "provenance": "sourced",
+  "sources": [
+    {
+      "title": "Niseko United Official Website — Night Skiing & All-Mountain Lift/Course Guide",
+      "url": "https://www.niseko.ne.jp/en/",
+      "note": "Official Niseko United night skiing coverage across Grand Hirafu, Hanazono (Symphony Gondola: Juicy Fruit & Colly's Folly), Niseko Village (Village Express & Banzai Chair), and Annupuri (Jumbo Quad #1)."
+    },
+    {
+      "title": "Niseko Tokyu Grand Hirafu Official Course & Night Skiing Map",
+      "url": "https://www.grand-hirafu.jp/",
+      "note": "Grand Hirafu lower and mid-mountain floodlit night courses (Family, Center, Holiday, Shirakaba, Alpen, Boyo, lower/mid Super); upper peak and backcountry gate zones are unlit."
+    }
+  ],
+  "nightSkiing": {
+    "enabled": true,
+    "provenance": "sourced",
+    "hoursNote": "16:00–19:00 (Annupuri 16:30–19:30)",
+    "litMagicCarpets": false,
+    "mastSpacingM": 62,
+    "litTrails": [
+      {
+        "trail": "tr_213542145",
+        "provenance": "sourced",
+        "note": "Grand Hirafu — Family Course (ファミリーコース)"
+      },
+      {
+        "trail": "tr_213556362",
+        "provenance": "sourced",
+        "note": "Grand Hirafu — Center Course (センターコース)"
+      },
+      {
+        "trail": "tr_213556371",
+        "provenance": "sourced",
+        "note": "Grand Hirafu — Holiday Course (ホリデーコース)"
+      },
+      {
+        "trail": "tr_213556383",
+        "provenance": "sourced",
+        "note": "Grand Hirafu — Shirakaba Course (白樺コース)"
+      },
+      {
+        "trail": "tr_213556357",
+        "provenance": "sourced",
+        "note": "Grand Hirafu — Alpen Course (アルペンコース)"
+      },
+      {
+        "trail": "tr_213556360",
+        "provenance": "sourced",
+        "note": "Grand Hirafu — Boyo Course (望羊コース)"
+      },
+      {
+        "trail": "tr_213556385",
+        "range": [0.32, 1.0],
+        "provenance": "inferred",
+        "note": "Grand Hirafu — Super Course (スーパーコース) mid/lower lit pitch; exact upper lamp cutoff fraction inferred"
+      },
+      {
+        "trail": "tr_1109178094",
+        "provenance": "sourced",
+        "note": "Hanazono — Juicy Fruit (Symphony Gondola night run)"
+      },
+      {
+        "trail": "tr_1109178098",
+        "provenance": "sourced",
+        "note": "Hanazono — Colly's Folly (コリーズフォリー, Symphony Gondola night run)"
+      },
+      {
+        "trail": "tr_506403445",
+        "provenance": "sourced",
+        "note": "Niseko Village — Banzai (ばんざい, Banzai Chair night run)"
+      },
+      {
+        "trail": "tr_506403449",
+        "provenance": "sourced",
+        "note": "Niseko Village — Final Fling (ファイナルフリング, Village Express night run)"
+      },
+      {
+        "trail": "tr_506403452",
+        "provenance": "inferred",
+        "note": "Niseko Village — Cruiser Course (クルーザーコース, lower Village Express night connector; OSM segment extent inferred)"
+      },
+      {
+        "trail": "tr_457906881",
+        "provenance": "sourced",
+        "note": "Annupuri — Junior Course (ジュニアコース, Jumbo Quad #1 night run)"
+      },
+      {
+        "trail": "tr_457906891",
+        "provenance": "sourced",
+        "note": "Annupuri — Family Course (ファミリーコース (2))"
+      },
+      {
+        "trail": "tr_457906889",
+        "provenance": "sourced",
+        "note": "Annupuri — Paradise Course (パラダイスコース)"
+      }
+    ],
+    "note": "Upper mountain courses (Youtei Sunset, Annupuri Expert 76, Miharashi, Strawberry/Blueberry Fields, Silver Dream, Stairway to Heaven, Wonderland) have no night lighting."
+  },
+  "snowmaking": {
+    "provenance": "inferred",
+    "mode": "listed",
+    "runs": ["tr_213542145", "tr_1109178094", "tr_506403445"],
+    "maxElevationM": 520,
+    "spacingM": 175,
+    "side": 1,
+    "note": "Niseko relies predominantly on natural snowfall; limited base-area snowmaking along lower Hirafu/Hanazono/Village beginner slopes is inferred."
+  },
+  "startArch": {
+    "provenance": "inferred",
+    "enabled": false
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "resortId": "jiangjunshan",
+  "provenance": "sourced",
+  "sources": [
+    {
+      "title": "新疆维吾尔自治区人民政府网 — 阿勒泰将军山国际滑雪度假区冰雪季与夜场运营报道",
+      "url": "https://www.xinjiang.gov.cn/",
+      "note": "城中高山滑雪场夜场常态化开放（约20:00–23:00），点亮金光大道及初级夜滑区俯瞰阿勒泰夜景。"
+    },
+    {
+      "title": "中国新闻网 (chinanews.com.cn) — 阿勒泰将军山滑雪场南坡银光大道与夜场照明设施报道",
+      "url": "https://www.chinanews.com.cn/",
+      "note": "南坡银光大道与北坡金光大道配备高功率夜滑照明系统；高海拔陡峭黑道及野雪道夜间不开放。"
+    }
+  ],
+  "nightSkiing": {
+    "enabled": true,
+    "provenance": "sourced",
+    "hoursNote": "20:00–23:00",
+    "litMagicCarpets": true,
+    "mastSpacingM": 58,
+    "litTrails": [
+      {
+        "trail": "1020463120",
+        "provenance": "sourced",
+        "note": "金光大道（北坡常态化夜场核心长道）"
+      },
+      {
+        "trail": "1095470825",
+        "provenance": "sourced",
+        "note": "银光大道（南坡大功率照明夜场长道）"
+      },
+      {
+        "trail": "1007849606",
+        "provenance": "sourced",
+        "note": "A区初级练习道（A区大厅前夜滑区）"
+      },
+      {
+        "trail": "1344750347",
+        "provenance": "inferred",
+        "note": "A区凯旋连接道（A区夜场下部连接线，OSM 线段对应为推断）"
+      },
+      {
+        "trail": "1344750345",
+        "provenance": "inferred",
+        "note": "阳光大道（初级夜滑开放区，按雪场初级夜滑分区推断）"
+      }
+    ],
+    "note": "佛光道、向光道、云海大道、追光道、克兰谷、至妙谷、鹿鸣谷及K跳台区无夜场灯杆。"
+  },
+  "snowmaking": {
+    "provenance": "inferred",
+    "mode": "groomed",
+    "spacingM": 130,
+    "side": 1,
+    "note": "主压雪道单侧布设造雪枪与给水栓，具体桩位为推断。"
+  },
+  "startArch": {
+    "provenance": "inferred",
+    "enabled": true,
+    "trail": "1020463120"
+  }
+}

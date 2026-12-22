@@ -1,4 +1,5 @@
 import { PisteSurface, ceiling } from './PisteSurface';
+import { PisteEdges } from './PisteEdges';
 import { WinterCover, winterGround } from './WinterCover';
 import { LiftAprons } from './LiftAprons';
 import { SnowImprint } from './SnowImprint';
@@ -134,6 +135,7 @@ export class TerrainField {
   private flowBoundsCpu = new THREE.Vector4(-2000, -2000, 4000, 4000);
   private meshSegs = 640; // High-density 640x640 alpine terrain mesh (~13m vertex spacing -> razor-sharp ridges & couloirs!)
   pisteSurface?:PisteSurface;
+  public pisteEdges?: PisteEdges;
   private meshVertexHeights!: Float32Array;
   private heightModifier: ((x: number, z: number) => number) | null = null;
   private heightOverride: ((x: number, z: number, baseH: number) => number) | null = null;
@@ -447,6 +449,27 @@ export class TerrainField {
     ];
   }
 
+  public sampleWinterCover(x: number, z: number): number | null {
+    const img = this.winterCover.texture.image as { width?: number; height?: number; data?: Uint8Array } | undefined;
+    if (!img || !img.data || !img.width || img.width <= 1) return null;
+    const size = img.width;
+    let ux: number;
+    let uz: number;
+    if (size === 2048) {
+      const dx = Math.max(0, Math.abs(x) - 5120);
+      const dz = Math.max(0, Math.abs(z) - 5120);
+      ux = (x + Math.sign(x) * ((2 * dx) / (1 + Math.sqrt(1 + dx / 1024)) - dx)) / 20480 + 0.5;
+      uz = (z + Math.sign(z) * ((2 * dz) / (1 + Math.sqrt(1 + dz / 1024)) - dz)) / 20480 + 0.5;
+    } else {
+      ux = x / (size * 10) + 0.5;
+      uz = z / (size * 10) + 0.5;
+    }
+    if (ux <= 0.002 || ux >= 0.998 || uz <= 0.002 || uz >= 0.998) return null;
+    const px = Math.min(size - 1, Math.max(0, Math.floor(ux * size)));
+    const pz = Math.min(size - 1, Math.max(0, Math.floor(uz * size)));
+    return img.data[pz * size + px] / 255;
+  }
+
   private createSnowNormalTexture(): THREE.DataTexture {
     const size = 256;
     const data = new Uint8Array(size * size * 4);
@@ -491,11 +514,29 @@ export class TerrainField {
    * - Raises subtle snowcat-piled snow berms along outer piste shoulders (never inside trail junctions!)
    * - Updates meshVertexHeights & smooth vertex normals BEFORE kickers, fences, and lifts are placed -> 0.0mm clipping!
    */
-  public gradeTrails(trails: TrailData[]): void {
+  public gradeTrails(trails: TrailData[], edges?: PisteEdges): void {
+    this.pisteEdges =
+      edges ??
+      new PisteEdges(trails, {
+        terrain: {
+          getHeight: (x, z) => this.getRawDemHeight(x, z),
+          sampleSplat: this.splatData ? (x, z) => this.sampleSplat(x, z) : undefined,
+          sampleWinterCover: (x, z) => this.sampleWinterCover(x, z),
+        },
+      });
     const geom = this.mesh.geometry as THREE.PlaneGeometry;
     const pos = geom.attributes.position as THREE.BufferAttribute;
     const cellSize = 48;
-    type Sample = { x: number; z: number; y: number; halfW: number; trailId: string };
+    type Sample = {
+      x: number;
+      z: number;
+      y: number;
+      tx: number;
+      tz: number;
+      left: number;
+      right: number;
+      trailId: string;
+    };
     const grid = new Map<string, Sample[]>();
 
     for (const tr of trails) {
@@ -503,21 +544,33 @@ export class TerrainField {
       if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park' && tr.pisteType !== 'ski_jump') {
         continue;
       }
-      const halfW = Math.min(25, Math.max(13.5, tr.width * 0.46));
-      const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
-      const steps = Math.max(10, Math.floor(tr.length / 8.0));
-      for (let s = 0; s <= steps; s++) {
-        const pt = curve.getPointAt(s / steps);
-        const cy = tr.osmWays ? pt.y : this.getRawDemHeight(pt.x, pt.z);
-        const cx = Math.floor(pt.x / cellSize);
-        const cz = Math.floor(pt.z / cellSize);
+      const runSamples = this.pisteEdges.samples(tr.id);
+      if (runSamples.length === 0) continue;
+      const curve = tr.osmWays
+        ? new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])))
+        : null;
+      const totalDist = Math.max(1, runSamples[runSamples.length - 1].dist);
+      for (let s = 0; s < runSamples.length; s++) {
+        const ps = runSamples[s];
+        const cy = curve ? curve.getPointAt(THREE.MathUtils.clamp(ps.dist / totalDist, 0, 1)).y : this.getRawDemHeight(ps.x, ps.z);
+        const cx = Math.floor(ps.x / cellSize);
+        const cz = Math.floor(ps.z / cellSize);
         const key = `${cx},${cz}`;
         let list = grid.get(key);
         if (!list) {
           list = [];
           grid.set(key, list);
         }
-        list.push({ x: pt.x, z: pt.z, y: cy, halfW, trailId: tr.id });
+        list.push({
+          x: ps.x,
+          z: ps.z,
+          y: cy,
+          tx: ps.tx,
+          tz: ps.tz,
+          left: ps.left,
+          right: ps.right,
+          trailId: tr.id,
+        });
       }
     }
 
@@ -543,16 +596,20 @@ export class TerrainField {
           if (!list) continue;
           for (let k = 0; k < list.length; k++) {
             const sp = list[k];
-            const d = Math.hypot(vx - sp.x, vz - sp.z);
-            const outerR = sp.halfW + 16.0;
+            const dx = vx - sp.x;
+            const dz = vz - sp.z;
+            const side = -dx * sp.tz + dz * sp.tx;
+            const halfW = side < 0 ? sp.left : sp.right;
+            const d = Math.hypot(dx, dz);
+            const outerR = halfW + 16.0;
             if (d > outerR) continue;
 
-            const dNorm = d / sp.halfW;
+            const dNorm = d / halfW;
             if (dNorm < bestDistNorm) bestDistNorm = dNorm;
             if (dNorm < 1.05) trailsInside++;
 
-            if (d < sp.halfW + 8.0) {
-              const t = 1 - THREE.MathUtils.smoothstep(d, sp.halfW * 0.25, sp.halfW + 8.0);
+            if (d < halfW + 8.0) {
+              const t = 1 - THREE.MathUtils.smoothstep(d, halfW * 0.25, halfW + 8.0);
               // Weight by proximity so intersecting trails blend C1-smoothly!
               const w = (1.0 / (d + 3.0)) * t;
               wSum += w;
@@ -614,7 +671,11 @@ export class TerrainField {
       len2: number;
       rx: number;
       rz: number;
-      halfW: number;
+      left0: number;
+      left1: number;
+      right0: number;
+      right1: number;
+      maxHalfW: number;
     };
     const cellSize = 64;
     const segGrid = new Map<string, Seg[]>();
@@ -628,17 +689,17 @@ export class TerrainField {
       if (tr.pisteType !== 'downhill' && tr.pisteType !== 'snow_park' && tr.pisteType !== 'ski_jump') {
         continue;
       }
-      const halfW = Math.min(25, Math.max(13.5, tr.width * 0.46));
-      const curve = new THREE.CatmullRomCurve3(tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
-      const steps = Math.max(10, Math.floor(tr.length / 12.0));
-      let prev = curve.getPointAt(0);
-      for (let s = 1; s <= steps; s++) {
-        const cur = curve.getPointAt(s / steps);
+      const runSamples = this.pisteEdges?.samples(tr.id) ?? [];
+      if (runSamples.length < 2) continue;
+      for (let s = 1; s < runSamples.length; s++) {
+        const prev = runSamples[s - 1];
+        const cur = runSamples[s];
         const dx = cur.x - prev.x;
         const dz = cur.z - prev.z;
         const len2 = dx * dx + dz * dz;
         if (len2 > 0.25) {
           const invLen = 1.0 / Math.sqrt(len2);
+          const maxHalfW = Math.max(prev.left, prev.right, cur.left, cur.right);
           const seg: Seg = {
             ax: prev.x,
             az: prev.z,
@@ -647,9 +708,13 @@ export class TerrainField {
             len2,
             rx: -dz * invLen,
             rz: dx * invLen,
-            halfW,
+            left0: prev.left,
+            left1: cur.left,
+            right0: prev.right,
+            right1: cur.right,
+            maxHalfW,
           };
-          const pad = halfW + 22;
+          const pad = maxHalfW + 22;
           const x0 = Math.min(prev.x, cur.x) - pad;
           const x1 = Math.max(prev.x, cur.x) + pad;
           const z0 = Math.min(prev.z, cur.z) - pad;
@@ -675,7 +740,6 @@ export class TerrainField {
             }
           }
         }
-        prev = cur;
       }
     }
 
@@ -721,16 +785,22 @@ export class TerrainField {
           const vx = wx - projX;
           const vz = wz - projZ;
           const dist = Math.hypot(vx, vz);
-          if (dist > seg.halfW + 18.0) continue;
+          if (dist > seg.maxHalfW + 18.0) continue;
+
+          const signedLat = vx * seg.rx + vz * seg.rz;
+          const edgeW =
+            signedLat < 0
+              ? seg.left0 + (seg.left1 - seg.left0) * t
+              : seg.right0 + (seg.right1 - seg.right0) * t;
 
           // Keep closest groomed centerline so signedLat stays smooth & continuous past trail borders
           if (dist < bestAbsLat) {
             bestAbsLat = dist;
-            bestSignedLat = vx * seg.rx + vz * seg.rz;
+            bestSignedLat = signedLat;
             bestRx = seg.rx;
             bestRz = seg.rz;
           }
-          const m = 1 - THREE.MathUtils.smoothstep(dist, seg.halfW - 2.0, seg.halfW + 4.5);
+          const m = 1 - THREE.MathUtils.smoothstep(dist, edgeW - 2.0, edgeW + 4.0);
           if (m > bestMask) bestMask = m;
         }
 

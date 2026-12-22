@@ -31,27 +31,34 @@ export const wallScan = `
   // respond to the actual sun instead of a painted light/dark texture.
   // Inferred strata and overhangs affect illumination only. Output is
   // (normal offset XZ, exposed ledge fraction, leeward occlusion).
-  vec4 rockFace(vec2 grade,float gap,float y,vec3 wall,vec3 debris,vec2 sun,float span){
+  vec4 rockFace(vec2 grade,vec2 bend,float gap,float y,vec3 wall,vec3 debris,vec2 sun,float span){
     float slope2=dot(grade,grade);
-    float steep=smoothstep(.065,.304,slope2);
     vec2 fall=grade*inversesqrt(.0025+slope2);
     vec2 contour=vec2(-fall.y,fall.x);
-    float shoulder=smoothstep(.012,.22,gap);
-    float groove=smoothstep(.034,.28,-gap);
-    // A dipping bed, broken by the wall scan. Filter it out when
-    // a pixel spans much of its roughly 24 m vertical period.
+    float shoulder=smoothstep(.025,.26,gap);
+    float groove=smoothstep(.026,.24,-gap);
+    // Positive openness and an aspect into the inferred NW wind
+    // favour scour. Narrow concavities hold snow even on steep slopes.
+    float wind=dot(grade,vec2(-.86,-.51));
+    float scour=shoulder*smoothstep(.017,.165,slope2+.18*wind);
+    float steep=smoothstep(.039,.26,slope2+.068*scour);
     float bedding=0.;
     #ifndef SNOW_MOBILE
       bedding=sin(.263*y+5.6*wall.b+3.2*debris.b)*(1.-smoothstep(3.,11.,span));
     #endif
-    float ledge=steep*smoothstep(-.12,.25,.21*bedding+(.5-wall.b)+.46*(.5-debris.b)
-                                +.12*shoulder-.19*groove);
+    float broken=.19*bedding+(.5-wall.b)+.46*(.5-debris.b);
+    float ledge=steep*smoothstep(-.133,.245,broken+.21*scour-.27*groove);
+    // High-pass the surveyed fall line against the coarser mesh.
+    // Keep lateral deviations on drainage walls. Let the snow settle
+    // over roughness in the thalweg without painting a black stripe.
+    float bank=smoothstep(.015,.14,abs(gap));
+    vec2 ribs=bend*(.26+.78*bank)+contour*dot(contour,bend)*bank;
     vec2 axial=contour*(wall.r-.5)+fall*(.5-wall.g);
-    vec2 relief=grade*(.22*shoulder+.19*groove+.25*ledge)
-      +axial*(.13+.81*steep+.39*shoulder)+vec2(debris.r-.5,.5-debris.g)*(.16+.53*steep);
+    vec2 relief=grade*(.41*shoulder+.28*groove+.25*ledge)+ribs
+      +(axial*(.12+.87*steep+.44*scour)+vec2(debris.r-.5,.5-debris.g)*(.13+.53*steep))*(1.-.74*groove);
     float lee=smoothstep(-.22,.61,-dot(fall,sun));
-    float shade=lee*shoulder*(.27+.46*steep)*(.84-.47*bedding);
-    return vec4(relief,ledge,shade);
+    float shade=lee*shoulder*(.29+.41*steep)*(.9-.39*bedding);
+    return vec4(relief,max(ledge,.66*scour),shade);
   }
 `;
 
@@ -78,11 +85,11 @@ export const vistaSurface=/* glsl */`
   #else
     vec3 chip=wallSample(uRelief,vWorldPos,baseN,vec2(.0047,.0097),.13*fold.rg);
   #endif
-  vec4 facets=rockFace(grade,face.b,vWorldPos.y,chip,fissure,sDir.xz,fwidth(y));
+  vec4 facets=rockFace(grade,bend,face.b,vWorldPos.y,chip,fissure,sDir.xz,fwidth(y));
   float cornice=facets.w;
   float exposure=smoothstep(.092,.413,slope+.13*(nMacro-.51)+.094*(fold.b-.45));
   vec2 flutes=(detail.rg-.5)*.73+(fold.rg-.5)*.27;
-  vec2 xy=grade+facets.xy+bend*(.14+.4*exposure)+flutes*vec2(1.,-1.)*(.28+exposure);
+  vec2 xy=grade+facets.xy+flutes*vec2(1.,-1.)*(.14+.75*exposure);
   vec3 n=normalize(vec3(xy.x,sqrt(max(.035,1.-dot(grade,grade))),xy.y));
 
   // Winter coverage anchors the bare rock. Favor contiguous exposed
@@ -95,11 +102,11 @@ export const vistaSurface=/* glsl */`
   float cliff=smoothstep(.317,.656,slope+.58*rubble+.38*branch)*(.18+.63*exposure);
   float stone=max(bare*(.12+.24*exposure),mantle*(.46+.41*exposure));
   float cliffMask=mix(cliff,max(stone,cliff*(.08+.47*mantle)),measured.y);
-  cliffMask=max(cliffMask,facets.z*(.47+.29*bare));
-  cliffMask*=.74+.26*smoothstep(-.21,.13,ridgeLine+.51*rubble);
+  cliffMask=max(cliffMask,facets.z*(.67+.24*bare));
+  cliffMask*=1.-.81*smoothstep(.03,.24,-ridgeLine)*(1.-.52*measured.x);
 
   vec3 granite=mix(vec3(.106,.111,.119),vec3(.214,.173,.134),smoothstep(-.25,.27,branch+rubble));
   vec3 winterSnow=mix(vec3(.69,.79,.9),vec3(.95,.96,.99),.22+nMacro*.51+detail.b*.29);
   vec3 albedo=mix(winterSnow,granite*(.56+.92*detail.b),cliffMask);
-  albedo*=1.-.22*measured.y*measured.x-.31*measured.z+.12*ridgeLine+.11*(detail.b-fold.b);
+  albedo*=1.-.22*measured.y*measured.x-.31*measured.z+.14*abs(ridgeLine)+.11*(detail.b-fold.b);
 `;

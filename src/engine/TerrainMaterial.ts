@@ -153,7 +153,7 @@ const surface = /* glsl */ `
     // Broad, soft shapes own the bed. Preserve the shallow grains on
     // the crest without imposing the groomed texture on the powder.
     relief*=1.-.52*vLoose;
-    col*=1.+min(0.,vDeposit.y)*vec3(.178,.142,.089)*vLoose;
+    col*=1.+min(0.,vDeposit.y)*vec3(.079,.064,.042)*vLoose;
   #endif
   // Ploughed snow follows the DEM. The tiller margin is brighter than the
   // grey, polished queue and transfer paths. Preserve live steel cuts.
@@ -198,7 +198,7 @@ const surface = /* glsl */ `
     }
     float dust = grain.b;
     float scrape = max(cut.x,0.)*(.74+.48*powder+.7*dust)+cut.w*.46;
-    col *= 1.-clamp(scrape,0.,1.13)*vec3(.36,.31,.245);
+    col *= 1.-clamp(scrape,0.,1.13)*vec3(.36,.31,.245)*(.18+.82*powder);
     col *= 1.+(.21+.14*broken-.025*powder)*dust*nearWeight+.13*max(0.,-cut.x);
     relief *= 1.-.65*crushed;
     relief += grain.rg*vec2(1.,-1.)*nearWeight*
@@ -253,7 +253,7 @@ const surface = /* glsl */ `
     #ifndef SNOW_MOBILE
       // Subpixel crystals lose contrast as their projected area shrinks.
       // Their positions and distribution are fixed in the snowpack.
-      if (camD<10. && span2<.00049) {
+      if (camD<10. && span2<.00049 && uAlpineSun.w<.5) {
         vec2 p = xz*(powder>.5 ? 15. : 39.);
         vec2 cell = fract(floor(p)*vec2(.1031,.11369));
         cell += dot(cell,cell.yx+33.33);
@@ -300,7 +300,7 @@ const surroundings = /* glsl */ `
         }
       #endif
     }
-    vec4 facets = rockFace(grade,ridge.z,vTlWorldPos.y,wall,talus,uSunDir.xz,sqrt(span2));
+    vec4 facets = rockFace(grade,channel*farGrade,ridge.z,vTlWorldPos.y,wall,talus,uSunDir.xz,sqrt(span2));
     float chips = .71*(.51-talus.b)+.6*(.49-wall.b);
     float bare = smoothstep(.27,.62,incline+chips+.18*(drift.a-.5));
     float deposit = smoothstep(.12,.43,incline+.118*cut);
@@ -310,12 +310,13 @@ const surroundings = /* glsl */ `
     float outcrop = smoothstep(.184,.785,mapped);
     float stone = max(mapped*(.12+.24*exposed),outcrop*(.46+.41*exposed));
     float bed = mix(local,max(local*(.09+.43*mapped),stone),survey.y);
-    rock = scarp*max(bed,facets.z*(.47+.29*mapped));
+    float fillGully=farGrade*smoothstep(.03,.24,-ridge.z)*(1.-.52*mapped);
+    rock = scarp*max(bed,facets.z*(.47+.2*farGrade+.24*mapped))*(1.-.81*fillGully);
     cornice = scarp*facets.w;
     vec3 granite = mix(vec3(.09,.089,.087),vec3(.315,.284,.257),clamp(.61*wall.b+.45*talus.b,0.,1.));
     col *= 1.+scarp*(.12*cut*exposed-.22*survey.x*survey.y-.31*survey.z*farGrade);
     col = mix(col,granite,rock);
-    relief += scarp*(grade-baseN.xz+channel*.38+facets.xy);
+    relief += scarp*(grade-baseN.xz+channel*(.38-.38*farGrade)+facets.xy);
   }
 
   if (land.a>.14 || road>.001) {
@@ -390,18 +391,18 @@ const lighting = /* glsl */ `
     // A convex edge transmits broad sky light at grazing angles.
     float pillow=vDeposit.y;
     float graze=1.-saturate(dot(baseN,(cameraPosition-vTlWorldPos)/max(.01,camD)));
-    float diffuseSky=.67*pillow+.24*graze*max(pillow,0.);
+    float diffuseSky=.31*min(pillow,0.)+(.54+.22*graze)*max(pillow,0.);
     irradiance*=1.+daylight*vLoose*diffuseSky;
   #endif
   if (uAlpineSun.w>.0) {
     // The warm sky above the setting sun is visible even with the
     // disc behind a ridge. Integrate the projected area of metre-scale
     // rolls against a broad source. No threshold on individual grains.
-    float facing = dot(packSlope+.23*baseN.xz,uSunDir.xz)+.071*crest;
-    float horizon = .445+.435*facing*inversesqrt(.012+facing*facing);
-    horizon *= uAlpineSun.w*(.18+.82*tlLocalSun)*(.4+.6*tlSkySample.b)
+    float facing = dot(.77*packSlope+.82*baseN.xz,uSunDir.xz)+.054*crest;
+    float horizon = .36+.356*facing*inversesqrt(.015+facing*facing);
+    horizon *= uAlpineSun.w*(.09+.91*tlLocalSun)*(.4+.6*tlSkySample.b)*(.52+.48*tlSnowSun)
                *(1.-trees*.74)*(1.-rock*.75);
-    irradiance += vec3(1.68,.764,.249)*horizon;
+    irradiance += vec3(2.02,.934,.283)*horizon;
   }
   #include <lights_fragment_end>
 

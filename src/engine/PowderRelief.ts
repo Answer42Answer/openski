@@ -28,15 +28,21 @@ function windField(){
     }
   }
 
-  for(let n=0;n<2480;n++){
-    const x=rand()*size,z=rand()*size,angle=.54+1.32*(rand()-.5);
+  // Broad settled rollers first (inferred 5–20 m). Most of the bed
+  // only has this low relief. Short lee lips collect in pockets.
+  for(let n=0;n<540;n++){
+    lobe(size*rand(),size*rand(),Math.PI*rand(),6+13*rand(),7+13*rand(),
+      .055+.125*rand(),.04+.39*rand());
+  }
+  for(let n=0;n<535;n++){
+    const x=rand()*size,z=rand()*size,angle=.54+2.84*(rand()-.5);
     const c=Math.cos(angle),s=Math.sin(angle);
-    const width=3.4+3.6*rand(),r=2.9+3.3*rand(),h=.32+.29*rand();
+    const width=2.8+5.4*rand(),r=2.6+4.7*rand(),h=.32+.29*rand();
     const bow=.11+.68*rand();
     lobe(x,z,angle,r,width,h,bow);
     // Partial blowout immediately behind a ridge. Link some shoulders
     // into larger drifts, but leave quiet scoured patches between them.
-    lobe(x+.65*r*c,z+.65*r*s,angle,.58*r,width*.89,-.08,bow);
+    lobe(x+.65*r*c,z+.65*r*s,angle,.58*r,width*.89,-.044,bow);
     const count=1+Math.floor(rand()*4);
     for(let k=0;k<count;k++){
       const along=(rand()-.52)*r*3.2,across=(rand()-.5)*width*3.6;
@@ -45,8 +51,8 @@ function windField(){
     }
   }
   // Short fans of sluffed powder and narrow, wind-parallel tails.
-  for(let i=0;i<3800;i++){
-    const x=size*rand(),z=size*rand(),angle=.18+.73*rand();
+  for(let i=0;i<915;i++){
+    const x=size*rand(),z=size*rand(),angle=-.46+2*rand();
     lobe(x,z,angle,2.74+5*rand(),1.42+rand()*1.28,.075+.12*rand(),.13);
   }
   // Integrate over a cell footprint before sampling the wind field
@@ -108,10 +114,12 @@ export class PowderRelief {
     // beyond the last tiller pass and fades out on exposed ridges.
     const open=1-MathUtils.smoothstep(run,.12,.51);
     const load=this.load(i,j);
-    const base=.206+.064*open+.122*(load-1);
+    const base=.206+.145*open+.122*(load-1);
     // Overlapping pillows settle under their own weight. Preserve the
     // rounded crest without growing metre-high spikes in deep basins.
-    const pile=h*(.275+.725*open*load);
+    // On exposed shoulders the wind strips tall, loose crests faster
+    // than it depletes the consolidated layer beneath them.
+    const pile=h*(.275+.725*open*load*Math.min(1,load*load));
     const extra=Math.max(0,pile-.475);
     return Math.max(.13,base+pile-extra*extra/(.145+extra));
   }

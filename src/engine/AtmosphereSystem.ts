@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import type { LiveWeatherInfo, TimeOfDay } from '../types';
 import type { HeightFieldSource } from './TerrainLightBaker';
-import { createNeutralLightTexture } from './TerrainLighting';
+import { createNeutralLightTexture, terrainLightUniforms } from './TerrainLighting';
 import { getTileableNoiseLUT } from './PBRTextures';
 import { frozenWater } from './FrozenWater';
 import { wallScan, vistaSurface } from './MountainRelief';
@@ -97,12 +97,12 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     mieCoefficient: 0.0080,
     mieDirectionalG: 0.88,
     sunColor: 0xffa65c,
-    sunIntensity: 6.6,
+    sunIntensity: 7.45,
     // Separate the cold zenith from the warm horizon at grazing angles.
-    hemiSky: 0x8ca4ca,
-    hemiGround: 0xdda37e,
+    hemiSky: 0x839fd0,
+    hemiGround: 0xb1aec3,
     hemiIntensity: 1.69,
-    fogColor: 0xedb6a1,
+    fogColor: 0xa4b6d6,
     fogDensity: 0.000052,
     exposure: 0.99,
     nightFactor: 0.22,
@@ -368,11 +368,7 @@ export class AtmosphereSystem {
     this.applyPreset('sunset');
   }
 
-  /**
-   * Signature Altay Jiangjunshan "橘子海夕阳 & 蓝调天穹" Multi-Band Twilight Scattering Dome:
-   * Renders rich Rayleigh-Ozone-Mie horizon bands (molten amber solar core -> tangerine/coral horizon ->
-   * rose-violet afterglow -> deep sapphire "Blue Hour" zenith) that stay luminous even during light snow!
-   */
+  /** A cool twilight arch with a warm, sun-centred scattering lobe. */
   private buildSunsetHorizonDome(): THREE.Mesh {
     const geo = new THREE.SphereGeometry(22500, 64, 32);
     const mat = new THREE.ShaderMaterial({
@@ -419,30 +415,18 @@ export class AtmosphereSystem {
           dayCol = mix(dayCol,vec3(.67,.78,.94),haze*.32);
           dayCol += vec3(1.15, 1.06, 0.92) * (daySunGlow + daySunDisc);
 
-          // 2) Signature Golden-Tangerine & Rose Sunset Sky ("橘子海夕阳 & 蓝调天穹")
-          float hBand = exp(-max(d.y + 0.01, 0.0) * 7.2);
-          float midBand = exp(-max(d.y - 0.06, 0.0) * 3.8) * smoothstep(-0.04, 0.06, d.y);
-          float zenithBand = smoothstep(0.12, 0.56, d.y);
-
-          vec3 moltenGold = vec3(1.28, 0.56, 0.14);
-          vec3 tangerine = vec3(1.06, 0.34, 0.14);
-          vec3 roseMagenta = vec3(.69,.39,.39);
-          vec3 cobaltBlueHour = vec3(0.10, 0.20, 0.44);
-
-          float solarFocus = pow(max(azAlign, 0.0001), 2.0);
-          vec3 horizonCol = mix(roseMagenta, tangerine, solarFocus);
-          horizonCol = mix(horizonCol, moltenGold, pow(max(sunDot, 0.0001), 4.0));
-
-          vec3 skyGrad = mix(horizonCol, roseMagenta * 0.95, clamp(d.y * 2.8, 0.0, 1.0));
-          skyGrad = mix(skyGrad, cobaltBlueHour, zenithBand);
-
-          // Soft molten-gold solar orb + silky radial Mie aureole (zero hard edge or bloom clipping)
-          float sunCore = smoothstep(.999980,.999997,sunDot)*5.8;
-          float sunInnerHalo = pow(max(sunDot, 0.0001), 96.0) * 0.58;
-          float sunAureole = pow(max(sunDot, 0.0001), 22.0) * 0.44 + pow(max(sunDot, 0.0001), 5.0) * 0.20;
-          vec3 sunsetCol = skyGrad + vec3(1.32, 0.66, 0.22) * (sunCore + sunInnerHalo + sunAureole);
-
-          float sunsetAlpha = clamp((hBand * (0.88 + 0.12 * solarFocus) + midBand * 0.72 + zenithBand * 0.78 + sunAureole * 0.45) * uSunsetStrength, 0.0, 0.98);
+          // A narrow belt of afterglow falls away in both altitude
+          // and azimuth. Keep the winter cloud detail through twilight.
+          float belt = 1.-smoothstep(.012,.29,d.y);
+          float axis = azAlign*azAlign;
+          vec3 blue = mix(vec3(.25,.361,.575),vec3(.038,.105,.296),smoothstep(-.032,.245,d.y));
+          blue = mix(blue,vec3(.013,.036,.132),smoothstep(.21,.73,d.y));
+          vec3 skyGrad = mix(blue,vec3(.84,.284,.124),belt*axis);
+          skyGrad *= .88+.29*min(naturalSky.b,1.);
+          float halo = 1./(1.+25.*(1.-sunDot));
+          vec3 sunsetCol = skyGrad+vec3(1.32,.615,.185)*halo*sunDot
+            +vec3(1.34,1.02,.64)*(daySunDisc+halo*halo*halo);
+          float sunsetAlpha = .986*uSunsetStrength;
           vec3 finalCol = mix(dayCol, sunsetCol, clamp(uSunsetStrength, 0.0, 1.0));
           float alpha = clamp(max(uDayStrength * 0.96, sunsetAlpha), 0.0, 0.98);
           gl_FragColor = vec4(finalCol,alpha*smoothstep(-.16,-.055,d.y));
@@ -502,10 +486,10 @@ export class AtmosphereSystem {
           // Molten tangerine-gold & rose forward Mie scattering rim toward sunset sun!
           float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
           float rim = pow(max(sunDot, 0.0001), 3.2) * 0.92 + pow(max(sunDot, 0.0001), 14.0) * 0.78;
-          float underGlow = (1.0 - smoothstep(0.04, 0.32, d.y)) * uSunsetStrength * 0.55;
+          float underGlow = (1.0 - smoothstep(0.04, 0.32, d.y)) * uSunsetStrength * sunDot * .61;
           vec3 warmCoral = vec3(1.0, 0.48, 0.28);
           vec3 rimCol = mix(uCloudRim, warmCoral, underGlow * 0.55);
-          vec3 col = mix(uCloudTint, rimCol, clamp(rim + underGlow + (1.0 - density) * 0.36, 0.0, 1.0));
+          vec3 col = mix(uCloudTint, rimCol, clamp(rim + underGlow + (1.0 - density) * .36 * mix(1.,sunDot,uSunsetStrength), 0.0, 1.0));
           // A second sample toward the sun gives the underside depth and a lit edge.
           float occluder = fbm(uv + wind + .19*uSunDir.xz);
           float relief = clamp(.95 + (n1 - occluder) * 1.1 - density*.18,.60,1.16);
@@ -698,7 +682,7 @@ export class AtmosphereSystem {
             float oSun = mix(1.0,sunlight.r,uOuterLightStrength);
             float oSky = mix(1.0, texture2D(uOuterSkyVis, oUv).r * 1.5, uOuterLightStrength);
             vec3 shadowAmbient = mix(vec3(.37,.446,.59), vec3(0.07, 0.10, 0.19), uNightFactor);
-            shadowAmbient = mix(shadowAmbient, vec3(.49,.415,.478), uSunsetStrength * 0.58);
+            shadowAmbient = mix(shadowAmbient, vec3(.207,.303,.511), uSunsetStrength * .86);
             shadowAmbient *= mix(1.0, clamp(oSky, 0.53, 1.11), 0.88);
             // Snowbanks facing the valley floor receive bounced light.
             // Dark slots receive less of the cool sky than exposed ridges.
@@ -808,6 +792,7 @@ export class AtmosphereSystem {
       return;
     }
     this.currentShadowExtent = halfExtent;
+    terrainLightUniforms.uSnowCascade.value.set(halfExtent*2,targetFar-targetNear);
     // Express receiver offsets in metres per texel. A constant bias in
     // clip space otherwise detaches a close skier's shadow by 30–50 cm.
     const texel = halfExtent*2/this.shadowMapSize;

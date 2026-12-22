@@ -40,6 +40,8 @@ export const terrainLightUniforms = {
   uTlAoStrength: { value: 1.0 },
   /** QA visualisation: 0 = off, 1 = show sunVis mask, 2 = show skyVis mask on every patched surface. */
   uTlDebug: { value: 0.0 },
+  // Metres across the sun camera and along its depth interval.
+  uSnowCascade: { value: new THREE.Vector2(96,900) },
 };
 
 const VERT_DECL = /* glsl */ `
@@ -75,7 +77,7 @@ export function snowBounce(shader:THREE.WebGLProgramParametersWithUniforms){
       // Cloth fibres catch a broad strip of warm sky on the sunward
       // silhouette. The solar disc itself still obeys both shadow maps.
       float facingSky=saturate(.24+.83*dot(normal,directionalLights[0].direction));
-      reflectedLight.indirectSpecular+=vec3(1.14,.468,.138)*lowAngle*lowAngle
+      reflectedLight.indirectSpecular+=vec3(1.68,.688,.19)*lowAngle*lowAngle
         *facingSky*uAlpineSun.w*tlSkyVis*(.55+.45*tlSnowSun);
     #endif
     #include <lights_fragment_end>`);
@@ -182,11 +184,18 @@ const sunMapShader = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
 const groundShadow=/* glsl */`
   #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
     uniform highp sampler2DShadow uSnowDepth;
+    uniform vec2 uSnowCascade;
     float getSnowShadow(vec2 size,float intensity,float bias,float radius,vec4 clip,float sun) {
       vec3 p=clip.xyz/clip.w;
       p.z+=bias;
       vec2 margin=abs(p.xy*2.-1.);
-      float edge=max(margin.x,margin.y);
+      // XY alone describes an infinite shaft. On slopes parallel to
+      // the sun, unrelated ridges hundreds of metres apart share XY.
+      // End local occlusion along the light axis too. The DEM, sky
+      // and district bakes continue uninterrupted beyond this volume.
+      float along=abs(p.z-.5)*uSnowCascade.y;
+      float limit=uSnowCascade.x<=500.?110.:uSnowCascade.x;
+      float edge=max(max(margin.x,margin.y),along/limit);
       #ifdef SNOW_FOOTPRINT
         // A pixel on the far side of a roll can span several metres
         // downhill but only a few centimetres across it. Integrate over
@@ -197,7 +206,9 @@ const groundShadow=/* glsl */`
         float width2=dot(span,span);
       #endif
       // Take derivatives before the nonuniform early-out.
-      if(sun<=0. || edge>=.995 || p.z>1.)return 1.;
+      if(sun<=0. || edge>=.995 || p.z>1. || p.z<=0.)return 1.;
+      float strength=intensity*(1.-smoothstep(.74,.995,edge));
+      float shadow;
       #ifdef SNOW_FOOTPRINT
         if(width2>16.){
           // Fade in just beyond the width of the 3x3 PCF kernel.
@@ -209,21 +220,45 @@ const groundShadow=/* glsl */`
             vec2 lateral=vec2((j%2==0?-.41:.41),(j%4<2?.39:-.39))/size;
             integral+=texture(uSnowDepth,p+axis*u+vec3(lateral,0.));
           }
-          return mix(1.,integral*.125,intensity*(1.-smoothstep(.81,.995,edge)));
+          shadow=integral*.125;
+        }else
+      #endif
+      {
+        vec2 uv=p.xy*size;
+        vec2 f=fract(uv+.5);
+        vec2 centre=uv-f;
+        vec2 a=2.-f, b=1.+f;
+        vec2 first=(centre-(1.-f)/a)/size;
+        vec2 last=(centre+1.+f/b)/size;
+        float lo=texture(uSnowDepth,vec3(first,p.z))*a.x+
+                 texture(uSnowDepth,vec3(last.x,first.y,p.z))*b.x;
+        float hi=texture(uSnowDepth,vec3(first.x,last.y,p.z))*a.x+
+                 texture(uSnowDepth,vec3(last,p.z))*b.x;
+        shadow=(lo*a.y+hi*b.y)*(1./9.);
+      }
+      #ifdef SNOW_FOOTPRINT
+        if(shadow<.999){
+          // The packed colour and hardware depth are the two attachments
+          // of the same map. Read blocker distance only inside a shadow.
+          float blocker=unpackRGBAToDepth(textureLod(directionalShadowMap[0],p.xy,0.));
+          float metres=max(0.,(p.z-blocker)*uSnowCascade.y);
+          // Beyond the local caster range use just the heightfield
+          // bake, including in wide photo/overview shadow frusta.
+          strength*=1.-smoothstep(52.,108.,metres);
+          float blur=metres*.0052/uSnowCascade.x;
+          float spread=blur*size.x;
+          if(spread>1. && strength>.001 && width2<=16.){
+            // Integrate the solar disc in light space. Stable offsets,
+            // with the original tent keeping contact edges continuous.
+            vec2 d=vec2(blur*.81,blur*.32);
+            vec2 e=vec2(-d.y,d.x);
+            float pen=texture(uSnowDepth,p+vec3(d,0.))+texture(uSnowDepth,p-vec3(d,0.))
+                     +texture(uSnowDepth,p+vec3(e,0.))+texture(uSnowDepth,p-vec3(e,0.));
+            shadow=mix(shadow,pen*.25,.72*smoothstep(1.,4.,spread));
+          }
         }
       #endif
-      vec2 uv=p.xy*size;
-      vec2 f=fract(uv+.5);
-      vec2 centre=uv-f;
-      vec2 a=2.-f, b=1.+f;
-      vec2 first=(centre-(1.-f)/a)/size;
-      vec2 last=(centre+1.+f/b)/size;
-      float lo=texture(uSnowDepth,vec3(first,p.z))*a.x+
-               texture(uSnowDepth,vec3(last.x,first.y,p.z))*b.x;
-      float hi=texture(uSnowDepth,vec3(first.x,last.y,p.z))*a.x+
-               texture(uSnowDepth,vec3(last,p.z))*b.x;
-      float shadow=(lo*a.y+hi*b.y)*(1./9.);
-      return mix(1.,shadow,intensity*(1.-smoothstep(.81,.995,edge)));
+      return mix(1.,shadow,strength);
     }
   #endif
 `;
@@ -284,7 +319,9 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
       const directional='getShadow( directionalShadowMap[ i ],';
       if(options.snowDepth && lights.includes(directional)){
         shader.uniforms.uSnowDepth={value:options.snowDepth};
-        frag=(options.shadowFootprint?'#define SNOW_FOOTPRINT\n':'')+groundShadow+frag;
+        shader.uniforms.uSnowCascade=terrainLightUniforms.uSnowCascade;
+        frag=(options.shadowFootprint?'#define SNOW_FOOTPRINT\n':'')+
+          frag.replace(sunMapShader,sunMapShader+groundShadow);
         // Reuse the main cascade for directional horizon light. In a
         // shaded valley only the low-sun presets need its PCF result.
         lights=lights.replace('directLight.color *= ( directLight.visible && receiveShadow ) ? '+directional,

@@ -40,7 +40,7 @@ export class SnowImprint{
     this.field.needsUpdate=true;
   }
   stamp(x:number,z:number,rx:number,rz:number,ski:boolean,left:number,right:number,
-      edge:number,slip:number,load:number,join:boolean,powderDepth=0,rideHeight=0){
+      edge:number,slip:number,load:number,join:boolean,powderDepth=0,rideHeight=0,lipSide=-Math.tanh(edge*4)){
     const n=this.size,mask=n-1,a=this.pixels,S=1/this.pitch;
     const X=Math.floor(x*S)-n/2,Z=Math.floor(z*S)-n/2;
     const dx=X-this.x0,dz=Z-this.z0;
@@ -59,14 +59,14 @@ export class SnowImprint{
     const pow=Math.min(1,Math.max(0,powderDepth));
     const bite=Math.tanh(edge*3.36);
     const shear=skidSpread(slip);
-    // A truly flat base still loads both rails. Merge their pressure
-    // onto a single groove as the runner rolls onto the engaged edge.
-    const flat=1-THREE.MathUtils.smoothstep(Math.abs(edge),0,.19);
+    // A gliding base loads both steel rails. As the board rolls over
+    // or skids, pressure moves into the single loaded footprint.
+    const flat=(1-shear)*(1-THREE.MathUtils.smoothstep(Math.abs(edge),0,.19));
     const powder=looseSnow(x,z);
     // Fully weighted edges compress even wind-packed patches. Off-piste deep
     // powder yields much wider and deeper even when gliding flat!
     const packed=(powder-.5)*(1-.92*load);
-    const spread=cutWidth(ski,edge,shear,pow)*(1+.82*packed);
+    const spread=cutWidth(ski,edge,shear,pow)*(1+(.1+.72*pow)*packed);
     const radius=spread*S;
     for(let i=0;i<(ski?2:1);i++){
       const across=(ski?(i?right:left):0)+cutOffset(ski,edge);
@@ -81,6 +81,7 @@ export class SnowImprint{
         const dy=rideHeight-this.previousHeight;
         const r=soft ? .77*S : Math.max(radius,base)*(1.62+.45*pow)+2.2+3.4*Math.abs(bite);
         const lengthSq=Math.max(.00001,ax*ax+az*az);
+        const orientation=(az*rx-ax*rz<0?-1:1)*lipSide/Math.sqrt(lengthSq);
         const x1=Math.ceil(Math.min(wx,u)-r),x2=Math.max(wx,u)+r;
         const z1=Math.ceil(Math.min(wz,v)-r),z2=Math.max(wz,v)+r;
         // Distance to a continuous segment. Store the analytic normal in
@@ -92,43 +93,30 @@ export class SnowImprint{
           const d2=ex*ex+ez*ez;
           if(d2>=r*r)continue;
           const distance=Math.sqrt(d2);
-          const outer=Math.max(0,-(ex*rx+ez*rz)*bite/Math.max(.1,distance));
           if(soft){
+            const outer=Math.max(0,-(ex*rx+ez*rz)*bite/Math.max(.1,distance));
             slumpedCut(a,(j&mask)*n+(k&mask),this.pitch,distance,ex,ez,
               (base+(radius-base)*t)*this.pitch,last+(weight-last)*t,outer,ski,t===0||t===1,this.previousHeight+t*dy);
             continue;
           }
-          const pack=.47*Math.sin(k*.87+j*.47)+.53*Math.sin(k*.12-j*.17);
-          // Blend both ends. A turn loads one edge continuously, even
-          // if the first sample of this segment was taken on firm snow.
+          // The mesh resolves the two walls. This filtered footprint
+          // presses down the comb and carries the polish through the
+          // 4 cm texel grid, including cuts centred between texels.
           const pressure=last+(weight-last)*t;
-          const w=(base+(radius-base)*t)*(1+.2*pack+.36*outer);
-
-          // The downhill lip collapses in irregular chunks and covers
-          // several ribs. Keep the steel mark on the original cut line.
-          const swept=(outer*(.24+.62*shear+.41*load)+.38*pow);
-          const tumble=(.94+.74*pack)*swept;
-          const q=(distance-w)/(1.42+.55*pow);
-          const shoulder=q/(1+tumble);
-          if(shoulder>1.14)continue;
+          const q=distance-(base+(radius-base)*t);
+          const depth=1-THREE.MathUtils.smoothstep(q,-.36,.99);
+          const outer=Math.max(0,(ex*az-ez*ax)*orientation/Math.max(.1,distance));
+          const shoulder=Math.max(0,1-Math.abs(q-1.1)/(.94+.76*shear));
+          const ridge=shoulder*outer*(.27+.44*shear);
+          const rail=flat*Math.max(0,1-Math.abs(Math.abs(ex*rx+ez*rz)-.78*(base+(radius-base)*t)));
+          const zeta=(depth*(1-(ski?.21:.42)*flat+.19*rail)-ridge)*pressure;
           const id=(j&mask)*n+(k&mask);
-          const depth=1-THREE.MathUtils.smoothstep(q,-.83,.64);
-          const ridge=THREE.MathUtils.smoothstep(shoulder,.09,.58)*(1-THREE.MathUtils.smoothstep(shoulder,.58,1.14));
-          // Most of a flat base polishes the comb without cutting it.
-          // Keep the narrow, loaded steel edge separate from displaced
-          // snow. The fourth channel carries its load to the terrain.
-          const lateral=ex*rx+ez*rz;
-          const rail=Math.max(0,1-Math.abs(Math.abs(lateral)-flat*w*.78)/1.14)*(1-shear);
-          const hold=rail*(.59+.41*pack)*(.65+.35*Math.abs(bite))*(1-.58*outer)*(1-.45*pow);
-          const polish=ski?1:(.58+.38*pow)+(.30*Math.abs(bite)+.14*shear)*(.84+.45*pack);
-          const ridgeBoost=1+1.15*pow;
-          const zeta=(depth*(.88+.14*pack)*polish-(.24+.72*outer)*(.98+.23*pack)*ridge*ridgeBoost)*pressure;
-          const stored=(128-(a[id]&255))/128;
+          const stored=(128-(a[id]&255))/121;
           if(zeta>0?stored>=zeta:stored>0||stored<=zeta)continue;
-          const bank=THREE.MathUtils.clamp((.57-shoulder)*4.7,-1,1);
-          const g=(.72*(1+.35*pow)*Math.max(0,1-(q+.12)**2*1.92)+(.42+.32*outer)*ridgeBoost*bank*ridge)*pressure/Math.max(.17,distance);
+          const wall=Math.max(0,1-q*q)*(.11+.29*Math.abs(bite)*(1-shear));
+          const g=(wall+ridge*(1.1-q))*pressure/Math.max(.17,distance);
           const shade=128-Math.round(THREE.MathUtils.clamp(zeta,-1,1)*121);
-          const steel=Math.round(255*pressure*hold);
+          const steel=Math.round(255*depth*pressure*(.28+.58*shear+.32*rail));
           a[id]=shade|((128+Math.round(THREE.MathUtils.clamp(g*ex,-1,1)*119))<<8)|((128+Math.round(THREE.MathUtils.clamp(g*ez,-1,1)*119))<<16)|(steel<<24);
         }
       }

@@ -14,7 +14,13 @@ export function cutOffset(ski: boolean, edge: number) {
 export function cutWidth(ski: boolean, edge: number, shear: number, pow: number) {
   const bank = Math.min(1,Math.abs(edge));
   const base = ski ? .046 : .096;
+  // The displaced powder trench has its own contact width.
   const steel = (ski ? .007 : .011) + (1-bank)*.012;
   const groove = MathUtils.lerp(base,steel,MathUtils.smoothstep(bank,0,.42));
-  return MathUtils.lerp(groove,ski ? .155 : .32,shear)*(1+.75*pow);
+  // Inferred steel groove, 34–75 mm across on a set edge. Ease out
+  // to the full footprint of the base on release.
+  const bite=(ski ? .017 : .019)+.013*(1-bank);
+  const prepared=MathUtils.lerp(base,bite,MathUtils.smoothstep(bank,.13,.53));
+  const skid=ski ? MathUtils.lerp(.235,.155,pow) : .32;
+  return MathUtils.lerp(MathUtils.lerp(prepared,groove,pow),skid,shear)*(1+.75*pow);
 }

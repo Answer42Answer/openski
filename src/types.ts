@@ -64,6 +64,7 @@ export interface TerrainMeta {
   treelineMaxElev?: number;
   forestDensity?: number;
   valleyBuildingMaxElev?: number;
+  winterCoverSize?: number;
 }
 
 export interface ResortContributor {
@@ -110,6 +111,8 @@ export interface ResortRegistryItem {
   country?: string;
   /** Curated display order within the national & regional showcase */
   curatedRank?: number;
+  /** Grid dimension (e.g. 1360 or 2048) when the resort ships winter_cover.bin */
+  winterCoverSize?: number;
 }
 
 export type ChinaRegionId = 'xinjiang' | 'chongli' | 'northeast' | 'west' | 'central';
@@ -208,12 +211,24 @@ export interface ChinaAtlasData {
   nationalStats?: NationalSkiStats;
 }
 
+export type WidthProvenance = 'surveyed' | 'sourced' | 'inferred';
+
 export interface TrailData {
   /** Source ways for mapped routes. Do not add procedural rollers to their ordinary pistes. */
   publishedGrade?: string;
   publishedLength?: number;
   publishedDrop?: number;
   widthSource?: string;
+  /** Provenance of per-point left/right width profile ('inferred' wherever resolution is too coarse). */
+  widthProvenance?: WidthProvenance;
+  /** Method/resolution note for per-point width profile (e.g. 'sentinel2_10m_clearing', 'inferred_dem_only'). */
+  widthMethod?: string;
+  /** Fraction (0..1) of trail points where a non-synthetic clearing boundary (>=20 m) was resolved. */
+  widthMeasuredRatio?: number;
+  /** Per-point groomed half-width in metres to skier's left (length === points.length). */
+  left?: number[];
+  /** Per-point groomed half-width in metres to skier's right (length === points.length). */
+  right?: number[];
   osmWays?: number[];
   id: string;
   name: string;

@@ -45,6 +45,8 @@ interface RawCentreSample {
   tz: number;
   nominalHalf: number;
   isEndZone: boolean;
+  dataLeft?: number;
+  dataRight?: number;
 }
 
 function hashTrailId(id: string): number {
@@ -183,9 +185,26 @@ export class PisteEdges {
     for (const trail of trails) {
       const pts = trail.points;
       if (pts.length < 2) continue;
-      const raw: { dist: number; x: number; y: number; z: number; segTx: number; segTz: number }[] = [];
+      const hasDataWidths =
+        Array.isArray(trail.left) &&
+        Array.isArray(trail.right) &&
+        trail.left.length === pts.length &&
+        trail.right.length === pts.length &&
+        trail.left.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0) &&
+        trail.right.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0);
+      const raw: {
+        dist: number;
+        x: number;
+        y: number;
+        z: number;
+        segTx: number;
+        segTz: number;
+        dataLeft?: number;
+        dataRight?: number;
+      }[] = [];
       let dist = 0;
       let lastValidB: [number, number, number, number] | null = null;
+      let lastValidIdx = -1;
       let lastSegTx = 0;
       let lastSegTz = 1;
 
@@ -208,10 +227,13 @@ export class PisteEdges {
             z: a[2] + dz * t,
             segTx,
             segTz,
+            dataLeft: hasDataWidths ? trail.left![i] + (trail.left![i + 1] - trail.left![i]) * t : undefined,
+            dataRight: hasDataWidths ? trail.right![i] + (trail.right![i + 1] - trail.right![i]) * t : undefined,
           });
         }
         dist += len;
         lastValidB = b;
+        lastValidIdx = i + 1;
         lastSegTx = segTx;
         lastSegTz = segTz;
       }
@@ -225,6 +247,8 @@ export class PisteEdges {
           z: lastValidB[2],
           segTx: lastSegTx,
           segTz: lastSegTz,
+          dataLeft: hasDataWidths && lastValidIdx >= 0 ? trail.left![lastValidIdx] : undefined,
+          dataRight: hasDataWidths && lastValidIdx >= 0 ? trail.right![lastValidIdx] : undefined,
         });
       }
 
@@ -256,6 +280,8 @@ export class PisteEdges {
           tz: cdz / clen,
           nominalHalf,
           isEndZone: raw[i].dist < 48 || totalLen - raw[i].dist < 48,
+          dataLeft: raw[i].dataLeft,
+          dataRight: raw[i].dataRight,
         };
         samples[i] = s;
         const key = `${Math.floor(s.x / PisteEdges.CELL)},${Math.floor(s.z / PisteEdges.CELL)}`;
@@ -284,8 +310,8 @@ export class PisteEdges {
           z: s.z,
           tx: s.tx,
           tz: s.tz,
-          left: nominal,
-          right: nominal,
+          left: s.dataLeft ?? nominal,
+          right: s.dataRight ?? nominal,
         },
       ];
     }
@@ -298,6 +324,104 @@ export class PisteEdges {
         const hw = clamp(nominal * flare, 4.2, nominal * 1.2);
         return { trail, dist: s.dist, x: s.x, z: s.z, tx: s.tx, tz: s.tz, left: hw, right: hw };
       });
+    }
+
+    // When per-point left/right widths are present in resort_data.json, use them directly while
+    // retaining terrain cliff/obstacle caps, curvature inside-bend limits, and non-self-crossing.
+    if (raw[0].dataLeft !== undefined && raw[0].dataRight !== undefined) {
+      const minHalfData = Math.max(4.2, Math.min(18.0, nominal * 0.45));
+      const maxHalfData = Math.min(64.0, Math.max(nominal * 1.65, 56.0));
+      const leftData = new Float64Array(n);
+      const rightData = new Float64Array(n);
+      const capL = new Float64Array(n).fill(maxHalfData);
+      const capR = new Float64Array(n).fill(maxHalfData);
+      const terrain = this.terrain;
+
+      for (let i = 0; i < n; i++) {
+        const s = raw[i];
+        leftData[i] = clamp(s.dataLeft ?? nominal, minHalfData, maxHalfData);
+        rightData[i] = clamp(s.dataRight ?? nominal, minHalfData, maxHalfData);
+        if (terrain) {
+          const rx = -s.tz;
+          const rz = s.tx;
+          const hCenter = terrain.getHeight(s.x, s.z);
+          for (const side of [-1, 1] as const) {
+            const sx = rx * side;
+            const sz = rz * side;
+            let hardCap = maxHalfData;
+            let prevH = hCenter;
+            const scanMax = Math.min(44, Math.max(leftData[i], rightData[i]) + 6);
+            for (let d = 6; d <= scanMax; d += 3) {
+              const curH = terrain.getHeight(s.x + sx * d, s.z + sz * d);
+              const segRise = curH - prevH;
+              const segDeg = (Math.atan2(Math.abs(segRise), 3) * 180) / Math.PI;
+              if ((segRise < 0 && segDeg > 29.5) || (segRise > 0 && segDeg > 31.5)) {
+                hardCap = Math.min(hardCap, Math.max(minHalfData, d - 1.8) + 1.5);
+                break;
+              }
+              prevH = curH;
+            }
+            if (terrain.sampleSplat) {
+              for (let d = 5.5; d <= scanMax; d += 2.5) {
+                const [, rock, , urban] = terrain.sampleSplat(s.x + sx * d, s.z + sz * d);
+                if (rock > 0.46 || urban > 0.40) {
+                  hardCap = Math.min(hardCap, Math.max(minHalfData, d - 2.0));
+                  break;
+                }
+              }
+            }
+            if (side < 0) capL[i] = hardCap;
+            else capR[i] = hardCap;
+          }
+        }
+      }
+
+      const insideCurvCapL = new Float64Array(n).fill(maxHalfData);
+      const insideCurvCapR = new Float64Array(n).fill(maxHalfData);
+      for (let i = 0; i < n; i++) {
+        for (const span of [1, 2, 3]) {
+          const i0 = Math.max(0, i - span);
+          const i1 = Math.min(n - 1, i + span);
+          if (i1 <= i0) continue;
+          const ds = Math.max(1.0, raw[i1].dist - raw[i0].dist);
+          const turnRight = raw[i0].tx * raw[i1].tz - raw[i0].tz * raw[i1].tx;
+          if (turnRight > 1e-4) {
+            insideCurvCapR[i] = Math.min(insideCurvCapR[i], Math.max(3.4, (ds / turnRight) * 0.68));
+          } else if (turnRight < -1e-4) {
+            insideCurvCapL[i] = Math.min(insideCurvCapL[i], Math.max(3.4, (ds / -turnRight) * 0.68));
+          }
+        }
+      }
+
+      const polishData = (arr: Float64Array, cA: Float64Array, cB: Float64Array): Float64Array => {
+        const dst = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+          const v = (arr[Math.max(0, i - 1)] + 2 * arr[i] + arr[Math.min(n - 1, i + 1)]) * 0.25;
+          const cap = Math.min(cA[i], cB[i]);
+          dst[i] = clamp(v, Math.min(minHalfData, cap), cap);
+        }
+        return dst;
+      };
+      const leftOut = polishData(leftData, capL, insideCurvCapL);
+      const rightOut = polishData(rightData, capR, insideCurvCapR);
+      this.enforceNonSelfCrossing(raw, leftOut, -1);
+      this.enforceNonSelfCrossing(raw, rightOut, 1);
+
+      const out: PisteSample[] = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const s = raw[i];
+        out[i] = {
+          trail,
+          dist: s.dist,
+          x: s.x,
+          z: s.z,
+          tx: s.tx,
+          tz: s.tz,
+          left: leftOut[i],
+          right: rightOut[i],
+        };
+      }
+      return out;
     }
 
     const seed = hashTrailId(trail.id || trail.name);

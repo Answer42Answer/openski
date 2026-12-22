@@ -57,7 +57,7 @@ export function guestClearance(eye:THREE.Vector3,m:ArrayLike<number>,near:number
 /** Some early resort exports omit pisteType. Keep the authored centreline
  * and only admit identified, descending ski runs in that format. */
 export function crowdTrail(t:TrailData){
-  if(t.points.length<4||t.length<=320)return false;
+  if(t.points.length<4||t.length<=(t.featured?120:320))return false;
   const downhill=t.pisteType==='downhill'||t.pisteType==='snow_park'||
     (!t.pisteType&&t.verticalDrop>20&&t.points[0][1]>t.points[t.points.length-1][1]);
   return downhill;

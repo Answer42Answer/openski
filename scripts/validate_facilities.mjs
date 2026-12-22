@@ -119,12 +119,17 @@ function loadResortTerrain(resortDir, resortId) {
   }
 
   let wcData = null;
-  const wcSize = resortId === 'jiangjunshan' ? 2048 : 1360;
+  let wcSize = 1360;
   const wcPath = path.join(resortDir, 'winter_cover.bin');
   if (existsSync(wcPath)) {
     const rawWc = readFileSync(wcPath);
-    const decoded = rawWc.length === wcSize * wcSize ? rawWc : gunzipSync(rawWc);
-    if (decoded.length === wcSize * wcSize) wcData = decoded;
+    const decoded =
+      rawWc.length >= 2 && rawWc[0] === 0x1f && rawWc[1] === 0x8b ? gunzipSync(rawWc) : rawWc;
+    const side = Math.round(Math.sqrt(decoded.length));
+    if (side >= 64 && side * side === decoded.length) {
+      wcSize = side;
+      wcData = decoded;
+    }
   }
 
   const ws = meta.worldSize;

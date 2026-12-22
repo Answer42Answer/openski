@@ -12,7 +12,7 @@ function checkProfile(DeckFlex) {
     assert.ok(at(.5).y > .002 && at(.5).y < .01);
     for (const load of [.35,.7,1]) {
       deck.set(load,tail,0);
-      const join = (board ? -.16 : .13)*(tail ? -1 : 1);
+      const join = (board ? -.335 : -.375)*(tail ? -1 : 1);
       const eps = 1e-5;
       assert.ok(Math.abs(deck.pitch(join-eps)-deck.pitch(join+eps))<.0001);
       for (let k=1;k<100;k++) {
@@ -23,7 +23,11 @@ function checkProfile(DeckFlex) {
       }
     }
     assert.ok(Math.abs(deck.pitch(tail ? -.54 : .54))>.15);
-    assert.ok(Math.abs(deck.pitch(tail ? -.72 : .72))>Math.abs(deck.pitch(tail ? -.54 : .54)));
+    const sign=tail?-1:1;
+    const end=tail ? deck.nose : deck.tail;
+    const theta=deck.pitch(0);
+    for(let j=1;j<=48;j++)
+      assert.ok(Math.abs(deck.pitch(sign*end*j/48)-theta)<THREE.MathUtils.degToRad(6),'straight free section');
   }
 }
 
@@ -52,13 +56,25 @@ function checkInput(ButterTrick) {
   assert.ok(ref>run(5,0,0,1).peak);
   assert.ok(ref<run(7,-.5,0,1).peak);
   assert.ok(ref<run(7,0,.35,1).peak);
+  for(const hz of [30,60,120]){
+    const b=new ButterTrick();
+    b.start(false,0,false,1,0,0,false,12,.15,false);
+    for(let i=0;i<10*hz;i++){
+      b.step(1/hz,true,12);
+      if(i>hz)assert.ok(b.rate>7.9 && b.rate<8.38,'sustained angular speed');
+    }
+    assert.ok(b.active && b.yaw>24*Math.PI);
+    // Continued input cannot keep the trick alive once glide runs out.
+    for(let i=0;i<hz;i++)b.step(1/hz,true,2);
+    assert.ok(!b.active && b.turns>=25);
+  }
 }
 
 function checkBoots(rider,rig,ski) {
   for (const left of [true,false]) {
     const side=left?'Left':'Right', bones=rig.bones;
     const foot=bones[side+'Foot'];
-    const binding=ski ? (left?rig.skiL:rig.skiR) :
+    const binding=ski ? (left?rider.press.left.mount:rider.press.right.mount) :
       (left?rider.press.bindings.front:rider.press.bindings.rear);
     const toPlate=new THREE.Matrix4().copy(binding.matrixWorld).invert().multiply(foot.matrixWorld);
     const sole=(left?rider.bootCenterLocalL:rider.bootCenterLocalR).clone().applyMatrix4(toPlate);
@@ -89,6 +105,31 @@ function checkSnow(SnowVFX) {
     }
   }
   assert.ok(vfx.sprayCursor>0 && vfx.tracks.mesh.geometry.drawRange.count>0);
+  // Measure the actual mesh across the second row of each stamp.
+  const tracks=vfx.tracks, pos=tracks.mesh.geometry.attributes.position;
+  for(const style of ['snowboard','ski']){
+    const ski=style==='ski';
+    function stroke(edge,dx=0){
+      tracks.clear();
+      tracks.stamp(origin,0,style,.8,edge,-.15,.15);
+      tracks.stamp(new THREE.Vector3(dx,0,-.48),0,style,.8,edge,-.15,.15);
+      if(!dx){
+        const steel=(ski?.059:.131)*Math.cos(edge*1.06)*Math.sign(edge);
+        for(const row of ski?[16,24]:[16]){
+          const centre=(pos.getX(row+3)+pos.getX(row+4))*.5;
+          const binding=ski?(row===16?-.15:.15):0;
+          assert.ok(Math.abs(centre-binding-steel)<.005,'groove follows engaged edge');
+        }
+        if(!ski)assert.equal(pos.getX(24),pos.getX(31),'one cut per board');
+      }
+      return pos.getX(23)-pos.getX(16);
+    }
+    for(const dir of [1,-1]){
+      const width=stroke(dir*.75);
+      assert.ok(width<.08 && width<.7*stroke(dir*.3),'thin edge track');
+      assert.ok(stroke(dir*.75,.5)>.45,'wide skid');
+    }
+  }
 }
 
 export async function verifyButter(load) {
@@ -151,7 +192,8 @@ export async function verifyButter(load) {
     const at=name=>rig.stanceGroup.worldToLocal(rig.bones[name].getWorldPosition(new THREE.Vector3()));
     for (let i=-hz;i<2*hz;i++) {
       if(i===0)p.vel.set(0,0,-26/3.6);
-      const keys={trick:i>=0&&i<hold*hz,jump:false,tuck:false,brake:false,left:false,right:false};
+      const held=i>=0&&i<hold*hz;
+      const keys={trick:held,jump:false,tuck:false,brake:turns===1&&held,left:false,right:false};
       const tel=p.step(dt,keys);
       rider.container.position.copy(p.render.pos);
       rider.update(p.render.pose(p,ground,keys,tel,dt,i*dt,0));
@@ -208,6 +250,10 @@ export async function verifyButter(load) {
         const difference=(left?1:-1)*(distance('Right')-distance('Left'));
         assert.ok(difference>(variant<2 ? .07 : .005),'support knee under load');
         if(variant<2){
+          const free=ski ? (left?rider.press.right:rider.press.left).mount :
+            (left?rider.press.bindings.rear:rider.press.bindings.front);
+          const rise=free.getWorldPosition(new THREE.Vector3()).y;
+          assert.ok(rise>=.12&&rise<=.28,'free binding height '+rise);
           const shift=(variant===1?1:-1)*at('Hips').z;
           assert.ok(shift>=.20 && shift<=.35,'pelvis over loaded end');
         }
@@ -243,14 +289,59 @@ export async function verifyButter(load) {
     return [peak,hop,maxRate,p.vel.length(),p.pos.z,finish];
   };
   for(const style of ['ski','snowboard']) for(let variant=0;variant<4;variant++){
-    for(const [hold,turns] of [[.1,1],[.8,2],[2,3]]) {
+    const cases=[[.1,2],[.8,2],[1.12,3]];
+    if(variant===1)cases.push([.1,1]);
+    for(const [hold,turns] of cases) {
       const ref=simulate(style,variant,60,hold,turns);
       for(const hz of [30,120]){
         const sample=simulate(style,variant,hz,hold,turns);
         ref.forEach((v,i)=>assert.ok(Math.abs(v-sample[i])<=Math.abs(v)*.02,style+' '+variant+' at '+hz+' Hz'));
       }
     }
-    simulate(style,variant,60,.6,1);
+    simulate(style,variant,60,.6,2);
+  }
+
+  for(const style of ['ski','snowboard'])for(const hz of [30,60,120]){
+    for(const action of ['720','1080','transfer','reverse']){
+      const duration=action==='720'?1.6:2.7;
+      const p=new SkiPhysics(ground,park,new CollisionWorld());
+      p.style=style;
+      p.vel.z=-26/3.6;
+      rider.stanceInitialized=false;
+      rider.setStyle(style);
+      let last=0,travel=0,previous=0,reversed=false,tail=false;
+      for(let i=0;i<5*hz;i++){
+        const time=i/hz,held=time<duration;
+        const reverse=action==='reverse'&&time>=.8;
+        const keys={trick:held,left:held&&!reverse,right:held&&reverse,brake:action==='transfer'&&time>.8&&time<2};
+        const tel=p.step(1/hz,keys);
+        rider.container.position.copy(p.render.pos);
+        rider.update(p.render.pose(p,ground,keys,tel,1/hz,time,0));
+        checkBoots(rider,rider.exposureRig,style==='ski');
+        const delta=p.butterSpinYaw-last;
+        const rate=delta*hz;
+        travel+=Math.abs(delta);
+        assert.ok(Math.abs(rate-previous)*hz<51 && Math.abs(rate)<THREE.MathUtils.degToRad(480));
+        if(time>.5 && held){
+          if(action==='reverse')assert.ok(p.buttering>.98,'maintain press across reversal');
+          else assert.ok(rate>7 && rate<7.6,'no half-turn pause');
+        }
+        reversed ||= rate<-6;
+        tail ||= p.butterVariant===1 && p.buttering>.99;
+        last=p.butterSpinYaw;
+        previous=rate;
+        if(!p.butter.active)break;
+      }
+      assert.equal(reversed,action==='reverse');
+      assert.equal(tail,action==='transfer');
+      assert.equal(p.butterChainCount,1);
+      const turns=Math.round(travel/Math.PI);
+      assert.ok(Math.abs(turns*Math.PI-travel)<.01);
+      if(action!=='reverse')assert.equal(turns,action==='720'?4:6);
+      assert.ok(p.butter.title().endsWith(180*turns+'°'));
+      assert.equal(p.getTotalScore(),Math.round(680*(.3+.35*turns)));
+      assert.equal(p.ridingSwitch,Boolean(turns%2));
+    }
   }
   await verifyCarve(load,rider,checkBoots);
   rider.dispose();

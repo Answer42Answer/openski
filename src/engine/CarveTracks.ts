@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getTileableNoiseLUT } from './TerrainField';
 import type { TerrainField } from './TerrainField';
+import { cutOffset, cutWidth, skidSpread } from './TrackContact';
 import { looseSnow } from './SnowImprint';
 import type { RideStyle } from '../types';
 
@@ -132,34 +133,38 @@ export class CarveTracks {
     this.terrain.imprint?.stamp(p.x,p.z,rx,rz,ski,left,right,edge,slip,load,append,pow);
     const yieldFactor=looseSnow(p.x,p.z);
     const scrape = .39*Math.sin(p.x*13.7 + p.z*21.3) + 1.22*(yieldFactor-.5);
-    const width = ((ski ? .044 : .086) * (1-.74*carve) * (1+.40*scrape)
-      + Math.min(ski?.088:.185,slip*(ski?.24:.42))) * (1 + .88 * pow);
-    const groove = (ski ? .038 : .113) * Math.tanh(edge*4.2);
+    const shear = skidSpread(slip);
+    const width = cutWidth(ski,edge,shear,pow)*(1+.16*scrape);
+    const groove = cutOffset(ski,edge);
+    const clean = carve*(1-shear)*(1-pow);
     const n = this.terrain.getNormal(p.x,p.z,this.slope,.34);
     const centre = this.terrain.getHeight(p.x,p.z);
     const followsSnow = Math.abs(centre - p.y) < .25;
     for (let j=0; j<ROW; j++) {
-      const [fraction, ridge, tilt] = PROFILE[!ski && j >= PROFILE.length ? 0 : j % PROFILE.length];
+      const section = PROFILE[!ski && j >= PROFILE.length ? 0 : j % PROFILE.length];
+      const fraction=section[0], ridge=section[1], tilt=section[2];
       const pressure = Math.tanh(edge*4)*(ski ? j<PROFILE.length ? 1 : -1 : 0);
       const outside = Math.max(0,-fraction*Math.tanh(edge*3.1));
       // Low-frequency smooth organic swell along the snowbank (zero jagged segment-to-segment sawtooth triangles!)
       const smoothSwell = Math.sin(p.z * 1.65 + p.x * 1.35 + fraction * 1.1 + (j < PROFILE.length ? 0 : 2.1));
       const fineGrain = Math.sin(p.z * 5.2 + p.x * 4.1 + fraction * 2.4);
-      const plough = outside*(.014+.058*load+.068*slip+.052*pow)*(.55+.75*yieldFactor)*(1+.18*smoothSwell);
-      const across = fraction*(width*(1+.22*pressure+.09*smoothSwell)+plough);
-      const offset = ski ? (j < PROFILE.length ? left : right) + groove*.65 + across :
+      // Only displaced snow widens the outside wall. Keep the steel
+      // trough on the loaded edge instead of stretching it with the wall.
+      const plough = outside*(.004+.029*shear+.045*pow)*(.55+.75*yieldFactor)*(1+.18*smoothSwell);
+      const across = fraction*(width*(1+.09*pressure+.09*smoothSwell)+plough);
+      const offset = ski ? (j < PROFILE.length ? left : right) + groove + across :
         j < PROFILE.length ? groove + across : 0;
       const x = p.x + rx*offset, z = p.z + rz*offset;
       // A tangent through the binding can dive into the convex lip
       // under the outside ski, leaving a broken stroke behind the rider.
       const bed = followsSnow ? this.terrain.getHeight(x,z) :
         p.y - (n.x*rx + n.z*rz)*offset / Math.max(.25,n.y);
-      // Silky, rounded pillowy 3D snow walls: 4–7 cm on groomed corduroy, 10–14 cm broad rounded banks in deep powder!
-      const wallScale = Math.min(2.85, (1 + .36*load + .14*scrape + .40*outside) * (1 + 1.55*pow));
-      const height = bed + ridge * wallScale * (1 + .06*smoothSwell);
+      const wallScale = Math.min(2.85, (1 + .36*load + .14*scrape + .40*outside) * (1 + 1.55*pow))
+        * (1-.81*clean);
+      const height = bed + .001*clean + ridge * wallScale * (1 + .06*smoothSwell);
       const a = start+j, b = a+ROW, k = j*6;
       // Solid volumetric snow banks on crests & bold dark concave trough!
-      const alpha=PROFILE[j%PROFILE.length][4]*(ski?.92:.90)*THREE.MathUtils.clamp(
+      const alpha=section[4]*(1-.32*clean*Math.max(0,pressure*-1))*(ski?.92:.90)*THREE.MathUtils.clamp(
         .74+.38*pressure+.16*fineGrain+.36*scrape+.30*load+.42*outside+.54*slip+.50*pow,.24,1.50)*THREE.MathUtils.smoothstep(this.runLength,0,1.8);
       if (append) {
         tint.setW(a,this.coverage[j]);
@@ -186,7 +191,7 @@ export class CarveTracks {
     if(append){
       const side=edge<0?1:-1;
       const outer=ski?(side<0?left:right):0;
-      const bed=outer+groove*(ski?.65:1);
+      const bed=outer+groove;
       const bite=Math.min(1,load*.45+slip*1.41+carve*.69+.35*pow);
       const weight=THREE.MathUtils.smoothstep(bite,.08,.80);
       const base=Math.imul(Math.floor(p.x*53),2654435761)^Math.imul(Math.floor(p.z*53),1597334677);
@@ -205,7 +210,7 @@ export class CarveTracks {
           const k=start+ROW*2+5*m+j;
           const sx=RIM_X[j]*cx-RIM_Z[j]*cz,sz=RIM_Z[j]*cx+RIM_X[j]*cz;
           const dx=sx*rx-sz*rz*(1+.45*scatter),dz=sx*rz+sz*rx*(1+.45*scatter);
-          const depth=j===4?.26+.18*variation(seed+6):-.04;
+          const depth=j===4 ? .34+(.17+.23*bite)*variation(seed+6) : -.04;
           const dh=depth-(n.x*dx+n.z*dz)/Math.max(.25,n.y);
           this.position.setXYZ(k,x+dx*radius,h+dh*radius,z+dz*radius);
           this.normal.setXYZ(k,n.x+.38*dx,n.y,n.z+.38*dz);
@@ -217,10 +222,9 @@ export class CarveTracks {
     if (!append) return;
     tint.addUpdateRange(start*4,STRIDE*4);
     tint.needsUpdate=true;
-    for (const attr of [this.position,this.normal]) {
-      attr.addUpdateRange(start*3,STRIDE*3);
-      attr.needsUpdate = true;
-    }
+    this.position.addUpdateRange(start*3,STRIDE*3);
+    this.normal.addUpdateRange(start*3,STRIDE*3);
+    this.position.needsUpdate = this.normal.needsUpdate = true;
     this.cursor = (this.cursor+1)%SEGMENTS;
     this.count = Math.min(SEGMENTS,this.count+1);
     this.mesh.geometry.setDrawRange(0,this.count*INDICES);

@@ -18,6 +18,11 @@ export class BodyPose {
   private readonly arm = new BoardLeg();
   private readonly across = new THREE.Vector3(1,0,0);
   private readonly z = new THREE.Vector3(0,0,1);
+  private readonly fingers = new THREE.Vector3();
+  private readonly forearm = new THREE.Vector3();
+  private readonly swing = new THREE.Quaternion();
+  private readonly identity = new THREE.Quaternion();
+  private pressure = 0;
   private readonly undo = new THREE.Quaternion();
   bank = 0;
   inclination = 0;
@@ -30,8 +35,10 @@ export class BodyPose {
     this.inclination = frame?.inclination ?? this.bank;
     const pressure = (frame?.load ?? 1) - 1;
     const transfer = frame?.transfer ?? 0;
+    this.pressure += (THREE.MathUtils.clamp(pressure*2.2,-1,1)-this.pressure)
+      *(1-Math.exp(-11*Math.min(.045,inp.dt)));
     // Retract under a quick loaded crossover, rise on a gentle edge release.
-    this.flex = .33 * Math.min(1.1,pressure) + transfer * (inp.speedMs > 12 ? .53 : -.18)
+    this.flex = .33 * Math.min(1.1,pressure) + transfer * (-.18+.71*THREE.MathUtils.smoothstep(inp.speedMs,9,15))
       + .31*inp.landingImpact + (inp.wipedOut ? .5*(inp.fall?.down ?? 0) : 0);
   }
 
@@ -86,19 +93,31 @@ export class BodyPose {
         // Lead hand follows the next arc, trailing arm counters the
         // shoulders. On the toe edge reach down past the front knee.
         const lead = side*facing;
-        hand.set(.15-.045*lead+.09*turn-.065*lead*turn,
-          -.383+.157*reach+lead*(.125*turn-.024)+.098*side*momentum,
-          side*(.124+.17*reach)+.081*momentum).clampLength(0,.427);
+        const lag = THREE.MathUtils.clamp(momentum,-1,1);
+        const open = reach*.64+.36*this.pressure;
+        hand.set(.165-.045*lead+.065*turn-.114*lead*turn-.134*lead*lag,
+          -.397+.187*open+lead*(.172*turn-.023)+.162*side*lag,
+          side*(.122+.214*open)+.135*lag+.043*turn).clampLength(0,.426);
         end.lerp(hand,ride/(ride+weight));
       } else if (ride>0) {
         // Keep both grips ahead of the elbows through the edge change.
-        hand.set(side*(.117+.06*side*turn),-.325+.07*reach-.04*side*turn+.06*side*momentum,
-          -.24-.07*reach+.13*side*pole).clampLength(0,.414);
+        hand.set(side*(.115+.035*this.pressure)+.064*turn,
+          -.315+.06*reach-.048*side*turn+.083*side*momentum,
+          -.248-.076*reach+.13*side*pole+.018*side).clampLength(0,.42);
         end.lerp(hand,ride/(ride+weight));
       }
       end.add(hand.setFromMatrixPosition(arm.matrixWorld).applyMatrix4(this.inverse));
       end.sub(hand.setFromMatrixPosition(wrist.matrixWorld).applyMatrix4(this.inverse)).multiplyScalar(weight+ride);
       this.arm.place(arm,elbow,wrist,stance,end.x,end.y,end.z);
+      // Arm IK holds the old wrist orientation. Re-align the glove
+      // with the new forearm, leaving a soft break at the wrist.
+      const middle=i ? b.RightHandMiddle1 : b.LeftHandMiddle1;
+      if (board && ride>0 && middle) {
+        const axis=this.fingers.copy(middle.position).applyQuaternion(wrist.quaternion).normalize();
+        const line=this.forearm.copy(wrist.position).normalize();
+        const correction=this.swing.setFromUnitVectors(axis,line);
+        wrist.quaternion.premultiply(correction.slerp(this.identity,1-.76*ride));
+      }
     }
   }
 }

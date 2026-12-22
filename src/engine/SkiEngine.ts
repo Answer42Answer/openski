@@ -195,10 +195,10 @@ export class SkiEngine {
   private camPosSmooth = new THREE.Vector3();
   private camLookSmooth = new THREE.Vector3();
   private readonly chase = new ChaseCamera();
-  private motion = .7;
+  private motion = .35;
   get cameraMotion() { return this.motion; }
   set cameraMotion(value: number) {
-    this.motion = Number.isFinite(value) ? THREE.MathUtils.clamp(value,0,1) : .7;
+    this.motion = Number.isFinite(value) ? THREE.MathUtils.clamp(value,0,1) : .35;
   }
   private skiOrbitYaw = 0;
   private skiOrbitPitch = 0;
@@ -1958,9 +1958,10 @@ export class SkiEngine {
       liveSpeedKmh,
       this.mode === 'ski' && this.physics.airborne,
       this.elapsed,
-      this.mode === 'ski' ? this.physics.pos : undefined,
+      this.mode === 'ski' ? this.physics.render.pos : undefined,
       this.mode === 'ski' ? this.character.exposureRig : null,
-      this.crowd.passing
+      this.crowd.passing,
+      this.cameraMotion
     );
     if (!this.mobilePerf || updateMobileShadowThisFrame) {
       this.renderer.shadowMap.needsUpdate = true;

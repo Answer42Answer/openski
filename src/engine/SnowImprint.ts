@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { cutOffset, cutWidth, skidSpread } from './TrackContact';
 
 /** Local yield of wind-packed snow. One bed, sampled by the blade, its
  * wake, and the residual cut. Vary per metre, never per animation frame. */
@@ -55,15 +56,18 @@ export class SnowImprint{
     this.origin.set((X+n/2)/S,(Z+n/2)/S,S/n);
     const pow=Math.min(1,Math.max(0,powderDepth));
     const bite=Math.tanh(edge*3.36);
-    const shear=Math.min(1,slip*3.35);
+    const shear=skidSpread(slip);
+    // A truly flat base still loads both rails. Merge their pressure
+    // onto a single groove as the runner rolls onto the engaged edge.
+    const flat=1-THREE.MathUtils.smoothstep(Math.abs(edge),0,.19);
     const powder=looseSnow(x,z);
     // Fully weighted edges compress even wind-packed patches. Off-piste deep
     // powder yields much wider and deeper even when gliding flat!
     const packed=(powder-.5)*(1-.92*load);
-    const spread=((ski?.052:.116)*(1-.76*Math.abs(bite))+shear*(ski?.074:.152))*(1+.82*packed)*(1+.92*pow);
+    const spread=cutWidth(ski,edge,shear,pow)*(1+.82*packed);
     const radius=spread*S;
     for(let i=0;i<(ski?2:1);i++){
-      const across=(ski?(i?right:left):0)+(ski?.04:.105)*bite;
+      const across=(ski?(i?right:left):0)+cutOffset(ski,edge);
       const u=(x+rx*across)*S-.5,v=(z+rz*across)*S-.5;
       const weight=Math.min(1,((.30+load*.58+Math.abs(bite)*.37+(ski?(i?-1:1)*bite*.32:0))*(1+.85*packed)+.42*pow));
       if(join){
@@ -104,7 +108,7 @@ export class SnowImprint{
           // Keep the narrow, loaded steel edge separate from displaced
           // snow. The fourth channel carries its load to the terrain.
           const lateral=ex*rx+ez*rz;
-          const rail=Math.max(0,1-Math.abs(Math.abs(lateral)-w*.78)/1.14);
+          const rail=Math.max(0,1-Math.abs(Math.abs(lateral)-flat*w*.78)/1.14)*(1-shear);
           const hold=rail*(.59+.41*pack)*(.65+.35*Math.abs(bite))*(1-.58*outer)*(1-.45*pow);
           const polish=ski?1:(.58+.38*pow)+(.30*Math.abs(bite)+.14*shear)*(.84+.45*pack);
           const ridgeBoost=1+1.15*pow;

@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+
+const {radToDeg}=THREE.MathUtils;
+const p99=a=>a.map(Math.abs).sort((x,y)=>x-y)[Math.floor(.99*a.length)];
+
+// Measure the rendered rig and sight line independently of the controller.
+export function verifyFeel(field,spawn,rider,ChaseCamera) {
+  for(const style of ['ski','snowboard']){
+    const cruise=field(9,style);
+    cruise.vel.z=-17;
+    const edge=[];
+    for(let i=0;i<312;i++){
+      const p=cruise;
+      p.step(1/120,{left:i<156,right:i>=156});
+      edge.push(radToDeg(p.render.edgeRad));
+    }
+    assert.ok(edge[8]<-1 && edge[164]>edge[155]+1,'visible response within 80 ms');
+    const across=edge.slice(156);
+    const loaded=across.findIndex(x=>x>.95*across.at(-1))/120;
+    assert.ok(loaded>=.7 && loaded<=1,style+' edge time '+loaded);
+    for(let i=1;i<across.length;i++)if(Math.abs(across[i])<5)
+      assert.ok(across[i]-across[i-1]>.4,'continuous crossover');
+
+    for(const startLeft of [true,false]){
+      let ref;
+      for(const hz of [120,60,30]){
+        const p=spawn(style),dt=1/hz;
+        const scene={physics:p,terrain:p.terrain,collisions:p.collisions,
+          crowd:{cameraRise:()=>0},skiJumps:{hills:[]}};
+        const camera=new THREE.PerspectiveCamera(55,1.78,.03,1000);
+        const chase=new ChaseCamera(),dir=new THREE.Vector3();
+        const lean=[],yaw=[],roll=[];
+        rider.setStyle(style);
+        rider.stanceInitialized=false;
+        const at=name=>rider.container.worldToLocal(rider.exposureRig.bones[name].getWorldPosition(new THREE.Vector3()));
+        for(let i=0;i<9*hz;i++){
+          const left=(Math.floor(i/(hz*1.3))%2===0)===startLeft;
+          const keys={left,right:!left};
+          const t=p.step(dt,keys);
+          const {pos}=p.render;
+          rider.container.position.copy(pos);
+          rider.update(p.render.pose(p,p.terrain,keys,t,dt,i*dt,0));
+          const com=at('Hips').lerp(at('Spine2'),.31);
+          lean.push(radToDeg(Math.atan2(com.x,com.y)));
+          chase.update(scene,camera,'third',dt,i*dt,0,0,0,.35);
+          camera.getWorldDirection(dir);
+          const previous=yaw.at(-1)??0;
+          const delta=Math.atan2(-dir.x,-dir.z)-THREE.MathUtils.degToRad(previous);
+          yaw.push(previous+radToDeg(Math.atan2(Math.sin(delta),Math.cos(delta))));
+          roll.push(radToDeg(chase.roll));
+          const d=Math.hypot(camera.position.x-pos.x,camera.position.z-pos.z);
+          assert.ok(d>=5 && d<=6.1,'follow distance '+d);
+        }
+        const derivative=a=>a.slice(1).map((v,i)=>(v-a[i])*hz);
+        const rate=derivative(lean);
+        const speed=Math.hypot(p.vel.x,p.vel.z)*3.6;
+        const yawAcceleration=p99(derivative(derivative(yaw)));
+        assert.ok(speed>=55 && speed<=75,style+' linked speed '+speed);
+        assert.ok(p99(rate)<=170 && p99(derivative(rate))<4060,'body crossover');
+        assert.ok(yawAcceleration<=150,'yaw acceleration '+yawAcceleration);
+        assert.ok(Math.max(...roll.map(Math.abs))<=1 && p99(derivative(roll))<=4,'bank');
+        ref??=p.pos.clone();
+        assert.ok(p.pos.distanceTo(ref)<.001);
+        if(hz===60)console.log(style+' 9 s linked keys '+(startLeft?'left':'right'), {
+          kmh:+speed.toFixed(1),leanRate:Math.round(p99(rate)),leanAccel:Math.round(p99(derivative(rate))),
+          yawAccel:Math.round(yawAcceleration),roll:+Math.max(...roll.map(Math.abs)).toFixed(2),
+          rollRate:+p99(derivative(roll)).toFixed(2)
+        });
+      }
+    }
+  }
+}

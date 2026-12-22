@@ -1,5 +1,5 @@
-import { kickerPop, hillLift } from './Takeoff';
-import { CarveModel, G } from './CarveModel';
+import { approachDrag, kickerPop, hillLift } from './Takeoff';
+import { CarveModel, G, SteeringSamples } from './CarveModel';
 import { FallMotion } from './FallMotion';
 import { RideFrame } from './RideFrame';
 import * as THREE from 'three';
@@ -24,7 +24,7 @@ export interface ControlInput {
   flipFwd?: boolean;  // Z: Dedicated single-key Frontflip in air!
   flipBack?: boolean; // X: Dedicated single-key Backflip in air!
   jump: boolean;      // Space: Charge Ollie -> Release to jump!
-  trick: boolean;     // Q / C: Ground press / 180–540 on snow, 4 Pro Grabs in air!
+  trick: boolean;     // Q / C: Tap 360, brake + tap 180, hold to spin. Grab in the air.
 }
 
 const skiGrabs = ['MUTE GRAB', 'SAFETY GRAB', 'JAPAN GRAB', 'TAIL GRAB'];
@@ -104,6 +104,7 @@ export class SkiPhysics {
   private readonly lateral = new THREE.Vector3();
   private readonly acceleration = new THREE.Vector3();
   private accumulator = 0;
+  private readonly steering = new SteeringSamples();
   private brake = 0;
   private tuck = false;
   private offPiste = false;
@@ -358,6 +359,8 @@ export class SkiPhysics {
   }
 
   private resetMotion() {
+    this.accumulator = 0;
+    this.steering.reset();
     this.edgeAngle = 0;
     this.airborne = false;
     this.airTime = 0;
@@ -410,7 +413,7 @@ export class SkiPhysics {
     this.accumulator += THREE.MathUtils.clamp(dt,0,.05);
     while (this.accumulator >= h-1e-10) {
       this.previous.sample(this);
-      this.tick(h,input);
+      this.tick(h,input,this.steering.tick(input.analogSteer ?? 0));
       this.accumulator -= h;
     }
     this.render.sample(this, Math.max(0,this.accumulator/h),this.previous);
@@ -423,7 +426,7 @@ export class SkiPhysics {
     this.offPiste = offPiste;
   }
 
-  private tick(safeDt: number, input: ControlInput) {
+  private tick(safeDt: number, input: ControlInput, analogS: number) {
     this.lastSlopeChangeRate=0;
     this.landingImpact = Math.max(0, this.landingImpact - safeDt * 3.8);
     this.railCooldown = Math.max(0, this.railCooldown - safeDt);
@@ -454,7 +457,6 @@ export class SkiPhysics {
 
     // Determine effective controls (supports keyboard + continuous analog mobile virtual joystick!)
     const keySteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
-    const analogS = input.analogSteer ?? 0;
     let steer = Math.abs(analogS) > 0.01 ? THREE.MathUtils.clamp(analogS, -1, 1) : keySteer;
     const analogT = input.analogThrottle ?? 0;
     let tucking = (input.tuck || analogT > 0.38) && !this.airborne;
@@ -635,11 +637,13 @@ export class SkiPhysics {
         butter.start(isSki, this.butterChainCount, goofy, steer, this.edgeAngle,
           braking, tucking, Math.hypot(this.vel.x, this.vel.z), grade, isFreestyle);
       }
-      if (butter.active) {
+      const pressing = butter.active;
+      const landed = butter.step(safeDt,input.trick,Math.hypot(this.vel.x,this.vel.z),steer,braking,tucking);
+      if (pressing) {
         braking = steer = 0;
         tucking = false;
       }
-      if (butter.step(safeDt, input.trick)) {
+      if (landed) {
         if (butter.turns % 2) this.ridingSwitch = !this.ridingSwitch;
         this.butterChainCount++;
         this.awardTrick(butter.title(), `${butter.entry} · GROUND FREESTYLE`, butter.points());
@@ -815,6 +819,7 @@ export class SkiPhysics {
         this.headingRad = this.carve.step(safeDt,this.vel,normal,this.headingRad,isSki,
           steer,braking,tucking,pow,isFreestyle,butter.active,this.ridingSwitch);
         this.edgeAngle = THREE.MathUtils.clamp(this.carve.edgeRad / 1.06,-1,1);
+        if (horizSpeed>21 && this.park.kickers?.length) approachDrag(this.park.kickers,this.pos,this.vel,safeDt);
       }
 
       const nextX = this.pos.x + this.vel.x * safeDt;

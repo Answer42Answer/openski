@@ -212,10 +212,10 @@ export function App() {
   const [heatmap, setHeatmap] = useState(false);
   const [cameraMotion, setCameraMotion] = useState(() => {
     try {
-      const saved = Number(localStorage.getItem('openski.cameraMotion') ?? .7);
+      const saved = Number(localStorage.getItem('openski.cameraMotion') ?? .35);
       if (saved >= 0 && saved <= 1) return saved;
     } catch { /* Storage may be disabled. */ }
-    return .7;
+    return .35;
   });
   const [goggleRim, setGoggleRim] = useState(false);
   const [ambientOcclusion, setAmbientOcclusion] = useState(true);

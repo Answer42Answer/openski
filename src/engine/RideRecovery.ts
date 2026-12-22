@@ -12,7 +12,6 @@ const dz=Float64Array.from({length:rays},(_,i)=>Math.cos(i*2*Math.PI/rays));
  * walking speed, and keep the chosen route stable across overlapping bays. */
 export class RideRecovery {
   private readonly away=new Vector3();
-  private readonly bound:number;
   private readonly anchor=new Vector3();
   private stalled=0;
   private stepLength=0;
@@ -26,8 +25,11 @@ export class RideRecovery {
   private arc=0;
   active=false;
 
-  constructor(private world:CollisionWorld,private terrain:TerrainField){
-    this.bound=terrain.meta.worldSize*.47-.6;
+  constructor(private world:CollisionWorld,private terrain:TerrainField){}
+
+  // Physics is constructed before the resort's terrain has loaded.
+  private get bound(){
+    return this.terrain.meta.worldSize*.47-.6;
   }
 
   reset(){

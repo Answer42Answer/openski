@@ -94,7 +94,7 @@ export class ChaseCamera {
     const fast = smoothstep(speed,2,21);
     const chute = p.isOnJumpInrun();
     const snap = this.snap || this.previous.distanceToSquared(pos)>64;
-    const n = p.getJumpInrunNormal(this.normal) ?? terrain.getNormal(pos.x,pos.z,this.normal,compact ? 2 : 3);
+    const n = p.getJumpInrunNormal(this.normal) ?? p.surface.getNormal(pos.x,pos.z,this.normal,compact ? 2 : 3);
     const flying = p.airborne || p.butter.hop>0;
     const turn = flying || chute ? 0 : Math.tanh(inclination*1.55);
     // Follow the travel direction through a skid. Three poles at 7.5/s
@@ -130,7 +130,7 @@ export class ChaseCamera {
         // room for that travel, including its vertical part on steeps.
         const radius = lerp(5.34+(.34-.13*smoothstep(1-n.y,.13,.44))*fast,3.56,show);
         const height = lerp(2.06+.06*fast+pitch*1.9,1.22,show)-dip+shake-p.ollieCharge*.09;
-        chaseBoom(terrain,pos,eye,aim,azimuth,radius,height,grade,show,p.fall.down,flying || chute);
+        chaseBoom(p.surface.camera,pos,eye,aim,azimuth,radius,height,grade,show,p.fall.down,flying || chute);
         baseFov = lerp(55,50,show);
       } else {
         const azimuth = cinema ? Math.sin(time*.28)*.72+.78 : 2.54+orbit;
@@ -166,13 +166,16 @@ export class ChaseCamera {
     camera.position.copy(this.eye.step(eye,vel,rate,dt,snap));
     const look = this.focus.step(aim,vel,first ? 40 : rate,dt,snap);
     if(mode==='third' && !show && !flying && !chute && Math.abs(pitch)<.001) {
-      constrainBoom(terrain,p.pos,camera.position,look);
+      constrainBoom(p.surface.camera,p.pos,camera.position,look);
     }
     if (!first) {
       // Guard the actual damped camera against a sudden building or ridge.
       scene.collisions.clipCamera(this.anchor,camera.position);
       camera.position.y = Math.max(camera.position.y,this.floor(scene,camera.position,pos,trail,cinema)-.18);
     }
+    // Only the final near-plane safety guard sees individual pillows.
+    const safety=terrain.getHeight(camera.position.x,camera.position.z)+Math.min(camera.near,.85)+.12;
+    camera.position.y = Math.max(camera.position.y,safety);
     camera.lookAt(look);
     const roll = -turn*motion*THREE.MathUtils.degToRad(2.7)*(1-show)*(filmer || cinema ? .42 : 1);
     camera.rotateZ(this.bank.step(roll,10,dt,snap || motion===0));
@@ -186,7 +189,7 @@ export class ChaseCamera {
     const hills = scene.skiJumps.hills.length;
     const end = hills ? scene.skiJumps.queryInrun(eye.x,eye.z,trail) : null;
     const mid = hills ? scene.skiJumps.queryInrun(x,z,trail) : null;
-    return Math.max(scene.terrain.getHeight(eye.x,eye.z)+(cinema ? 3.2 : .98),
-      scene.terrain.getHeight(x,z)+.78, end ? end.deckY+1.48 : -Infinity,mid ? mid.deckY+1.18 : -Infinity);
+    return Math.max(scene.physics.surface.camera.getHeight(eye.x,eye.z)+(cinema ? 3.2 : .98),
+      scene.physics.surface.camera.getHeight(x,z)+.78, end ? end.deckY+1.48 : -Infinity,mid ? mid.deckY+1.18 : -Infinity);
   }
 }

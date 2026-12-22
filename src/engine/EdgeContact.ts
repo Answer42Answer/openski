@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TerrainField } from './TerrainField';
+import type { AnimInput } from './SkiCharacterRig';
 import type { DeckFlex } from './DeckFlex';
 
 type Surface = Pick<TerrainField,'getHeight'>;
@@ -24,6 +25,25 @@ export class EdgeContact {
     let k=0;
     for(const p of points.values()){p.toArray(flat,k);k+=3;}
     this.rails.push({part,points:flat,flex});
+  }
+
+  /** Settle the whole visual chain at once, preserving the intentional
+   * lift of a hop or a press. In loose snow the loaded rail and the
+   * trench shader share one plane, avoiding per-vertex terrain queries. */
+  adjustment(inp:AnimInput,group:THREE.Object3D,normal:THREE.Vector3,ski:boolean,compact:boolean) {
+    const {frame,ground}=inp;
+    if(!ground)return 0;
+    const hop=inp.butter?.hop ?? 0;
+    const contact=ground.cover?.contact;
+    let floor:Surface=frame?.surface ?? ground;
+    if(frame?.surface && contact && !frame.surface.prepared(frame.pos.x,frame.pos.z)){
+      group.updateWorldMatrix(true,false);
+      contact.load(group.matrixWorld,frame.pos,normal,hop,ski,compact);
+      floor=contact;
+    }
+    const gap=this.clearance(floor,compact)-hop;
+    const slack=group.position.y>.05 ? 0 : .025;
+    return Number.isFinite(gap) ? THREE.MathUtils.clamp(.002-gap,-slack,.28) : 0;
   }
 
   clearance(ground:Surface, compact=false) {
@@ -65,6 +85,13 @@ export function legTravel(load:number,stance:number) {
   const room=load>0?.54:Math.max(.015,.82*(stance-.048));
   const d=.067*load;
   return d*room/Math.sqrt(room*room+d*d);
+}
+
+// C1 upper stop for joint travel. The small undershoot keeps both
+// bindings reachable even when a bump uses up all the leg travel.
+export function softCeiling(value:number,limit:number,margin:number) {
+  const soft=Math.max(0,margin-Math.abs(value-limit));
+  return Math.min(value,limit)-soft*soft/(4*margin);
 }
 
 /** Fit a support plane over the running length rather than lagging a

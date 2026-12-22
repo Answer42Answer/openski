@@ -89,7 +89,7 @@ export function snowTop(t:TerrainField,i:number,j:number,depth:number){
 
 // Read the same toroidal imprint and half-texel centres as WebGL. No
 // wheel or camera state enters the undisturbed height calculation.
-export function imprintAt(t:TerrainField,x:number,z:number){
+export function imprintAt(t:TerrainField,x:number,z:number,depth=0){
   const stamp=t.imprint;
   if(!stamp)return 0;
   const o=stamp.origin;
@@ -100,7 +100,14 @@ export function imprintAt(t:TerrainField,x:number,z:number){
   const row=(j&(n-1))*n,next=((j+1)&(n-1))*n,left=i&(n-1),right=(i+1)&(n-1);
   const h=(data[4*(row+left)]*(1-a)+data[4*(row+right)]*a)*(1-b)
           +(data[4*(next+left)]*(1-a)+data[4*(next+right)]*a)*b;
-  return (128-h)*(2/255)*(1-smooth(edge,.35,.49));
+  const weight=1-smooth(edge,.35,.49);
+  const cut=(128-h)*(2/255);
+  if(!depth)return cut*weight;
+  if(cut<=0)return Math.min(.206,.83*depth)*cut*weight;
+  const floor=((data[4*(row+left)+3]*(1-a)+data[4*(row+right)+3]*a)*(1-b)
+          +(data[4*(next+left)+3]*(1-a)+data[4*(next+right)+3]*a)*b)/255;
+  const width=Math.min(1,(128-h)/112);
+  return (depth*width-Math.min(floor,width))*weight;
 }
 
 export function powderSupport(t:TerrainField,x:number,z:number,base:number){
@@ -113,11 +120,10 @@ export function powderSupport(t:TerrainField,x:number,z:number,base:number){
   const w1=flip?1-b:a,w2=flip?1-a:b,w0=1-w1-w2;
   const h=w0*snowTop(t,p,q,d0)+w1*snowTop(t,i+1,j,d1)+w2*snowTop(t,i,j+1,d2);
   const depth=w0*d0+w1*d1+w2*d2;
-  const cut=imprintAt(t,x,z);
-  // The rig supplies the initial 7–25 cm of immersion. Collapse the
-  // trailing wall as the binding moves clear, avoiding a second sink.
+  const cut=imprintAt(t,x,z,depth);
+  // The live contact slot takes over inside the running length.
   const o=t.imprint?.origin;
   if(!o||!cut)return Math.max(base,h);
   const lag=smooth((x-o.x)**2+(z-o.y)**2,.38,1.42);
-  return Math.max(base,h-Math.min(.206,.83*depth)*cut*lag);
+  return Math.max(base,h-cut*lag);
 }

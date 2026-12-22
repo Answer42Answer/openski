@@ -112,6 +112,7 @@ export class CarveTracks {
 
   public clear() {
     this.terrain.imprint?.clear();
+    if(this.terrain.cover)this.terrain.cover.contact.plane.w=0;
     this.break();
     this.count = this.cursor = 0;
     this.mesh.geometry.setDrawRange(0,0);
@@ -134,7 +135,12 @@ export class CarveTracks {
     const carve = Math.tanh(Math.abs(edge)*3.6);
     // A sideslip scuffs a wider patch than an edge following its own cut.
     const slip=append? Math.abs((p.x-this.last.x)*rx+(p.z-this.last.z)*rz)/stride : 0;
-    this.terrain.imprint?.stamp(p.x,p.z,rx,rz,ski,left,right,edge,slip,load,append,pow);
+    // Use the settled floor even when the contact patch moves relative
+    // to the rider in a press. Don't bake a takeoff or a rail into snow.
+    const pocket=this.terrain.cover?.contact;
+    const floor=pocket && pocket.plane.w>0 ?
+      Math.max(0,pocket.getHeight(p.x,p.z)-this.terrain.getBaseHeight(p.x,p.z)) : 0;
+    this.terrain.imprint?.stamp(p.x,p.z,rx,rz,ski,left,right,edge,slip,load,append,pow,floor);
     const yieldFactor=looseSnow(p.x,p.z);
     const scrape = .39*Math.sin(p.x*13.7 + p.z*21.3) + 1.22*(yieldFactor-.5);
     const shear = skidSpread(slip);

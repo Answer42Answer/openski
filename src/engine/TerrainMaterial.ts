@@ -162,6 +162,10 @@ const surface = /* glsl */ `
     vec4 cut = vec4(0.);
     if (edgeDist<.49) {
       vec4 field = textureLod(uCutMap,xz*uCutOrigin.z,0.);
+      #ifdef SNOW_BANK
+        // The loose layer uses alpha for the track floor, not steel polish.
+        field.a=0.;
+      #endif
       cut = vec4((128./255.-field.rgb)*2.,field.a)*(1.-smoothstep(.35,.49,edgeDist));
     }
     float crushed = smoothstep(.01,.39,abs(cut.x)+.42*cut.w);

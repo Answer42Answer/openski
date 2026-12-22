@@ -12,7 +12,7 @@ function limit(value: number, low: number, high: number, margin: number) {
 /** Intersect a fixed-length boom with the snow clearance surface. On a
  * plane of angle a, the boom rises by a + asin(height*cos(a)/radius).
  * Refit the chord at the resulting eye to follow curved terrain. */
-function elevation(terrain: TerrainField, pos: Vector3, x: number, z: number,
+function elevation(terrain: Pick<TerrainField,'getHeight'>, pos: Vector3, x: number, z: number,
                    radius: number, height: number, slope: number, passes: number) {
   let angle=slope+Math.asin(height*Math.cos(slope)/radius);
   for(let i=0;i<passes;i++) {
@@ -24,7 +24,7 @@ function elevation(terrain: TerrainField, pos: Vector3, x: number, z: number,
   return angle;
 }
 
-export function chaseBoom(terrain: TerrainField, pos: Vector3, eye: Vector3, aim: Vector3,
+export function chaseBoom(terrain: Pick<TerrainField,'getHeight'>, pos: Vector3, eye: Vector3, aim: Vector3,
                           yaw: number, radius: number, height: number, grade: number,
                           show: number, fall: number, elevated: boolean) {
   const x=Math.sin(yaw), z=Math.cos(yaw);
@@ -39,7 +39,7 @@ export function chaseBoom(terrain: TerrainField, pos: Vector3, eye: Vector3, aim
 
 /** The damped eye can lag the desired arc on a convex roll or a sudden
  * stop. Move both ends of the sight line together to avoid a yaw kick. */
-export function constrainBoom(terrain: TerrainField, pos: Vector3, eye: Vector3, aim: Vector3) {
+export function constrainBoom(terrain: Pick<TerrainField,'getHeight'>, pos: Vector3, eye: Vector3, aim: Vector3) {
   const distance=eye.distanceTo(pos);
   const floor=terrain.getHeight(eye.x,eye.z);
   const clearance=eye.y-floor;

@@ -11,7 +11,7 @@ import { ClothBends } from './ClothBends';
 import { ClothFolds } from './ClothFolds';
 import { CoatHem } from './CoatHem';
 import { RiderDetail } from './RiderDetail';
-import { EdgeContact, legTravel, supportNormal } from './EdgeContact';
+import { softCeiling, EdgeContact, legTravel, supportNormal } from './EdgeContact';
 import type { TerrainField } from './TerrainField';
 import type { VisorView } from './VisorView';
 import { fitRiderKit, riderSurface, surfaceKind, finishEquipment } from './RiderKit';
@@ -1120,10 +1120,11 @@ export class SkiCharacterRig {
     if (this.style==='ski') this.polePlant.update(inp,edge,edgeVel,dt);
 
     // Align base container smoothly to snow slope normal (zero per-frame heap allocations!)
+    const surface=inp.frame?.surface;
     const grounded=inp.ground && !inp.airborne && !inp.wipedOut && !inp.grinding;
     if(grounded && inp.ground) {
       const {x,z}=this.container.position;
-      supportNormal(inp.ground,x,z,inp.headingRad,this.baseNormal);
+      supportNormal(surface ?? inp.ground,x,z,inp.headingRad,this.baseNormal);
       // At speed a single triangle seam can occupy one corner of the
       // support patch for less than a frame. Include the broader plane
       // for a rolling edge, retaining precise local support in a press.
@@ -1160,23 +1161,16 @@ export class SkiCharacterRig {
       this.animateSnowboarder(this.boarderRig,inp,pose);
     }
     const contact=inp.ground?.cover?.contact;
-    if(inp.frame && contact)contact.pressure.x=0;
+    if(inp.frame && contact)contact.plane.w=0;
     if(grounded && inp.ground) {
-      const base=this.style==='ski'?this.skiBase:this.boardBase;
-      const gap=base.clearance(inp.ground,this.compact) - (inp.butter?.hop ?? 0);
-      if(Number.isFinite(gap)){
-        // Correct the whole visual chain together. Leave the physical COM,
-        // flight path, rail tricks and deliberately lifted boards unchanged.
-        const slack=this.trickGroup.position.y>.05?0:.025;
-        let delta=THREE.MathUtils.clamp(.002-gap,-slack,.28);
+      const ski=this.style==='ski', base=ski?this.skiBase:this.boardBase;
+      let delta=base.adjustment(inp,this.trickGroup,this.smoothNormal,ski,this.compact);
+      if(contact && !inp.frame && pow>.001){
         const immersion=pow*(1-THREE.MathUtils.smoothstep(butter,0,.76));
-        if(contact && immersion>.001){
-          delta=contact.settle(inp.ground,this.container,inp.headingRad,this.style==='ski',
-            inp.speedMs,immersion,delta,!!inp.frame);
-        }
-        this.container.position.y+=delta;
-        this.contactShadow.position.y-=delta;
+        delta=contact.settle(inp.ground,this.container,ski,inp.speedMs,immersion,delta);
       }
+      this.container.position.y+=delta;
+      this.contactShadow.position.y-=delta;
     }
     const activeRig = this.style === 'ski' ? this.skierRig : this.boarderRig;
     if(activeRig) {
@@ -1799,8 +1793,11 @@ export class SkiCharacterRig {
       s.popExtend * 0.86 +
       s.air * (0.32 + s.grab * (isMethod ? 0.92 : isTailGrab ? 0.55 : 0.82) + flipCurl) * (1 - s.popExtend * 0.75);
     const plant = isBoardTripod ? bEnv : 0;
-    const heelDrop = !isToeside ? Math.abs(s.edge) * .165 : 0;
-    const toeDrive = isToeside ? Math.abs(s.edge) * .59 : 0;
+    // Blend ankle drive through a flat board without a cusp at neutral.
+    const roll=s.edge*(stanceSign>=0?1:-1);
+    const magnitude=Math.hypot(roll,.052);
+    const heelDrop = (magnitude-roll)*.0825;
+    const toeDrive = (magnitude+roll)*.295;
     const hipsRx =
       0.10 + .38*plant -
       relax * 0.05 +
@@ -1817,9 +1814,10 @@ export class SkiCharacterRig {
     const boardButterAsym = (isBoardTail ? .17 : -.17)*bEnv;
     const asymBone = (boardButterAsym + ollieCoil * 0.07 + (isTailGrab ? s.grab * 0.28 : 0)) * (1 - boardRevertBell);
     const thighL = THREE.MathUtils.clamp(baseKnee * .60 + effTuck*.083 + effAeroTuck*.078 + ollieThighAdd + heelDrop * 0.38 - asymBone * 0.65, 0.08, 1.62);
-    const kneeL = THREE.MathUtils.clamp(baseKnee * 1.14 + ollieKneeAdd + heelDrop * 0.60 + toeDrive * .66 - asymBone * 1.05, 0.12, 2.28);
+    const flex=baseKnee*1.14+ollieKneeAdd+heelDrop*.60+toeDrive*.66;
+    const kneeL = softCeiling(Math.max(.12,flex-asymBone*1.05),2.28,.1);
     const thighR = THREE.MathUtils.clamp(baseKnee * .60 + effTuck*.083 + effAeroTuck*.078 + ollieThighAdd + heelDrop * 0.38 + asymBone * 0.45, 0.08, 1.62);
-    const kneeR = THREE.MathUtils.clamp(baseKnee * 1.14 + ollieKneeAdd + heelDrop * 0.60 + toeDrive * .66 + asymBone * 0.75, 0.12, 2.28);
+    const kneeR = softCeiling(Math.max(.12,flex+asymBone*.75),2.28,.1);
 
     if (rig.bones.Hips) {
       // Preserve full rest Hips vector (in Mixamo -90°X space, Z is vertical!)

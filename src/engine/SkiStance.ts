@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { softCeiling } from './EdgeContact';
 import { BoardLeg } from './BoardLeg';
 
 interface Legs {
@@ -79,7 +80,10 @@ export class SkiStance {
     move.setFromMatrixPosition(b.Hips.matrixWorld).applyMatrix4(this.inverse);
     const height = .88 - .17*flex + .13*Math.abs(Math.sin(roll)) + .014*apex;
     const x = height*Math.tan(angle)-move.x;
-    const y = Math.min(mid+height-move.y, this.left.ceiling(x), this.right.ceiling(x));
+    // Ease off the last 3 cm of extension. A hard stop changes the
+    // pelvis velocity in one frame as the outside knee reaches its limit.
+    const limit=Math.min(this.left.ceiling(x),this.right.ceiling(x));
+    const y=softCeiling(mid+height-move.y,limit,.03);
     move.set(x,y,0);
     const a = this.left.target(move,weight), c = this.right.target(move,weight);
     const lead = l.z+a.z-r.z-c.z;

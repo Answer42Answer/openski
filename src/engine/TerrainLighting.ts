@@ -247,7 +247,9 @@ const groundShadow=/* glsl */`
                  texture(uSnowDepth,vec3(last,p.z))*b.x;
         shadow=(lo*a.y+hi*b.y)*(1./9.);
       }
-      #ifdef SNOW_FOOTPRINT
+      // The displaced powder already binds its pack grid. Reading the
+      // blocker there would need a 17th sampler, above the WebGL limit.
+      #if defined(SNOW_FOOTPRINT) && !defined(SNOW_BANK)
         if(shadow<.999){
           // The packed colour and hardware depth are the two attachments
           // of the same map. Read blocker distance only inside a shadow.

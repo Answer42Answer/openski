@@ -1,26 +1,15 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { eaveIce,roofLight,sillSnow,windPocket } from './SummitRoof';
-import { batchBuildings, foundation, terminalFloor, type ResortArchitecture } from './Architecture';
+import { altayCentres, type ResortCentres } from './ResortCentres';
+import { batchBuildings, terminalFloor, type ResortArchitecture } from './Architecture';
 import type { ResortData } from '../types';
 import type { TerrainTiles } from './TerrainTiles';
 import type { TerrainField } from './TerrainField';
 import type { CollisionWorld } from './CollisionWorld';
 
-/**
- * Photo-Accurate 3D Architectural Reconstruction of 阿勒泰将军山国际滑雪度假区
- * Grounded directly in the 19-scene 720yun 360° real-world VR panoramic survey (`6f6j5zyfsw4`):
- *  - 光明顶 (1307m Summit Plaza): 2-story cedar timber sunset lodge with central glass cross-gable atrium,
- *    flanking 1-story timber cafe annex, opposite gable hall, red-brick utility cabin, sunset plaza tables
- *    & orange "夕阳" barrier flags, beige canopy tent, red photo frame, multi-head circular floodlight mast,
- *    and curved black/red gondola upper-station signage (#3 with ice-blue nose, #5, #7).
- *  - A区基地 (North Base): 2-story stone/glass A区雪具大厅 with central timber triangular gable,
- *    long chocolate-brown "阿勒泰 人类滑雪起源地博物馆" with 2-story timber rooftop annex,
- *    4 uniform dark-timber pitched-roof resort hotels, and the iconic striped Hot Air Balloon.
- *  - B区露台 (South Base): Modern 2-story teal-glass curtain-wall B区雪具大厅 with giant 3D red rooftop
- *    letters "将军山滑雪场", warm wood "将军山 ALTAY SKI" centerpiece, wide elevated wooden terrace,
- *    adjacent dark-timber lodge, and circular orange-netted base snow island.
- */
+// Inferred plaza furnishings from the existing OpenSki panorama study (720yun 6f6j5zyfsw4).
+// ResortCentres supplies the mapped buildings, daylight finishes and collision footprints.
 export class JiangjunshanLandmarks {
   public group = new THREE.Group();
   private readonly fixed: {root:THREE.Object3D; bounds:THREE.Box3}[]=[];
@@ -33,8 +22,7 @@ export class JiangjunshanLandmarks {
     private terrain: TerrainField,
     private collisions: CollisionWorld,
     private architecture: ResortArchitecture,
-    private summitTemplate: THREE.Group,
-    private baseTemplate: THREE.Group,
+    private centres: ResortCentres,
     private mobilePerf = false
   ) {}
 
@@ -98,15 +86,13 @@ export class JiangjunshanLandmarks {
       woodDeck,
     };
 
-    for (const lm of resort.landmarks) {
-      if (lm.kind === 'summit_lodge') {
-        this.buildSummitPlazaComplex(lm.pos[0], lm.pos[2], mats, isSafeSpot, findSafeSpot, occupiedZones);
-      } else if (lm.id === 'base_a') {
-        this.buildZoneABaseComplex(lm.pos[0], lm.pos[2], mats, isSafeSpot, findSafeSpot, occupiedZones);
-      } else if (lm.id === 'base_b') {
-        this.buildZoneBBaseComplex(lm.pos[0], lm.pos[2], mats, isSafeSpot, findSafeSpot, occupiedZones);
-      }
-    }
+    this.centres.build(altayCentres,this.group,mats,title=>this.createSignMaterial(
+      this.createCanvasSignTexture(title,'','#17232c','#f4f3e9','#c5422c')),occupiedZones);
+    const summit=this.centres.positions.get('summit_cafe');
+    const a=this.centres.positions.get('base_a'),b=this.centres.positions.get('base_b');
+    if(summit)this.buildSummitPlazaComplex(...summit,mats,isSafeSpot,findSafeSpot,occupiedZones);
+    if(a)this.buildZoneABaseComplex(...a,mats,isSafeSpot,occupiedZones);
+    if(b)this.buildZoneBBaseComplex(...b,mats,isSafeSpot,occupiedZones);
 
     // Add authentic curved black-and-red gondola signage banners on Jiangjunshan #3 / #5 / #7 upper terminals
     this.buildGondolaTerminalSignage(resort, mats);
@@ -523,29 +509,7 @@ export class JiangjunshanLandmarks {
     findSafeSpot: (prefX: number, prefZ: number, minPad: number) => [number, number],
     occupied: [number, number][]
   ): void {
-    // 1A. Main 2-Story Timber Sunset Lodge (光明顶夕阳观景大厅 — warm cedar, central triangular cross-gable glass atrium, 2F timber deck)
-    const [lx, lz] = findSafeSpot(cx - 28, cz - 24, 15.0);
-    const ly = foundation(this.terrain, lx, lz, .62, 15, 9.65);
-    const mainLodge = this.summitTemplate.clone(true);
-    mainLodge.position.set(lx, ly, lz);
-    mainLodge.rotation.y = 0.62;
-    mainLodge.traverse(child => {
-      if (child instanceof THREE.Mesh) child.castShadow = child.receiveShadow = true;
-    });
-
-    // Crisp signboard on central atrium fascia
-    const sumSignTex = this.createCanvasSignTexture('光明顶 · 夕阳观景大厅', 'JIANGJUNSHAN SUMMIT', '#231f20', '#fff7e8', '#e63b2e');
-    const sumSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.8, 1.6),
-      this.createSignMaterial(sumSignTex, 0.4)
-    );
-    sumSign.position.set(0, 8.95, 9.05);
-    mainLodge.add(sumSign);
-
-    this.group.add(mainLodge);
-    this.collisions.addLodge(mainLodge,30,12);
-    occupied.push([lx, lz]);
-
+    const lx=cx,lz=cz;
     // 1B. Right-Flank 1-Story Timber Cafe Annex (angled beside main lodge)
     // Keep adjacent wings out of each other's roof envelopes when trails constrain the plaza.
     const safeWing = (x: number, z: number, radius: number, pad: number) => {
@@ -629,8 +593,8 @@ export class JiangjunshanLandmarks {
     }
 
     // 1E. Summit Plaza Iconic Furniture: Sunset Picnic Tables, Orange "夕阳" Barrier Flags, Red Photo Frame, Circular Floodlight Mast
-    const px = lx + 14;
-    const pz = lz + 15;
+    const px = lx - 34;
+    const pz = lz - 16;
     if (isSafeSpot(px, pz, 5.0)) {
       const py = this.terrain.getBaseHeight(px, pz);
       const furnGroup = new THREE.Group();
@@ -689,38 +653,14 @@ export class JiangjunshanLandmarks {
     cz: number,
     m: Record<string, THREE.Material>,
     isSafeSpot: (x: number, z: number, minPad: number) => boolean,
-    findSafeSpot: (prefX: number, prefZ: number, minPad: number) => [number, number],
     occupied: [number, number][]
   ): void {
-    const [ax, az] = findSafeSpot(cx, cz, 22.0);
-    const yaw = 0.35;
-    const ay = foundation(this.terrain, ax, az, yaw, 21.5, 12.5);
-
-    // 2A. A区雪具大厅 (2-story stone & glass hall + prominent central timber triangular gable)
-    const hall = this.baseTemplate.clone(true);
-    hall.position.set(ax, ay, az);
-    hall.rotation.y = yaw;
-    hall.traverse(child => {
-      if (child instanceof THREE.Mesh) child.castShadow = child.receiveShadow = true;
-    });
-
-    const aSignTex = this.createCanvasSignTexture('将军山 A区雪具大厅', 'ZONE A SKI SERVICE HALL', '#1e2430', '#ffffff', '#e63b2e');
-    const aSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(9.8, 2.2),
-      this.createSignMaterial(aSignTex, 0.4)
-    );
-    aSign.position.set(0, 8.95, 12.04);
-    hall.add(aSign);
-
-    this.group.add(hall);
-    this.collisions.addLodge(hall,43,18);
-    occupied.push([ax, az]);
-
+    const ax = cx, az = cz, yaw = .356;
     // 2B. 阿勒泰 人类滑雪起源地博物馆 (Long low chocolate-brown museum + 2-story warm timber rooftop pavilion!)
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
-    const mx = ax + cosY * 56 - sinY * 8;
-    const mz = az - sinY * 56 - cosY * 8;
+    const mx = ax + cosY * 74 - sinY * 8;
+    const mz = az - sinY * 74 - cosY * 8;
     if (isSafeSpot(mx, mz, 14.0)) {
       const my = this.terrain.getBaseHeight(mx, mz);
       const mus = new THREE.Group();
@@ -777,8 +717,8 @@ export class JiangjunshanLandmarks {
     }
 
     // 2D. Iconic Jiangjunshan Colorful Striped Hot Air Balloon hovering above A区 base plaza (`step_48_shot_2.png`, `step_53.png`)!
-    const blx = ax - 42;
-    const blz = az + 46;
+    const blx = ax - 48;
+    const blz = az + 61;
     if (isSafeSpot(blx, blz, 10.0)) {
       const bly = this.terrain.getBaseHeight(blx, blz);
       const balloon = this.createHotAirBalloon();
@@ -798,58 +738,9 @@ export class JiangjunshanLandmarks {
     cz: number,
     m: Record<string, THREE.Material>,
     isSafeSpot: (x: number, z: number, minPad: number) => boolean,
-    findSafeSpot: (prefX: number, prefZ: number, minPad: number) => [number, number],
     occupied: [number, number][]
   ): void {
-    const [bx, bz] = findSafeSpot(cx, cz, 22.0);
-    const by = this.terrain.getBaseHeight(bx, bz);
-    const yaw = -0.8;
-
-    const hall = new THREE.Group();
-    hall.position.set(bx, by, bz);
-    hall.rotation.y = yaw;
-
-    // 2-story sleek modern teal-glass curtain-wall hall
-    const bPlinth = new THREE.Mesh(new THREE.BoxGeometry(52.0, 4.0, 20.0), m.stonePlinth);
-    bPlinth.position.y = -1.4;
-    const bGlassBody = new THREE.Mesh(new THREE.BoxGeometry(50.0, 9.6, 18.6), m.glassTeal);
-    bGlassBody.position.y = 5.2;
-    bGlassBody.castShadow = true;
-    // Flat snow-covered modern roof + steel parapet trim
-    const bRoofFrame = new THREE.Mesh(new THREE.BoxGeometry(51.4, 0.9, 19.6), m.steelWhite);
-    bRoofFrame.position.y = 10.2;
-    const bRoofSnow = new THREE.Mesh(new THREE.BoxGeometry(50.2, 0.45, 18.4), m.snowCap);
-    bRoofSnow.position.y = 10.8;
-    // Central warm wood accent panel ("将军山 ALTAY SKI")
-    const woodCenter = new THREE.Mesh(new THREE.BoxGeometry(8.8, 9.8, 19.2), m.timberWarm);
-    woodCenter.position.set(0, 5.2, 0.15);
-    const centerTex = this.createCanvasSignTexture('将军山', 'ALTAY SKI', '#b88147', '#ffffff');
-    const centerSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(7.8, 3.2),
-      this.createSignMaterial(centerTex, 0.48)
-    );
-    centerSign.position.set(0, 7.2, 9.88);
-
-    // GIANT RED ROOFTOP SIGNAGE ("将军山滑雪场" — unmistakable landmark in `step_43_shot_3.png`!)
-    const roofSignTex = this.createCanvasSignTexture('将  军  山  滑  雪  场', '', '#d93226', '#ffffff');
-    const roofSign = new THREE.Mesh(
-      new THREE.BoxGeometry(38.0, 4.2, 0.55),
-      this.createSignMaterial(roofSignTex, 0.35)
-    );
-    roofSign.position.set(0, 12.8, 8.8);
-    roofSign.castShadow = !this.mobilePerf;
-
-    // Wide raised outdoor B区露台 wooden terrace deck!
-    const terrace = new THREE.Mesh(new THREE.BoxGeometry(56.0, 1.2, 12.5), m.woodDeck);
-    terrace.position.set(0, 0.4, 15.2);
-    terrace.receiveShadow = true;
-
-    hall.add(bPlinth, bGlassBody, bRoofFrame, bRoofSnow, woodCenter, centerSign, roofSign, terrace);
-    this.group.add(hall);
-    this.collisions.addBox('B',bx,bz,yaw,26,10,by+15);
-    this.collisions.addBox('B',bx,bz,yaw,28,6.25,by+1,15.2);
-    occupied.push([bx, bz]);
-
+    const bx = cx, bz = cz, yaw = -2.334;
     // Adjacent 3-story dark-timber & stone pitched-roof hotel right beside B区雪具大厅
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
@@ -886,7 +777,7 @@ export class JiangjunshanLandmarks {
       if (!is3 && !is5 && !is7) continue;
 
       const numStr = is3 ? '3号索道' : is5 ? '5号索道' : '7号索道';
-      const subStr = `L=${lift.length}m · ΔH=${lift.topElevation - lift.baseElevation}m`;
+      const subStr = `L=${lift.publishedLength ?? lift.length}m · ΔH=${lift.publishedDrop ?? lift.topElevation - lift.baseElevation}m`;
       const signTex = this.createCanvasSignTexture(numStr, subStr, '#141923', '#ffffff', '#e63b2e');
       const signMat = this.createSignMaterial(signTex, 0.35);
 

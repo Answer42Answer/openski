@@ -3,7 +3,20 @@ import * as THREE from 'three';
 /** Sweep the measured haul rope centre line in the vertex shader. The
  * two samples at a joint share a tangent, even across visibility cells.
  * Use an actual cross-section normal for the sun glint on a nearby rope. */
-export function haulRope(path:THREE.Curve<THREE.Vector3>, segments:number){
+export function haulRope(path:THREE.Curve<THREE.Vector3>, segments:number, fitKnots=false){
+  // Sample every guide and roller centre exactly. In particular, a long span must
+  // not pull a straight chord through the first few metres of the station roof.
+  const samples:number[]=[];
+  if(fitKnots && path instanceof THREE.CatmullRomCurve3){
+    const knots=path.points.length-1;
+    for(let j=0;j<knots;j++){
+      const chord=path.points[j].distanceTo(path.points[j+1]);
+      const count=Math.max(4,Math.ceil(chord*segments/path.getLength()));
+      for(let i=0;i<count;i++)samples.push((j+i/count)/knots);
+    }
+    segments=samples.length;
+    samples.push(1);
+  }
   const count=2*(segments+1);
   const geometry=new THREE.BufferGeometry();
   const centre=new THREE.BufferAttribute(new Float32Array(3*count),3);
@@ -12,8 +25,13 @@ export function haulRope(path:THREE.Curve<THREE.Vector3>, segments:number){
   const index:number[]=[];
   const p=new THREE.Vector3(),d=new THREE.Vector3();
   for(let i=0;i<=segments;i++){
-    path.getPointAt(i/segments,p);
-    path.getTangentAt(i/segments,d);
+    if(samples.length){
+      path.getPoint(samples[i],p);
+      path.getTangent(samples[i],d);
+    }else{
+      path.getPointAt(i/segments,p);
+      path.getTangentAt(i/segments,d);
+    }
     const a=i*2;
     for(let j=a;j<=a+1;j++){
       centre.setXYZ(j,p.x,p.y,p.z);

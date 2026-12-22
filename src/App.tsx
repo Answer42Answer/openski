@@ -1922,7 +1922,7 @@ export function App() {
             <span className="text-[9px] font-mono text-white/80 tabular-nums">
               {Math.round(liftRide.progress * 100)}% · {liftRide.topElev}M 山顶站
             </span>
-            <span className="text-[9px] font-mono text-white/40 ml-1">拖动画面360°观景</span>
+            <span className="text-[9px] font-mono text-white/40 ml-1">{liftRide.camView === 'inside' ? '拖动转头观景' : '拖动调整机位'}</span>
           </div>
         </div>
       )}

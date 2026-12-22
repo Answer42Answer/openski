@@ -28,6 +28,7 @@ import { QualityController, type QualityMode } from './Quality';
 import { TerrainField } from './TerrainField';
 import { AtmosphereSystem } from './AtmosphereSystem';
 import { AlpinePostFX } from './PostFX';
+import { LiftRide, runningSpeed, timeLeft } from './LiftRide';
 import { ResortBuilder, type AnimatedLiftTrack } from './ResortBuilder';
 import type { ResortFacilitiesData } from './FacilityRules';
 import { TerrainParkSystem } from './TerrainParkSystem';
@@ -161,8 +162,7 @@ export class SkiEngine {
   private rideT = 0;
   private rideTimeScale: 1 | 2 | 4 | 8 = 1;
   private rideCamView: 'inside' | 'outside' = 'outside';
-  private rideYawOffset = 0;
-  private ridePitchOffset = 0;
+  private readonly liftRide: LiftRide;
   private currentNearbyLift: NearbyLiftInfo | null = null;
   private currentTimeOfDay: TimeOfDay = 'sunset';
   private currentCrowdLevel: CrowdLevel = 'auto';
@@ -192,8 +192,6 @@ export class SkiEngine {
   private pointerDownPos = new THREE.Vector2();
 
   // Smooth camera transition & velocity-aligned spring cinematography state
-  private camPosSmooth = new THREE.Vector3();
-  private camLookSmooth = new THREE.Vector3();
   private readonly chase = new ChaseCamera();
   private motion = .35;
   get cameraMotion() { return this.motion; }
@@ -335,6 +333,8 @@ export class SkiEngine {
       this.terrain.shaderUniforms.uHeatmapOpacity.value = 0.72;
     }
 
+    this.liftRide = new LiftRide(this.camera, this.resortBuilder.rideModels, this.terrain, this.collisions, this.audio,
+      this.resortBuilder.animatedLifts);
     this.scene.add(this.resortBuilder.group);
     this.scene.add(this.park.group);
     this.scene.add(this.skiJumps.group);
@@ -565,6 +565,7 @@ export class SkiEngine {
     // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
     applyTerrainLightingToObject(this.scene);
     emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
+    this.resortBuilder.rideModels.warm(this.renderer);
     await this.postFX.precompile(this.character.container);
     if (this.disposed) return;
     // Warm the actual colour, depth, shadow and post-processing draws
@@ -847,15 +848,16 @@ export class SkiEngine {
     this.callbacks.onTechniqueChange?.(tech);
   }
 
-  /**
-   * Mobile-only dynamic near/far depth-buffer precision optimizer:
-   * Raises `camera.near` from 0.25m to 0.85m in 3rd-person ski/lift/preview and 8.0m in overview
-   * (boosting 150m–1200m mid/base Z-buffer precision 3.4×–32× to eliminate Z-fighting flicker),
-   * while keeping `far = 32000` so the 56 km vista & 22.5 km sunset/cloud domes never clip.
-   * Desktop `near/far` remains 100% untouched.
-   */
   private syncMobileCameraClipPlanes(): void {
-    if (!this.mobilePerf) return;
+    if (this.mode === 'gondola') return; // LiftRide handles seat and exterior clearances.
+    this.liftRide.leave();
+    if (!this.mobilePerf) {
+      if (this.camera.near !== .25) {
+        this.camera.near = .25;
+        this.camera.updateProjectionMatrix();
+      }
+      return;
+    }
     let targetNear = 0.85;
     const targetFar = 32000;
     if (this.mode === 'overview') {
@@ -1055,7 +1057,6 @@ export class SkiEngine {
     this.camTransitioning = true;
   }
 
-  /** Board ANY of the 15 Jiangjunshan lifts (Express Gondola 6.0m/s, Mid Gondola/Chair 5.0m/s, Fixed Chair 2.3m/s, Magic Carpet 0.85m/s) from base to summit! */
   public boardLift(liftId?: string): void {
     this.audio.unlock();
     const all = this.resortBuilder.animatedLifts;
@@ -1071,11 +1072,9 @@ export class SkiEngine {
     this.gondolaTrackIndex = idx;
     const track = all[idx];
     this.activeLiftTrack = track;
-    this.rideT = track.isMagicCarpet ? 0.01 : 0.018; // Start cleanly at the open base station exit (zero roof clipping!)
+    this.rideT = this.liftRide.board(track);
     this.rideTimeScale = 1;
-    this.rideCamView = track.isMagicCarpet ? 'inside' : 'outside';
-    this.rideYawOffset = 0;
-    this.ridePitchOffset = 0;
+    this.rideCamView = 'inside';
     this.currentNearbyLift = null;
     this.callbacks.onNearbyLiftChange?.(null);
 
@@ -1087,25 +1086,14 @@ export class SkiEngine {
     this.character.setVisible(false);
     this.resortBuilder.highlightTrail(null, false);
     this.resortBuilder.setForestShadowCast(true);
-    this.camera.fov = track.isMagicCarpet ? 64 : 60;
     this.syncMobileCameraClipPlanes();
-    this.camera.updateProjectionMatrix();
-
-    // Snap camera immediately to base boarding station so transition is crisp
-    const startPt = track.curveUp.getPointAt(this.rideT);
-    const startTan = track.curveUp.getTangentAt(this.rideT);
-    const side = new THREE.Vector3(-startTan.z, 0, startTan.x).normalize();
-    if (this.rideCamView === 'outside') {
-      this.camPosSmooth.copy(startPt).addScaledVector(startTan, -10.0).addScaledVector(side, 5.2).add(new THREE.Vector3(0, -1.2, 0));
-      this.camLookSmooth.copy(startPt).addScaledVector(startTan, 20).add(new THREE.Vector3(0, -2.5, 0));
-    } else {
-      this.camPosSmooth.copy(startPt).add(new THREE.Vector3(0, track.isMagicCarpet ? 1.55 : -1.9, 0));
-      this.camLookSmooth.copy(startPt).addScaledVector(startTan, 24);
-    }
-    this.camera.position.copy(this.camPosSmooth);
-    this.camera.lookAt(this.camLookSmooth);
+    this.updateRidePose(0);
     this.callbacks.onModeAutoChange?.('gondola');
-    this.emitLiftRideStatus(track, track.detachable ? 1.4 : track.speed);
+    this.emitLiftRideStatus(track, runningSpeed(track,this.rideT));
+  }
+
+  private updateRidePose(dt:number) {
+    this.liftRide.pose(this.rideT,dt,this.elapsed,this.rideCamView,this.currentRideStyle,this.currentStance,this.currentOutfit);
   }
 
   /** Backward-compatible entry: cycle or jump to a specific lift by index */
@@ -1125,16 +1113,16 @@ export class SkiEngine {
   public setLiftTimeScale(scale: 1 | 2 | 4 | 8): void {
     this.rideTimeScale = scale;
     if (this.activeLiftTrack && this.mode === 'gondola') {
-      this.emitLiftRideStatus(this.activeLiftTrack, this.computeCurrentLiftSpeed(this.activeLiftTrack, this.rideT));
+      this.emitLiftRideStatus(this.activeLiftTrack, runningSpeed(this.activeLiftTrack, this.rideT));
     }
   }
 
   public setLiftCamView(view: 'inside' | 'outside'): void {
     this.rideCamView = view;
-    this.rideYawOffset = 0;
-    this.ridePitchOffset = 0;
+    this.liftRide.resetLook();
     if (this.activeLiftTrack && this.mode === 'gondola') {
-      this.emitLiftRideStatus(this.activeLiftTrack, this.computeCurrentLiftSpeed(this.activeLiftTrack, this.rideT));
+      this.updateRidePose(0);
+      this.emitLiftRideStatus(this.activeLiftTrack, runningSpeed(this.activeLiftTrack, this.rideT));
     }
   }
 
@@ -1190,25 +1178,9 @@ export class SkiEngine {
     this.startSkiing(this.selectedTrail || undefined, 0.02, false);
   }
 
-  private computeCurrentLiftSpeed(track: AnimatedLiftTrack, t: number): number {
-    if (!track.detachable) return track.speed;
-    // Authentic Doppelmayr detachable grip acceleration out of base station & deceleration into summit station!
-    const stationRamp = 0.032;
-    const minSpeed = 1.4;
-    if (t < stationRamp) {
-      return THREE.MathUtils.lerp(minSpeed, track.speed, THREE.MathUtils.smoothstep(t, 0, stationRamp));
-    }
-    if (t > 1 - stationRamp) {
-      return THREE.MathUtils.lerp(track.speed, minSpeed, THREE.MathUtils.smoothstep(t, 1 - stationRamp, 1));
-    }
-    return track.speed;
-  }
-
   private emitLiftRideStatus(track: AnimatedLiftTrack, currentSpeedMs: number): void {
-    const pt = track.curveUp.getPointAt(THREE.MathUtils.clamp(this.rideT, 0, 1));
-    const elevM = Math.round(pt.y + this.terrain.meta.baseElev);
-    const remainingDist = Math.max(0, (1 - this.rideT) * track.length);
-    const remainingSec = Math.round(remainingDist / Math.max(0.5, track.speed));
+    const elevM = Math.round(this.liftRide.grip.y + this.terrain.meta.baseElev);
+    const remainingSec = Math.round(timeLeft(track,this.rideT));
     this.callbacks.onLiftRideUpdate?.({
       active: true,
       liftId: track.lift.id,
@@ -1233,7 +1205,7 @@ export class SkiEngine {
 
     for (const track of this.resortBuilder.animatedLifts) {
       const dBase = Math.hypot(px - track.basePos.x, pz - track.basePos.z);
-      const lowerPt = track.curveUp.getPointAt(0.06);
+      const lowerPt = track.approach;
       const dLower = Math.hypot(px - lowerPt.x, pz - lowerPt.z);
       const d = Math.min(dBase, dLower + 28);
       const maxRange = track.isMagicCarpet ? 65 : 105;
@@ -1253,14 +1225,14 @@ export class SkiEngine {
       topElev: bestTrack.lift.topElevation,
       lengthM: Math.round(bestTrack.length),
       distanceM: Math.round(bestDist),
-      estDurationSec: Math.round(bestTrack.length / bestTrack.speed),
+      estDurationSec: Math.round(timeLeft(bestTrack,0)),
     };
   }
 
   public getCurrentGondolaName(): string {
     if (this.activeLiftTrack) return this.activeLiftTrack.lift.name;
     const first = this.resortBuilder.animatedLifts[0];
-    return first ? first.lift.name : '3号高速箱式索道';
+    return first ? first.lift.name : '3号高速混合索道';
   }
 
   /** Concert-style real human sightline preview at any point along any ski trail! */
@@ -1576,8 +1548,7 @@ export class SkiEngine {
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      this.rideYawOffset -= dx * 0.0045;
-      this.ridePitchOffset = THREE.MathUtils.clamp(this.ridePitchOffset - dy * 0.0035, -0.65, 0.55);
+      this.liftRide.drag(dx,dy,this.rideCamView);
     } else if (this.mode === 'ski' && this.isDraggingPreview && (this.cameraMode === 'third' || this.cameraMode === 'filmer')) {
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
@@ -1766,80 +1737,18 @@ export class SkiEngine {
       this.vfx.update(dt, this.camera.position, this.physics.pos, this.physics.vel, 0, 0, 0, false, 0, this.physics.style, false);
       this.audio.update(0, 0, 0, false, false);
     } else if (this.mode === 'gondola') {
-      // Authentic Base-to-Summit Lift Ride Simulation with real speed classes (6.0 / 5.0 / 2.3 / 0.85 m/s) + station accel/decel!
-      const track = this.activeLiftTrack || this.resortBuilder.animatedLifts[0];
+      const track = this.activeLiftTrack;
       if (track) {
-        const curSpeed = this.computeCurrentLiftSpeed(track, this.rideT);
-        this.rideT += (curSpeed * this.rideTimeScale * dt) / track.length;
-
-        if (this.rideT >= 0.996) {
-          // Arrived cleanly at summit station -> automatically dismount onto the summit ski slope!
+        this.rideT = this.liftRide.advance(this.rideT, dt * this.rideTimeScale);
+        if (this.rideT >= 1) {
           this.dismountLiftAtSummit();
         } else {
-          const tClamped = THREE.MathUtils.clamp(this.rideT, 0.001, 0.999);
-          const cabPos = track.curveUp.getPointAt(tClamped);
-          const tan = track.curveUp.getTangentAt(tClamped);
-          const side = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-
-          // Sync the player's actual 3D gondola cabin / chairlift instance to exact rideT!
-          this.resortBuilder.syncPlayerCabin(track, tClamped, this.elapsed);
-
-          // Gentle realistic cable sway (stronger on open chairlifts, calm on heavy 8-person gondolas, zero on magic carpets)
-          const swayAmp = track.isMagicCarpet ? 0 : track.isGondola ? 0.05 : 0.14;
-          const sway = Math.sin(this.elapsed * 1.45) * swayAmp;
-
-          if (this.rideCamView === 'inside') {
-            // Unobstructed seated panoramic front-window / open-chair / standing-carpet POV with 360° mouse-drag look!
-            const eyeOffsetY = track.isMagicCarpet ? 1.55 : track.isGondola ? -2.05 : -2.65;
-            const eyeForward = track.isMagicCarpet ? 0 : track.isGondola ? 1.35 : 0.88;
-            const eyePos = cabPos
-              .clone()
-              .addScaledVector(tan, eyeForward)
-              .addScaledVector(side, sway)
-              .add(new THREE.Vector3(0, eyeOffsetY, 0));
-            const baseYaw = Math.atan2(tan.x, tan.z) + this.rideYawOffset;
-            const basePitch = Math.asin(THREE.MathUtils.clamp(tan.y, -0.7, 0.7)) - 0.08 + this.ridePitchOffset;
-            const lookDir = new THREE.Vector3(
-              Math.sin(baseYaw) * Math.cos(basePitch),
-              Math.sin(basePitch),
-              Math.cos(baseYaw) * Math.cos(basePitch)
-            );
-            this.camPosSmooth.lerp(eyePos, Math.min(1, dt * 14));
-            this.camera.position.copy(this.camPosSmooth);
-            this.camera.lookAt(eyePos.x + lookDir.x * 60, eyePos.y + lookDir.y * 60, eyePos.z + lookDir.z * 60);
-          } else {
-            // Exterior Hero Chase Camera tracking the ascending gondola / chairlift past steel pylons (orbitable via mouse drag!)
-            const baseYaw = Math.atan2(tan.x, tan.z) + this.rideYawOffset;
-            const orbitDist = track.isGondola ? 11.2 : 8.8;
-            const sideAngle = baseYaw - 0.48;
-            const camGoal = cabPos
-              .clone()
-              .add(
-                new THREE.Vector3(
-                  -Math.sin(sideAngle) * orbitDist,
-                  -1.2 + this.ridePitchOffset * 5.0,
-                  -Math.cos(sideAngle) * orbitDist
-                )
-              );
-            const minG = this.terrain.getHeight(camGoal.x, camGoal.z) + 1.8;
-            camGoal.y = Math.max(camGoal.y, minG);
-            const lookGoal = cabPos.clone().addScaledVector(tan, 12).add(new THREE.Vector3(0, -1.8, 0));
-            this.camPosSmooth.lerp(camGoal, Math.min(1, dt * 8));
-            this.camLookSmooth.lerp(lookGoal, Math.min(1, dt * 8));
-            this.camera.position.copy(this.camPosSmooth);
-            this.camera.lookAt(this.camLookSmooth);
-          }
-
-          if (!this.mobilePerf) {
-            this.atmosphere.focusShadowOn(cabPos, 220);
-          } else if (updateMobileShadowThisFrame) {
-            this.atmosphere.focusShadowOn(cabPos, 110, true);
-          }
-
+          this.updateRidePose(dt);
+          this.atmosphere.focusShadowOn(this.liftRide.grip, this.mobilePerf ? 110 : 220, this.mobilePerf);
           this.uiEmitAcc += dt;
-          if (this.uiEmitAcc > 0.08) {
+          if (this.uiEmitAcc >= .08) {
             this.uiEmitAcc = 0;
-            this.emitLiftRideStatus(track, curSpeed);
+            this.emitLiftRideStatus(track,runningSpeed(track,this.rideT));
           }
         }
       }

@@ -565,6 +565,7 @@ export class SkiEngine {
     // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
     applyTerrainLightingToObject(this.scene);
     emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
+    this.vfx.beginWarmup(this.renderer);
     await this.postFX.precompile(this.character.container);
     if (this.disposed) return;
     // Warm the actual colour, depth, shadow and post-processing draws
@@ -572,6 +573,7 @@ export class SkiEngine {
     this.prepareView();
     this.postFX.update(this.camera,this.atmosphere.sunDir,this.atmosphere.nightFactor,0,false,this.elapsed);
     this.postFX.render();
+    this.vfx.endWarmup();
     await yieldFrame();
     if (this.disposed) return;
     emitProgress(100, '雪场实景加载完成', `${shortName} · 准备进入沙盘`);

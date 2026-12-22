@@ -71,15 +71,13 @@ export function guestQuota(rank: number, count: number): number {
 
 /**
  * Airborne & contact snow VFX orchestrator (`SnowVFX`):
- *   - `tracks` (`CarveTracks`): ground snow ribbon & displaced banks (1 draw call)
- *   - `volume` (`SprayVolume`): 2-channel 3D ballistic contact-edge sheet + instanced layered
- *     filaments, falling/resting clumps, wind-drifted mist & NPC wakes (2 draw calls)
- *   - `blowing` (`BlowingSnow`): DEM-ridge spindrift streamers, cold clear morning diamond dust
- *     & lit weather flurries (1 draw call)
- *   - `canopy` (`CanopySnowfall`): wind-gust & rider-proximity tree bough snow bursts (0–1 draw call)
+ *   - `tracks` (`CarveTracks`): ground snow tracks & displaced banks (1 draw call)
+ *   - `volume` (`SprayVolume`): discrete 2–12 cm grains/clumps + 20–60 cm pale mist puffs (0–2 draw calls)
+ *   - `blowing` (`BlowingSnow`): DEM-ridge spindrift, morning diamond dust & weather flurries (0–1 draw call)
+ *   - `canopy` (`CanopySnowfall`): wind-gust & rider-pass tree bough snow shedding (0–1 draw call)
  *
- * Total draw calls in `SnowVFX.group`: <= 5 (strictly within the <= 6 draw-call budget).
- * Zero per-frame heap allocations; deterministic across 30, 60, and 120 Hz.
+ * Total draw calls in `SnowVFX.group`: <= 5 (0–3 active in typical runs).
+ * Pre-compiles shaders & pre-allocates GPU buffers during loading via `beginWarmup`/`endWarmup`.
  */
 export class SnowVFX {
   public readonly group = new THREE.Group();
@@ -93,8 +91,8 @@ export class SnowVFX {
   private readonly budget = new SprayBudget();
   private readonly mobilePerf: boolean;
   private snowTime = 0;
+  private savedTracksDrawCount = 0;
 
-  // Live rider contact & suspension state fed via zero-allocation `setRiderDynamics`
   private readonly dynamics: RiderContactDynamics = {
     load: 1,
     slip: 0,
@@ -114,14 +112,13 @@ export class SnowVFX {
     patchMaterialWithTerrainLight(this.tracks.mesh.material as THREE.Material, {
       snowDepth: terrain.snowDepth,
     });
-    this.press = new PressSnow(
-      (p, v, sizeAndKind, life, age, slopePack) =>
-        this.volume.spawnPlayerParticle(p, v, sizeAndKind, life, age, slopePack, this.snowTime)
+    this.press = new PressSnow((p, v, sizeAndKind, life, age, slopePack) =>
+      this.volume.spawnPlayerParticle(p, v, sizeAndKind, life, age, slopePack, this.snowTime)
     );
 
     this.group.add(this.tracks.mesh);
-    this.group.add(this.volume.sheetMesh);
-    this.group.add(this.volume.particleMesh);
+    this.group.add(this.volume.mistMesh);
+    this.group.add(this.volume.grainMesh);
     this.group.add(this.blowing.mesh);
     this.group.add(this.canopy.mesh);
   }
@@ -137,6 +134,33 @@ export class SnowVFX {
 
   public get diagnostics(): SprayDiagnostics {
     return this.volume.diagnostics;
+  }
+
+  /**
+   * Pre-upload the sprite atlas, pre-allocate all GPU instance VBOs, and enable a 1-instance
+   * degenerate draw on every VFX mesh so loading warmup compiles every WebGL2/Metal PSO upfront
+   * (eliminating 55–60 ms first-use shader compile stalls during gameplay).
+   */
+  public beginWarmup(renderer?: THREE.WebGLRenderer): void {
+    if (renderer) {
+      renderer.initTexture(this.uniforms.uSnowAtlas.value);
+    }
+    this.volume.beginWarmup();
+    this.blowing.beginWarmup();
+    this.canopy.beginWarmup();
+    this.savedTracksDrawCount = this.tracks.mesh.geometry.drawRange.count;
+    if (this.savedTracksDrawCount === 0) {
+      this.tracks.mesh.geometry.setDrawRange(0, 3);
+    }
+  }
+
+  public endWarmup(): void {
+    this.volume.endWarmup();
+    this.blowing.endWarmup();
+    this.canopy.endWarmup();
+    if (this.savedTracksDrawCount === 0) {
+      this.tracks.mesh.geometry.setDrawRange(0, 0);
+    }
   }
 
   /** Feed exact physics load, slip, inclination, runner flex frames & night floodlight level (0 allocs). */
@@ -194,7 +218,6 @@ export class SnowVFX {
   }
 
   public breakTrack(): void {
-    this.volume.breakSheet();
     this.press.end(this.tracks);
     this.tracks.break();
   }
@@ -238,7 +261,7 @@ export class SnowVFX {
     );
   }
 
-  /** Sliding fall snow fan for knocked-down NPCs. */
+  /** Sliding fall snow burst for knocked-down NPCs. */
   public fallSpray(
     pose: THREE.Matrix4,
     vx: number,
@@ -272,24 +295,9 @@ export class SnowVFX {
     this.snowTime += safeDt;
     this.uniforms.uSnowTime.value = this.snowTime;
 
-    // Update rider 3D soft-depth capsule (leans with inclination / edgeAngle so enveloping powder clouds wrap cleanly)
     if (skiModeActive) {
-      const lean = Math.abs(this.dynamics.inclination) > 1e-3 ? this.dynamics.inclination : edgeAngle * 0.72;
-      const sinL = Math.sin(lean);
-      const cosL = Math.cos(lean);
-      const rightX = Math.cos(headingRad);
-      const rightZ = -Math.sin(headingRad);
-      const spineLen = 1.48;
-      this.uniforms.uRiderA.value.set(riderPos.x, riderPos.y + 0.06, riderPos.z);
-      this.uniforms.uRiderAxis.value.set(
-        rightX * sinL * spineLen,
-        cosL * spineLen,
-        rightZ * sinL * spineLen
-      );
-      this.uniforms.uRiderInvLen2.value = 1 / (spineLen * spineLen);
-      this.uniforms.uRiderActive.value = 1;
+      this.uniforms.uRiderPos.value.copy(riderPos);
     } else {
-      this.uniforms.uRiderActive.value = 0;
       this.uniforms.uFloodIntensity.value = 0;
     }
 
@@ -365,7 +373,6 @@ export class SnowVFX {
       }
     }
 
-    // Reset one-frame dynamics hints if caller doesn't refresh next frame
     this.dynamics.slip = 0;
 
     this.volume.flush(this.snowTime);

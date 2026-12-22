@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { CarveTracks } from './CarveTracks';
 import type { TerrainField } from './TerrainField';
 import { packSlopeXZ } from './SprayLighting';
-import { SPRAY_KIND_CHIP, SPRAY_KIND_FILAMENT } from './SprayVolume';
+import { SPRAY_KIND_CHIP, SPRAY_KIND_GRAIN } from './SprayVolume';
 
 type Emit = (
   p: THREE.Vector3,
@@ -15,7 +15,7 @@ type Emit = (
 
 /**
  * Low, broad flatland butter/press scuff at the supporting nose or tail contact patch.
- * Stamps a wide channel into `CarveTracks` and ejects low tangential scuff filaments & snow chips
+ * Stamps a wide channel into `CarveTracks` and ejects low 2–10 cm snow grains & chips
  * into the shared `SprayVolume` ring buffer with zero per-frame allocations.
  */
 export class PressSnow {
@@ -70,10 +70,10 @@ export class PressSnow {
         const p = this.pos.lerpVectors(patch, this.last, f);
         p.y += 0.018;
 
-        const isFilament = r2 < 0.45;
-        const kind = isFilament ? SPRAY_KIND_FILAMENT : SPRAY_KIND_CHIP;
-        const radius = isFilament ? 0.065 + 0.055 * r0 : 0.020 + 0.032 * r0;
-        const life = isFilament ? 0.20 + 0.14 * r1 : 0.18 + 0.14 * r1;
+        const isGrain = r2 < 0.55;
+        const kind = isGrain ? SPRAY_KIND_GRAIN : SPRAY_KIND_CHIP;
+        const radius = isGrain ? 0.016 + 0.022 * r0 : 0.012 + 0.014 * r0;
+        const life = 0.20 + 0.16 * r1;
         this.emit(p, v, kind * 16 + radius, life, dt * f, slopePack);
       }
     }

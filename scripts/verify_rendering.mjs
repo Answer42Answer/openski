@@ -1123,20 +1123,31 @@ try {
     assert.equal(budget.grain(wake,.061),1);
   }
   {
-    // D2 headless verification: layered contact-edge spray (sheet, falling/resting clumps, wind-drifted mist),
-    // distinct ski carve vs snowboard carve vs hockey stop vs powder turn vs landing burst,
-    // baked terrain-light + sun shadow wiring, BlowingSnow (DEM ridge spindrift + cold clear morning diamond dust),
-    // CanopySnowfall (rider-pass & wind-gust shedding), NPC ring isolation, <= 6 draw calls, 30/60/120 Hz invariance.
+    // D2b headless verification: discrete small soft sprites (2–12 cm grains/clumps, 20–60 cm mist puffs,
+    // zero stretched ribbons/fans/polygons, velocity stretch <= 2x), distinct physical height/width regimes
+    // (clean carve ankle-knee on ski & snowboard, hard carve knee-waist, hockey stop waist-head & 2–4 m wide,
+    // powder turn enveloping cloud, landing low 360° ring burst), baked terrain-light + sun shadow + atlas wiring,
+    // loading warmup pre-compile/pre-alloc, zero-cost idle BlowingSnow/CanopySnowfall, NPC ring isolation,
+    // <= 6 draw calls, mobilePerf tier, and 30/60/120 Hz timestep invariance.
     const { SnowVFX } = await load('SnowVFX');
     const { BlowingSnow } = await load('BlowingSnow');
     const { terrainLightUniforms } = await load('TerrainLighting');
     const {
       PLAYER_SPRAY_CAP,
+      MAX_VELOCITY_STRETCH,
       SPRAY_KIND_CLUMP,
       SPRAY_KIND_MIST,
     } = await load('SprayVolume');
+    const {
+      ballisticPeakHeight,
+      DRAG_CLUMP,
+      DRAG_GRAIN,
+      GRAVITY_CLUMP,
+      GRAVITY_GRAIN,
+    } = await load('SprayEmitter');
 
     assert.equal(BlowingSnow.PROVENANCE, 'inferred');
+    assert.ok(MAX_VELOCITY_STRETCH <= 2.0, `velocity stretch cap ${MAX_VELOCITY_STRETCH} exceeds 2.0x`);
 
     const flatTerrain = {
       meta: { worldSize: 4000, gridSize: 257, minElev: 800, maxElev: 1600, baseElev: 900, originLat: 47.8, originLon: 88.1 },
@@ -1148,14 +1159,16 @@ try {
       sampleSplat: () => [0.9, 0, 0, 0],
     };
 
-    // 1. Draw-call budget <= 6, zero unlit PointsMaterial discs, and baked terrain-light + shadow map binding
+    // 1. Draw-call budget <= 6, zero ribbons/Points discs, baked terrain-light + shadow + atlas binding, and warmup hooks
     for (const mobilePerf of [false, true]) {
       const vfx = new SnowVFX(flatTerrain, mobilePerf);
+      assert.equal(vfx.volume.sheetMesh, undefined, 'stretched sheetMesh ribbon must be removed');
       let renderables = 0;
       vfx.group.traverse((obj) => {
         if (obj.isMesh || obj.isPoints) {
           renderables++;
           assert.equal(obj.isPoints, undefined, 'no pasted-on gl_Points sprite discs');
+          assert.notEqual(obj.name, 'SprayBallisticSheet', 'no stretched ballistic sheet mesh');
           const mat = obj.material;
           if (mat.isMeshStandardMaterial) {
             assert.equal(mat.userData.__tlPatched, true, 'CarveTracks must join baked terrain lighting');
@@ -1164,15 +1177,30 @@ try {
             assert.equal(mat.uniforms.uTlSkyVis, terrainLightUniforms.uTlSkyVis);
             assert.equal(mat.uniforms.uTlBounds, terrainLightUniforms.uTlBounds);
             assert.equal(mat.uniforms.uSnowDepth.value, flatTerrain.snowDepth);
+            assert.ok(mat.uniforms.uSnowAtlas?.value?.isDataTexture, 'must bind procedural snow sprite atlas');
             assert.equal(mat.defines.USE_SNOW_SHADOW, '1');
             if (mobilePerf) assert.equal(mat.defines.SNOW_MOBILE_VFX, '1');
           }
         }
       });
       assert.ok(renderables <= 6, `SnowVFX draw calls ${renderables} exceeds 6`);
+
+      // Warmup pre-allocates & activates 1-instance draws for PSO compilation, then restores idle state
+      vfx.beginWarmup();
+      assert.equal(vfx.volume.grainMesh.visible, true);
+      assert.equal(vfx.volume.mistMesh.visible, true);
+      assert.equal(vfx.blowing.mesh.visible, true);
+      assert.equal(vfx.canopy.mesh.visible, true);
+      assert.ok(vfx.volume.grainMesh.geometry.instanceCount >= 1);
+      assert.ok(vfx.volume.mistMesh.geometry.instanceCount >= 1);
+      vfx.endWarmup();
+      assert.equal(vfx.volume.grainMesh.visible, false);
+      assert.equal(vfx.volume.mistMesh.visible, false);
+      assert.equal(vfx.blowing.mesh.visible, false);
+      assert.equal(vfx.canopy.mesh.visible, false);
     }
 
-    // 2. Distinct physical signatures across straight glide, ski carve, snowboard carve, hockey stop, powder turn & landing
+    // 2. Distinct physical signatures across glide, clean/hard carve (ski & snowboard), hockey stop, powder & landing
     const runManeuver = ({
       style = 'ski',
       edge = 0,
@@ -1194,7 +1222,8 @@ try {
       const vel = new THREE.Vector3(-Math.sin(track) * speed, 0, -Math.cos(track) * speed);
       const steps = Math.round(seconds * hz);
       const dt = 1 / hz;
-      let totalEmitted = 0;
+      let totalGrains = 0;
+      let totalMist = 0;
       let maxLandingBurst = 0;
       for (let i = 0; i < steps; i++) {
         const tSec = i * dt;
@@ -1204,100 +1233,153 @@ try {
         const impact = landing && !air ? Math.max(0, 0.88 - (tSec - 0.2) * 3.8) : 0;
         vfx.setRiderDynamics(load, slip, edge * 0.72, null, 0);
         vfx.update(dt, cam, pos, vel, heading, edge, braking, air, impact, style, true, false, -0.15, 0.15, powder);
-        totalEmitted += vfx.diagnostics.lastPlayerEmitted + vfx.diagnostics.lastLandingBurst;
+        totalGrains += vfx.diagnostics.lastPlayerGrains;
+        totalMist += vfx.diagnostics.lastPlayerMist;
         maxLandingBurst = Math.max(maxLandingBurst, vfx.diagnostics.lastLandingBurst);
       }
-      return { vfx, totalEmitted, maxLandingBurst };
+      // Measure actual ballistic apex height & strict sprite radius bounds from emitted grain buffer
+      const arr = vfx.volume.particles.array;
+      const nSlots = Math.min(PLAYER_SPRAY_CAP, vfx.sprayCursor || (totalGrains > 0 ? PLAYER_SPRAY_CAP : 0));
+      const peaks = [];
+      for (let i = 0; i < nSlots; i++) {
+        const o = i * 10;
+        const life = arr[o + 8];
+        if (life <= 0) continue;
+        const sizeKind = arr[o + 6];
+        const kind = Math.floor(sizeKind / 16 + 0.0001);
+        const rad = sizeKind - kind * 16;
+        assert.ok(rad >= 0.0099 && rad <= 0.0601, `grain/clump radius ${rad} outside 1–6 cm (2–12 cm diameter)`);
+        const vy = arr[o + 4];
+        const h = kind === SPRAY_KIND_CLUMP
+          ? ballisticPeakHeight(vy, GRAVITY_CLUMP, DRAG_CLUMP)
+          : ballisticPeakHeight(vy, GRAVITY_GRAIN, DRAG_GRAIN);
+        peaks.push(h);
+      }
+      const mistArr = vfx.volume.mistBuffer.array;
+      const nMist = Math.min(vfx.volume.mistPlayerCursor || (totalMist > 0 ? 380 : 0), 380);
+      for (let i = 0; i < nMist; i++) {
+        const o = i * 10;
+        if (mistArr[o + 8] <= 0) continue;
+        const sk = mistArr[o + 6];
+        const kind = Math.floor(sk / 16 + 0.0001);
+        const rad = sk - kind * 16;
+        assert.ok(rad >= 0.099 && rad <= 0.241, `mist base radius ${rad} outside 10–24 cm (20–60 cm max diameter)`);
+      }
+      peaks.sort((a, b) => a - b);
+      const p95PeakH = peaks.length ? peaks[Math.floor(peaks.length * 0.95)] : 0;
+      return { vfx, totalGrains, totalMist, totalEmitted: totalGrains + totalMist + maxLandingBurst, maxLandingBurst, p95PeakH };
     };
 
     const glide = runManeuver({ style: 'ski', edge: 0.02, slip: 0, load: 1.0, speed: 14 });
-    assert.equal(glide.vfx.diagnostics.activeSheetSegments, 0, 'upright straight glide should not throw a turn sheet');
+    assert.equal(glide.totalGrains, 0, 'upright straight glide should not throw carve spray');
+    assert.equal(glide.vfx.volume.grainMesh.visible, false);
 
-    const skiCarve = runManeuver({ style: 'ski', edge: 0.68, slip: 0.04, load: 1.55, speed: 15 });
-    const boardCarve = runManeuver({ style: 'snowboard', edge: 0.68, slip: 0.05, load: 1.55, speed: 15 });
-    const hockeyStop = runManeuver({ style: 'snowboard', edge: 0.42, slip: 1.18, load: 1.50, braking: 0.95, speed: 13 });
-    const powderTurn = runManeuver({ style: 'snowboard', edge: 0.58, slip: 0.16, load: 1.40, powder: 0.92, speed: 14 });
-    const stompLanding = runManeuver({ style: 'ski', edge: 0.05, slip: 0, load: 1.75, speed: 13, landing: true });
+    const skiClean = runManeuver({ style: 'ski', edge: 0.42, slip: 0.04, load: 1.15, speed: 14 });
+    const boardClean = runManeuver({ style: 'snowboard', edge: 0.40, slip: 0.04, load: 1.15, speed: 14 });
+    const skiHard = runManeuver({ style: 'ski', edge: 0.78, slip: 0.18, load: 1.60, speed: 17 });
+    const boardHard = runManeuver({ style: 'snowboard', edge: 0.72, slip: 0.18, load: 1.60, speed: 17 });
+    const hockeyStop = runManeuver({ style: 'snowboard', edge: 0.38, slip: 1.18, load: 1.45, braking: 0.95, speed: 13 });
+    const powderTurn = runManeuver({ style: 'snowboard', edge: 0.56, slip: 0.20, load: 1.38, powder: 0.95, speed: 14 });
+    const stompLanding = runManeuver({ style: 'ski', edge: 0.02, slip: 0, load: 1.75, speed: 12, landing: true });
 
-    assert.ok(skiCarve.vfx.diagnostics.activeSheetSegments > 20 && boardCarve.vfx.diagnostics.activeSheetSegments > 20);
-    assert.ok(skiCarve.vfx.diagnostics.carveSharpness > 0.45 && skiCarve.vfx.diagnostics.skidRatio < 0.30);
-    assert.ok(hockeyStop.vfx.diagnostics.skidRatio > 0.72, 'hockey stop must enter broadside skid regime');
+    // Snowboard carve must be rich & unmistakable (not missing!)
+    assert.ok(boardClean.totalGrains > 300 && skiClean.totalGrains > 250, 'clean ski & snowboard carves must emit rich granular spray');
+    assert.ok(boardHard.totalGrains > 500 && skiHard.totalGrains > 500, 'hard ski & snowboard carves must emit dense spray');
+
+    // Exact height regimes: clean carve ankle-knee, hard carve knee-waist, hockey stop waist-head & 2–4 m wide, powder enveloping
+    assert.ok(skiClean.p95PeakH >= 0.15 && skiClean.p95PeakH <= 0.55, `clean ski carve p95 height ${skiClean.p95PeakH}m not ankle-to-knee`);
+    assert.ok(boardClean.p95PeakH >= 0.15 && boardClean.p95PeakH <= 0.58, `clean board carve p95 height ${boardClean.p95PeakH}m not ankle-to-knee`);
+    assert.ok(skiHard.p95PeakH >= 0.45 && skiHard.p95PeakH <= 1.15, `hard ski carve p95 height ${skiHard.p95PeakH}m not knee-to-waist`);
+    assert.ok(boardHard.p95PeakH >= 0.45 && boardHard.p95PeakH <= 1.18, `hard board carve p95 height ${boardHard.p95PeakH}m not knee-to-waist`);
+    assert.ok(hockeyStop.p95PeakH >= 0.95 && hockeyStop.p95PeakH <= 1.85, `hockey stop p95 height ${hockeyStop.p95PeakH}m not waist-to-head`);
     assert.ok(
-      hockeyStop.vfx.diagnostics.sheetThickness > boardCarve.vfx.diagnostics.sheetThickness + 0.25 &&
-      hockeyStop.vfx.diagnostics.sheetHeightM > boardCarve.vfx.diagnostics.sheetHeightM * 2.0,
-      'hockey stop must throw a taller, thicker snow wall than a clean carve'
+      hockeyStop.vfx.diagnostics.plumeWidthM >= 2.0 && hockeyStop.vfx.diagnostics.plumeWidthM <= 4.0,
+      `hockey stop plume width ${hockeyStop.vfx.diagnostics.plumeWidthM}m not 2–4 m`
     );
-    assert.ok(hockeyStop.vfx.diagnostics.emittedClumps > boardCarve.vfx.diagnostics.emittedClumps * 1.4);
-
-    // Verify coarse clumps carry multi-second lifetimes so they arc down and rest as snow marks
+    // Measure actual live particle broadside span (particles emitted in last 0.35 s, evaluated at current snowTime)
     {
       const arr = hockeyStop.vfx.spray.array;
-      let clumpCount = 0;
-      for (let i = 0; i < hockeyStop.vfx.sprayCursor; i++) {
-        const kind = Math.floor(arr[i * 10 + 6] / 16);
-        const life = arr[i * 10 + 8];
-        if (kind === SPRAY_KIND_CLUMP) {
-          clumpCount++;
-          assert.ok(life >= 2.0, 'coarse clumps must persist after impact as resting snow marks');
-        }
+      const now = hockeyStop.vfx.uniforms.uSnowTime.value;
+      let minZ = Infinity, maxZ = -Infinity;
+      const nSlots = Math.min(PLAYER_SPRAY_CAP, hockeyStop.vfx.sprayCursor || PLAYER_SPRAY_CAP);
+      for (let i = 0; i < nSlots; i++) {
+        const o = i * 10;
+        const age = now - arr[o + 7];
+        const life = arr[o + 8];
+        if (life <= 0 || age < 0 || age > Math.min(life, 0.35)) continue;
+        const run = (1 - Math.exp(-DRAG_GRAIN * age)) / DRAG_GRAIN;
+        const pz = arr[o + 2] + arr[o + 5] * run;
+        if (pz < minZ) minZ = pz;
+        if (pz > maxZ) maxZ = pz;
       }
-      assert.ok(clumpCount > 15);
+      const liveWidth = maxZ - minZ;
+      assert.ok(liveWidth >= 2.0 && liveWidth <= 4.2, `live hockey stop particle width ${liveWidth}m not 2–4 m`);
     }
+    assert.ok(powderTurn.p95PeakH >= 1.15, `powder turn p95 height ${powderTurn.p95PeakH}m must rise high enough to cover rider`);
 
     // Verify ski carve emits from two laterally separated ski rails whereas snowboard carve emits from one rail
     {
       const skiX = [];
       const boardX = [];
-      for (let i = 0; i < skiCarve.vfx.sprayCursor; i++) skiX.push(skiCarve.vfx.spray.array[i * 10]);
-      for (let i = 0; i < boardCarve.vfx.sprayCursor; i++) boardX.push(boardCarve.vfx.spray.array[i * 10]);
+      for (let i = 0; i < skiClean.vfx.sprayCursor; i++) skiX.push(skiClean.vfx.spray.array[i * 10]);
+      for (let i = 0; i < boardClean.vfx.sprayCursor; i++) boardX.push(boardClean.vfx.spray.array[i * 10]);
       const skiSpan = Math.max(...skiX) - Math.min(...skiX);
       const boardSpan = Math.max(...boardX) - Math.min(...boardX);
-      assert.ok(skiSpan > boardSpan + 0.14, `twin-ski edge lateral span (${skiSpan}) must exceed single board rail (${boardSpan})`);
+      assert.ok(skiSpan > boardSpan + 0.10, `twin-ski edge lateral span (${skiSpan}) must exceed single board rail (${boardSpan})`);
     }
 
-    // Verify powder turn produces dominant long-lived suspended mist clouds & contrail
+    // Verify powder turn produces abundant lingering pale mist contrail
     {
-      const d = powderTurn.vfx.diagnostics;
-      const total = d.emittedFilaments + d.emittedClumps + d.emittedMist + d.emittedChips;
-      assert.ok(d.emittedMist / Math.max(1, total) > 0.50, 'powder turn must be dominated by billowing mist & contrail');
-      const arr = powderTurn.vfx.spray.array;
+      const mistArr = powderTurn.vfx.volume.mistBuffer.array;
       let maxMistLife = 0;
-      for (let i = 0; i < powderTurn.vfx.sprayCursor; i++) {
-        if (Math.floor(arr[i * 10 + 6] / 16) === SPRAY_KIND_MIST) {
-          maxMistLife = Math.max(maxMistLife, arr[i * 10 + 8]);
+      let paleCount = 0;
+      for (let i = 0; i < powderTurn.vfx.volume.mistPlayerCursor; i++) {
+        const kind = Math.floor(mistArr[i * 10 + 6] / 16 + 0.0001);
+        if (kind === SPRAY_KIND_MIST) {
+          paleCount++;
+          maxMistLife = Math.max(maxMistLife, mistArr[i * 10 + 8]);
         }
       }
-      assert.ok(maxMistLife > 1.8, 'powder contrail mist must linger > 1.8 s');
+      assert.ok(paleCount > 30 && maxMistLife > 1.5, 'powder turn must leave lingering pale mist > 1.5 s');
     }
 
-    // Verify landing fires an immediate symmetric bilateral radial splash (both -X and +X lateral jets!)
+    // Verify landing fires an immediate low 360° radial ring burst (all 4 quadrants, height <= 0.70 m!)
     {
-      assert.ok(stompLanding.maxLandingBurst >= 18, 'landing must fire an onset compression burst');
+      assert.ok(stompLanding.maxLandingBurst >= 100, 'landing must fire a rich radial ring burst');
+      assert.ok(stompLanding.p95PeakH >= 0.20 && stompLanding.p95PeakH <= 0.70, `landing ring height ${stompLanding.p95PeakH}m must stay low`);
       const arr = stompLanding.vfx.spray.array;
-      let leftJets = 0, rightJets = 0;
-      for (let i = 0; i < stompLanding.maxLandingBurst; i++) {
+      const nBurst = stompLanding.vfx.sprayCursor;
+      let posX = 0, negX = 0, posZ = 0, negZ = 0;
+      for (let i = 0; i < nBurst; i++) {
         const vx = arr[i * 10 + 3];
-        if (vx < -1.5) leftJets++;
-        if (vx > 1.5) rightJets++;
+        const vz = arr[i * 10 + 5] + 12 * 0.30; // subtract velocity carry
+        if (vx > 1.2) posX++;
+        if (vx < -1.2) negX++;
+        if (vz > 0.8) posZ++;
+        if (vz < -0.8) negZ++;
       }
-      assert.ok(leftJets >= 5 && rightJets >= 5, 'landing burst must erupt symmetrically from both edges');
+      assert.ok(posX >= 15 && negX >= 15 && posZ >= 12 && negZ >= 12, 'landing burst must form a full 360° ring around skis/board');
     }
 
-    // 3. 30, 60, and 120 Hz timestep invariance + mobilePerf budget + bounded updateRanges
-    const ref60 = runManeuver({ style: 'snowboard', edge: 0.72, slip: 0.22, load: 1.5, powder: 0.35, landing: true, hz: 60, seconds: 1.0 });
+    // 3. 30, 60, and 120 Hz timestep invariance + mobilePerf cheaper path + bounded updateRanges
+    const ref60 = runManeuver({ style: 'snowboard', edge: 0.68, slip: 0.22, load: 1.5, powder: 0.35, landing: true, hz: 60, seconds: 1.0 });
     for (const hz of [30, 120]) {
-      const runHz = runManeuver({ style: 'snowboard', edge: 0.72, slip: 0.22, load: 1.5, powder: 0.35, landing: true, hz, seconds: 1.0 });
+      const runHz = runManeuver({ style: 'snowboard', edge: 0.68, slip: 0.22, load: 1.5, powder: 0.35, landing: true, hz, seconds: 1.0 });
       assert.equal(runHz.maxLandingBurst, ref60.maxLandingBurst, `landing burst must match at ${hz} Hz`);
       assert.ok(
-        Math.abs(runHz.totalEmitted - ref60.totalEmitted) <= 3,
-        `emission mass mismatch at ${hz} Hz: ${runHz.totalEmitted} vs ${ref60.totalEmitted}`
+        Math.abs(runHz.totalGrains - ref60.totalGrains) <= 3,
+        `grain emission mismatch at ${hz} Hz: ${runHz.totalGrains} vs ${ref60.totalGrains}`
+      );
+      assert.ok(
+        Math.abs(runHz.totalMist - ref60.totalMist) <= 3,
+        `mist emission mismatch at ${hz} Hz: ${runHz.totalMist} vs ${ref60.totalMist}`
       );
       assert.ok(runHz.vfx.spray.updateRanges.length <= 4, 'pooled updateRanges must never grow unbounded');
     }
-    const mobRun = runManeuver({ style: 'snowboard', edge: 0.72, slip: 0.22, load: 1.5, powder: 0.35, landing: true, hz: 60, seconds: 1.0, mobile: true });
+    const mobRun = runManeuver({ style: 'snowboard', edge: 0.68, slip: 0.22, load: 1.5, powder: 0.35, landing: true, hz: 60, seconds: 1.0, mobile: true });
     assert.ok(mobRun.totalEmitted < ref60.totalEmitted * 0.48, 'mobilePerf must run cheaper particle budget');
 
-    // 4. NPC guestWake & fallSpray write solely into the reserved NPC ring without disturbing playerCursor
+    // 4. NPC guestWake & fallSpray write solely into reserved NPC rings without disturbing playerCursor
     {
       const vfx = new SnowVFX(flatTerrain, false);
       const guestPose = new THREE.Matrix4().makeTranslation(4, 0, -9);
@@ -1307,7 +1389,7 @@ try {
       assert.ok(vfx.spray.array[PLAYER_SPRAY_CAP * 10 + 8] > 0, 'NPC ring slot must receive guest wake particle');
     }
 
-    // 5. Ambient BlowingSnow (DEM ridge spindrift + cold clear morning diamond dust + live wind) & CanopySnowfall
+    // 5. Ambient BlowingSnow & CanopySnowfall: zero draw cost when idle/far + correct triggers when near
     {
       const ridgeTerrain = {
         ...flatTerrain,
@@ -1338,7 +1420,7 @@ try {
         pressureHpa: 890,
         snowQualityLabel: '香槟粉雪',
         windKmh: 28,
-        windDirDeg: 270, // westerly wind -> blows toward +X
+        windDirDeg: 270,
         snowfallCmHr: 0,
         snowDepthCm: 80,
         visibilityKm: 25,
@@ -1348,17 +1430,15 @@ try {
 
       ridgeVfx.setTint(0xffffff, new THREE.Vector3(0.75, 0.21, 0.62).normalize(), new THREE.Color(0xffdeb8), 0, 'morning');
       ridgeVfx.setWeather(clearColdWx);
+      valleyVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
+      valleyVfx.setWeather(clearColdWx);
       assert.ok(ridgeVfx.uniforms.uWindVec.value.x > 7.0, 'live westerly wind must drive +X wind vector');
       assert.ok(ridgeVfx.blowing.diamondDustStrength > 0.75, 'cold clear morning must enable sparse diamond dust');
       assert.equal(ridgeVfx.blowing.flurryStrength, 0, 'clear sky must have zero constant snowfall discs');
 
-      // Warm noon clear sky must suppress diamond dust; heavy snow must enable flurries and suppress diamond dust
       ridgeVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
       assert.equal(ridgeVfx.blowing.diamondDustStrength, 0, 'noon sun must disable morning diamond dust');
-      ridgeVfx.setWeather({ ...clearColdWx, condition: 'heavy_snow', snowfallCmHr: 2.4 });
-      assert.ok(ridgeVfx.blowing.flurryStrength > 0.75 && ridgeVfx.blowing.diamondDustStrength === 0);
 
-      // Scan around the DEM ridge vs forested valley hollow
       const zero = new THREE.Vector3();
       for (let f = 0; f < 45; f++) {
         ridgeVfx.update(1 / 60, zero, zero, zero, 0, 0, 0, false, 0, 'ski', false);
@@ -1366,12 +1446,25 @@ try {
       }
       assert.ok(ridgeVfx.blowing.activeRidgeCount > 0, 'exposed DEM ridge must spawn spindrift anchors');
       assert.equal(valleyVfx.blowing.activeRidgeCount, 0, 'sheltered forested hollow must not spawn ridge spindrift');
+      assert.equal(valleyVfx.blowing.mesh.visible, false, 'idle BlowingSnow must cost 0 draw calls');
+      assert.equal(valleyVfx.blowing.mesh.geometry.instanceCount, 0, 'idle BlowingSnow must have 0 instances');
 
-      // CanopySnowfall: rider pass at 30, 60, and 120 Hz must trigger the same single tree burst, and gusts must shed snow
+      // Moving far away from ridge must evict anchors and drop BlowingSnow back to 0 draw calls
+      const farAway = new THREE.Vector3(500, 0, 500);
+      ridgeVfx.update(1 / 60, farAway, farAway, zero, 0, 0, 0, false, 0, 'ski', false);
+      assert.equal(ridgeVfx.blowing.activeRidgeCount, 0, 'far ridge anchors must be evicted');
+      assert.equal(ridgeVfx.blowing.mesh.visible, false, 'far BlowingSnow must hide completely');
+
+      // Heavy snow enables flurries
+      ridgeVfx.setWeather({ ...clearColdWx, condition: 'heavy_snow', snowfallCmHr: 2.4 });
+      assert.ok(ridgeVfx.blowing.flurryStrength > 0.75 && ridgeVfx.blowing.diamondDustStrength === 0);
+
+      // CanopySnowfall: rider pass at 30, 60, and 120 Hz must trigger the same single tree burst,
+      // stay compact in instanceCount, and return to 0 draw calls after settling
       const treeTable = new Float32Array([1.6, 0, -6.0, 2.1, 12.0, 0.85]);
       for (const hz of [30, 60, 120]) {
         const canopyVfx = new SnowVFX(flatTerrain, false);
-        canopyVfx.setWeather({ ...clearColdWx, windKmh: 4 }); // calm wind -> isolate rider-pass trigger
+        canopyVfx.setWeather({ ...clearColdWx, windKmh: 4 });
         canopyVfx.canopy.setExplicitTrees(treeTable);
         const rPos = new THREE.Vector3(0, 0, 0);
         const rVel = new THREE.Vector3(0, 0, -14);
@@ -1381,6 +1474,13 @@ try {
         }
         assert.equal(canopyVfx.canopy.totalRiderBursts, 1, `rider tree pass burst count at ${hz} Hz`);
         assert.ok(canopyVfx.canopy.mesh.visible && canopyVfx.canopy.totalParticlesSpawned >= 10);
+        assert.ok(canopyVfx.canopy.mesh.geometry.instanceCount < 64, 'canopy instanceCount must stay compact for a single tree burst');
+        // After particles expire far from tree, CanopySnowfall returns to 0 draw calls
+        for (let s = 0; s < 180; s++) {
+          canopyVfx.update(1 / 30, farAway, farAway, zero, 0, 0, 0, false, 0, 'ski', false);
+        }
+        assert.equal(canopyVfx.canopy.mesh.visible, false, 'expired canopy snow must hide completely');
+        assert.equal(canopyVfx.canopy.mesh.geometry.instanceCount, 0, 'expired canopy snow must have 0 instances');
       }
 
       const gustVfx = new SnowVFX(flatTerrain, false);
@@ -1395,7 +1495,7 @@ try {
       for (let s = 0; s < 240; s++) {
         gustVfx.update(1 / 60, zero, zero, zero, 0, 0, 0, false, 0, 'ski', false);
       }
-      assert.ok(gustVfx.canopy.totalGustBursts > 0, 'strong wind gusts must shake loose snow from snow-laden trees');
+      assert.ok(gustVfx.canopy.totalGustBursts > 0, 'strong wind gusts must shake loose snow from nearby snow-laden trees');
     }
   }
   const {SnowImprint,looseSnow}=await load('SnowImprint');

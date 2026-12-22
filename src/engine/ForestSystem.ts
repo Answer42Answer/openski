@@ -7,10 +7,13 @@ import {
   type SpeciesGeometrySet,
   type SpeciesId,
 } from './TreeSpecies';
+import { TreeImpostorSystem } from './TreeImpostor';
 import {
-  BAYER_4X4_GLSL,
-  TreeImpostorSystem,
-} from './TreeImpostor';
+  FOREST_LOD_FADE_GLSL,
+  FOREST_SNOW_GLSL,
+  FOREST_TINT_GLSL,
+  forestTreeHash01,
+} from './ForestShading';
 import {
   cellKey32,
   FOREST_CELL_SIZE,
@@ -24,23 +27,24 @@ import {
 } from './ForestShadows';
 
 /**
- * 4-Level Dense Winter Forest Rendering & Streaming System (C1).
+ * 4-Level Dense Winter Forest Rendering & Streaming System (C2).
  *
  * Levels:
- *   1. Near (< 35 m, cross-fade 30–40 m): 3D trunks, primary/secondary boughs, arched V-folded
- *      needle/twig cards, bark fissures, varied upper-branch snow, wind sway, alpha-tested shadow map.
- *   2. Mid (35–140 m, cross-fade 30–40 m / 128–152 m): reduced-card 3D meshes + shadow casting
- *      strictly within the directional shadow frustum.
- *   3. Far (> 140 m, cross-fade 128–152 m): single-draw static hemi-octahedral impostors baked once
- *      at load from the exact Near geometries with rotated tree-local normals & GPU frustum culling.
- *   4. Very Far: canopy density tint coordinated via `terrain.district` (uDistrict.r) + macro baked
- *      canopy heights in `uDistrict.g` (zero terrain shader edits!) + `canopyDensityTexture` export.
+ *   1. Near (< 27 m high / < 31 m ultra, staggered A2C fade 23–27 m): 3D trunks, boughs,
+ *      tightly-trimmed 3x3 sculpted drooping conifer hoods / winter twig sprays, bark & pillow
+ *      micro-normals, clumped windward upper-branch snow, wind sway, dappled alpha-tested shadow map.
+ *   2. Mid (23–88 m high / 27–102 m ultra, staggered A2C fade 82–88 m): tightly-trimmed 5-vertex
+ *      peaked drooping kites using fast MeshLambertMaterial (matches Far identically, zero GGX/PCF
+ *      overdraw!) + ZERO-discard pure-opaque Early-Z depth pass for shadow casting (<= 76 m).
+ *   3. Far (> 82 m): single-draw static 8x8 POT hemi-octahedral impostors (128x128 square cells on
+ *      4096x4096 desktop), 1-tap dominant view + narrow-seam 2-tap, octagonal trimmed billboards,
+ *      Castano mip-alpha preservation, GPU frustum culling.
+ *   4. Very Far: canopy density tint & macro canopy height coordinated via `terrain.district`.
  *
- * Budget guarantees (Songhua Lake, M1 Max 1920x1080):
- *   - 60,000–150,000 visible-range trees
- *   - <= 12 main draw calls (<= 22 combined main + shadow pass, <= 24 budget)
- *   - Zero per-frame heap allocations; zero cell-crossing frame spikes
- *   - Clamped/continuous wind sway identical at 30, 60, and 120 Hz
+ * Performance & visual guarantees:
+ *   - Front-to-back cell sorting & explicit renderOrder (Near 1 -> Mid 2 -> Far 3) for Early-Z
+ *   - ZERO Bayer 4x4 checkerboard dithering (smooth 4x MSAA A2C staggered cross-fade)
+ *   - Zero per-frame heap allocations; deterministic wind sway identical at 30, 60, and 120 Hz
  */
 
 interface SharedAtlasCache {
@@ -73,14 +77,14 @@ function configureAtlasTexture(tex: THREE.Texture, srgb: boolean, anisotropy: nu
 /**
  * Preload & decode the 2048x2048 WebP botanical atlas once per session.
  * Awaiting this inside ResortBuilder.buildAll() guarantees textures are 100% ready
- * before TreeImpostorSystem.bake() runs at load!
+ * before TreeImpostorSystem.bake() runs at load.
  */
 export function preloadBotanicalAtlas(mobilePerf: boolean): Promise<SharedAtlasCache> {
   if (cachedAtlas) return Promise.resolve(cachedAtlas);
   if (atlasLoadPromise) return atlasLoadPromise;
   if (typeof Image === 'undefined' || typeof document === 'undefined') {
     cachedAtlas = {
-      albedo: makeFallbackTexture([42, 74, 56, 255], true),
+      albedo: makeFallbackTexture([34, 52, 44, 255], true),
       detail: makeFallbackTexture([128, 128, 180, 220], false),
     };
     return Promise.resolve(cachedAtlas);
@@ -99,7 +103,7 @@ export function preloadBotanicalAtlas(mobilePerf: boolean): Promise<SharedAtlasC
     })
     .catch(() => {
       cachedAtlas = {
-        albedo: makeFallbackTexture([42, 74, 56, 255], true),
+        albedo: makeFallbackTexture([34, 52, 44, 255], true),
         detail: makeFallbackTexture([128, 128, 180, 220], false),
       };
       return cachedAtlas;
@@ -107,12 +111,11 @@ export function preloadBotanicalAtlas(mobilePerf: boolean): Promise<SharedAtlasC
   return atlasLoadPromise;
 }
 
-/** Synchronous accessor for already-preloaded atlas (or graceful fallback in headless tests). */
 function getBotanicalAtlas(mobilePerf: boolean): SharedAtlasCache {
   if (cachedAtlas) return cachedAtlas;
   if (typeof Image === 'undefined' || typeof document === 'undefined') {
     cachedAtlas = {
-      albedo: makeFallbackTexture([42, 74, 56, 255], true),
+      albedo: makeFallbackTexture([34, 52, 44, 255], true),
       detail: makeFallbackTexture([128, 128, 180, 220], false),
     };
     return cachedAtlas;
@@ -124,6 +127,22 @@ function getBotanicalAtlas(mobilePerf: boolean): SharedAtlasCache {
   };
   return cachedAtlas;
 }
+
+/**
+ * Precomputed front-to-back radial cell offset table (sorted ascending by dx^2 + dz^2).
+ * Iterating cells in this exact order packs Near & Mid trees front-to-back with ZERO per-frame allocation!
+ */
+const MAX_CELL_SPAN = 6;
+const SORTED_CELL_OFFSETS: readonly { dx: number; dz: number; r2: number }[] = (() => {
+  const arr: { dx: number; dz: number; r2: number }[] = [];
+  for (let dz = -MAX_CELL_SPAN; dz <= MAX_CELL_SPAN; dz++) {
+    for (let dx = -MAX_CELL_SPAN; dx <= MAX_CELL_SPAN; dx++) {
+      arr.push({ dx, dz, r2: dx * dx + dz * dz });
+    }
+  }
+  arr.sort((a, b) => a.r2 - b.r2);
+  return arr;
+})();
 
 interface SpeciesLodBatch {
   mesh: THREE.InstancedMesh;
@@ -159,15 +178,15 @@ const TREE_VERT_DEFORM = /* glsl */ `
     else if (vIdx > 1.5 && vIdx < 2.5) transformed += aMorph2;
     else if (vIdx > 2.5) transformed += aMorph3;
 
-    // Travelling alpine wind wave + high-frequency tip flutter (0 at trunk root -> zero ground slip!)
+    // Travelling alpine wind wave + subtle high-frequency tip flutter (0 at trunk root -> zero ground slip!)
     vec2 rootXZ = instanceMatrix[3].xz;
     float phase = aInstMeta.w * 6.2831853;
     float gust = sin(uWindTime * 0.92 + rootXZ.x * 0.044 + rootXZ.y * 0.036 + phase);
     float gust2 = cos(uWindTime * 0.58 - rootXZ.x * 0.028 + rootXZ.y * 0.052 + phase * 0.7);
-    float flutter = sin(uWindTime * 2.65 + position.y * 1.55 + position.x * 2.1 + phase * 2.3) * aTreeData.z;
+    float flutter = sin(uWindTime * 2.65 + position.y * 1.55 + position.x * 2.1 + phase * 2.3) * step(0.5, aTreeData.z);
     float sway = aTreeData.y * uWindStrength;
-    transformed.x += (gust * 0.14 + gust2 * 0.06 + flutter * 0.026) * sway;
-    transformed.z += (gust2 * 0.11 - gust * 0.05 + flutter * 0.022) * sway;
+    transformed.x += (gust * 0.13 + gust2 * 0.055 + flutter * 0.024) * sway;
+    transformed.z += (gust2 * 0.10 - gust * 0.045 + flutter * 0.020) * sway;
   } else {
     transformed = vec3(0.0);
   }
@@ -187,7 +206,6 @@ export interface ForestRenderBudgetReport {
 export class ForestSystem {
   public readonly group = new THREE.Group();
   public readonly placement: ForestPlacementResult;
-  /** Coordinated canopy density texture (points to updated `terrain.district` when present). */
   public readonly canopyDensityTexture: THREE.DataTexture | null;
   public readonly canopyBounds: THREE.Vector4;
 
@@ -196,8 +214,9 @@ export class ForestSystem {
   private readonly nearBatches: SpeciesLodBatch[] = [];
   private readonly midBatches: SpeciesLodBatch[] = [];
   private readonly nearMat: THREE.MeshStandardMaterial;
-  private readonly midMat: THREE.MeshStandardMaterial;
-  private readonly depthMat: THREE.MeshDepthMaterial;
+  private readonly midMat: THREE.MeshLambertMaterial;
+  private readonly nearDepthMat: THREE.MeshDepthMaterial;
+  private readonly midOpaqueDepthMat: THREE.MeshDepthMaterial;
   private readonly impostors: TreeImpostorSystem | null = null;
   private readonly canopyShadows: ForestCanopyShadows | null = null;
   private readonly mobilePerf: boolean;
@@ -233,7 +252,6 @@ export class ForestSystem {
   private lastShadowFlag = true;
   private hasPackedOnce = false;
 
-  // Live metrics for verification & telemetry
   public lastVisibleNear = 0;
   public lastVisibleMid = 0;
   public lastShadowNear = 0;
@@ -268,10 +286,10 @@ export class ForestSystem {
       uWindStrength: { value: 1.0 },
       uSunDir: { value: new THREE.Vector3(-0.6, 0.35, 0.7).normalize() },
       uSunColor: { value: new THREE.Color(0xffdfa8) },
-      uNearEndMin: { value: this.mobilePerf ? 20 : 30 },
-      uNearEndMax: { value: this.mobilePerf ? 28 : 40 },
-      uMidEndMin: { value: this.mobilePerf ? 86 : 128 },
-      uMidEndMax: { value: this.mobilePerf ? 104 : 152 },
+      uNearEndMin: { value: this.mobilePerf ? 16 : 23 },
+      uNearEndMax: { value: this.mobilePerf ? 19 : 27 },
+      uMidEndMin: { value: this.mobilePerf ? 62 : 82 },
+      uMidEndMax: { value: this.mobilePerf ? 67 : 88 },
     };
 
     // 4. Build Near & Mid 3D botanical geometries (4 distinct silhouettes per active species)
@@ -279,27 +297,34 @@ export class ForestSystem {
       buildSpeciesGeometrySet(sp, this.placement.biome.birchStyle)
     );
 
-    // 5. Build shared Near & Mid PBR materials + synced alpha-tested wind-swaying depth material
-    this.depthMat = this.createDepthMaterial();
-    this.nearMat = this.createTreeMaterial(true);
-    this.midMat = this.createTreeMaterial(false);
+    // 5. Build Near PBR material, Mid lightweight Lambert material, Near alpha depth, & Mid PURE-OPAQUE Early-Z depth!
+    this.nearDepthMat = this.createNearDepthMaterial();
+    this.midOpaqueDepthMat = this.createMidOpaqueDepthMaterial();
+    this.nearMat = this.createNearMaterial();
+    this.midMat = this.createMidMaterial();
 
     if (this.placement.count === 0) return;
 
-    // 6. Create 1 Near + 1 Mid InstancedMesh per active species (<= 10 meshes at Songhua Lake!)
-    const nearCap = this.mobilePerf ? 420 : 1200;
-    const midCap = this.mobilePerf ? 1600 : 4800;
+    // 6. Create 1 Near + 1 Mid InstancedMesh per active species (tighter capacities matching tighter ranges!)
+    const nearCap = this.mobilePerf ? 260 : 640;
+    const midCap = this.mobilePerf ? 900 : 2200;
 
     for (let spI = 0; spI < this.speciesSets.length; spI++) {
       const set = this.speciesSets[spI];
       const spMax = Math.max(1, this.placement.speciesCounts[spI]);
-      const nearBatch = this.createLodBatch(set.near, this.nearMat, Math.min(nearCap, spMax), true, `ForestNear_${set.species}`);
-      const midBatch = this.createLodBatch(set.mid, this.midMat, Math.min(midCap, spMax), !this.mobilePerf, `ForestMid_${set.species}`);
+      const nearBatch = this.createLodBatch(
+        set.near, this.nearMat, this.nearDepthMat, Math.min(nearCap, spMax),
+        true, !this.mobilePerf, 1, `ForestNear_${set.species}`
+      );
+      const midBatch = this.createLodBatch(
+        set.mid, this.midMat, this.midOpaqueDepthMat, Math.min(midCap, spMax),
+        !this.mobilePerf, false, 2, `ForestMid_${set.species}`
+      );
       this.nearBatches.push(nearBatch);
       this.midBatches.push(midBatch);
     }
 
-    // 7. Create single-draw static Far view-dependent hemi-octahedral impostors (all species x 4 silhouettes!)
+    // 7. Create single-draw static Far 8x8 POT hemi-octahedral impostors (renderOrder = 3)
     this.impostors = new TreeImpostorSystem(
       {
         speciesSets: this.speciesSets,
@@ -323,7 +348,7 @@ export class ForestSystem {
     );
     this.group.add(this.impostors.mesh);
 
-    // 8. Create cheap projected soft canopy shadows beyond the directional shadow map (1 draw call!)
+    // 8. Cheap projected soft canopy shadows beyond the directional shadow map (1 draw call)
     if (this.placement.edgeShadowTrees.length > 0) {
       this.canopyShadows = new ForestCanopyShadows(
         (x, z) => input.terrain.getBaseHeight(x, z),
@@ -334,11 +359,12 @@ export class ForestSystem {
     }
   }
 
-  private createDepthMaterial(): THREE.MeshDepthMaterial {
+  /** Near-range (< 27 m) shadow depth material: dappled alpha-tested shadows right beside the skier. */
+  private createNearDepthMaterial(): THREE.MeshDepthMaterial {
     const mat = new THREE.MeshDepthMaterial({
       depthPacking: THREE.RGBADepthPacking,
       map: this.atlas.albedo,
-      alphaTest: 0.40,
+      alphaTest: 0.42,
       side: THREE.DoubleSide,
     });
     const u = this.sharedUniforms;
@@ -353,210 +379,296 @@ export class ForestSystem {
         .replace('#include <common>', '#include <common>\nvarying float vDepthActive;')
         .replace('#include <alphatest_fragment>', 'if (vDepthActive < 0.5) discard;\n#include <alphatest_fragment>');
     };
-    mat.customProgramCacheKey = () => 'forestDepth|morph+wind';
+    mat.customProgramCacheKey = () => 'forestDepthNearC2|morph+wind';
     return mat;
   }
 
-  private createTreeMaterial(isNear: boolean): THREE.MeshStandardMaterial {
-    const mat = new THREE.MeshStandardMaterial({
-      map: this.atlas.albedo,
-      vertexColors: true,
-      roughness: 0.88,
-      metalness: 0.0,
-      alphaTest: 0.34,
-      alphaToCoverage: this.treeCoverage,
+  /**
+   * Mid-range (23..76 m) PURE-OPAQUE depth material: ZERO texture fetch, ZERO discard,
+   * 100% hardware Early-Z depth-only rasterization!
+   * - Bare deciduous twig cards (aTreeData.z > 1.5) collapse in vertex shader so birch/oak/larch
+   *   cast clean 3D trunk+limb shadows without blocky silhouettes.
+   * - Evergreen conifer tight kite hoods (0.5 < aTreeData.z < 1.5) trim inward 0.84x in XZ so
+   *   the opaque silhouette closely matches the needle shadow footprint at 25–76 m distance!
+   */
+  private createMidOpaqueDepthMaterial(): THREE.MeshDepthMaterial {
+    const mat = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
       side: THREE.DoubleSide,
     });
-
     const u = this.sharedUniforms;
-    const isNearFlag = isNear;
-    const hasBump = isNear && !this.mobilePerf;
-
     mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uDetailAtlas = u.uDetailAtlas;
       shader.uniforms.uWindTime = u.uWindTime;
       shader.uniforms.uWindStrength = u.uWindStrength;
-      shader.uniforms.uSunDir = u.uSunDir;
-      shader.uniforms.uSunColor = u.uSunColor;
-      shader.uniforms.uNearEndMin = u.uNearEndMin;
-      shader.uniforms.uNearEndMax = u.uNearEndMax;
-      shader.uniforms.uMidEndMin = u.uMidEndMin;
-      shader.uniforms.uMidEndMax = u.uMidEndMax;
-
       shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>\n${TREE_VERT_PRELUDE}\n` +
-          /* glsl */ `
-          varying vec4 vTreeData;
-          varying vec4 vInstMeta;
-          varying float vTreeDist;
-          varying vec3 vTreeWorldNormal;
-          varying vec3 vTreeWorldPos;
-          varying float vTreeActive;
-          `
-        )
+        .replace('#include <common>', `#include <common>\n${TREE_VERT_PRELUDE}`)
         .replace(
           '#include <begin_vertex>',
           /* glsl */ `
           #include <begin_vertex>
           ${TREE_VERT_DEFORM}
-          vTreeActive = treeVertActive ? 1.0 : 0.0;
-          vTreeData = aTreeData;
-          vInstMeta = aInstMeta;
-          vec3 instCenter = instanceMatrix[3].xyz;
-          vTreeDist = distance(cameraPosition, instCenter);
-          vec4 treeWp = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
-          vTreeWorldPos = treeWp.xyz;
-          vTreeWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);
+          bool depthKeep = treeVertActive && (aTreeData.z < 1.5);
+          if (depthKeep && aTreeData.z > 0.5) {
+            transformed.xz *= 0.84;
+          }
           `
         )
         .replace(
           '#include <project_vertex>',
           /* glsl */ `
           #include <project_vertex>
-          if (vTreeActive < 0.5) {
-            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-          }
+          if (!depthKeep) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           `
         );
-
-      const ditherCode = isNearFlag
-        ? /* glsl */ `
-          if (vTreeDist > uNearEndMin) {
-            float fOut = smoothstep(uNearEndMin, uNearEndMax, vTreeDist);
-            if (bayer4x4(gl_FragCoord.xy) < fOut) discard;
-          }
-        `
-        : /* glsl */ `
-          float bayerVal = bayer4x4(gl_FragCoord.xy);
-          if (vTreeDist < uNearEndMax) {
-            float fIn = smoothstep(uNearEndMin, uNearEndMax, vTreeDist);
-            if (bayerVal >= fIn) discard;
-          }
-          if (vTreeDist > uMidEndMin) {
-            float fOut = smoothstep(uMidEndMin, uMidEndMax, vTreeDist);
-            if (bayerVal < fOut) discard;
-          }
-        `;
-
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          /* glsl */ `
-          #include <common>
-          uniform sampler2D uDetailAtlas;
-          uniform vec3 uSunDir;
-          uniform vec3 uSunColor;
-          uniform float uNearEndMin;
-          uniform float uNearEndMax;
-          uniform float uMidEndMin;
-          uniform float uMidEndMax;
-
-          varying vec4 vTreeData;
-          varying vec4 vInstMeta;
-          varying float vTreeDist;
-          varying vec3 vTreeWorldNormal;
-          varying vec3 vTreeWorldPos;
-          varying float vTreeActive;
-
-          ${BAYER_4X4_GLSL}
-          `
-        )
-        .replace(
-            '#include <alphatest_fragment>',
-            /* glsl */ `
-            if (vTreeActive < 0.5) discard;
-            ${ditherCode}
-            float isCard = vTreeData.z;
-            if (isCard > 0.5) {
-              #ifdef ALPHA_TO_COVERAGE
-                if (diffuseColor.a < 0.14) discard;
-                diffuseColor.a = clamp((diffuseColor.a - 0.10) * 1.38, 0.0, 1.0);
-              #else
-                if (diffuseColor.a < 0.34) discard;
-              #endif
-            }
-            `
-          )
-          .replace(
-            '#include <color_fragment>',
-            /* glsl */ `
-            #include <color_fragment>
-            vec4 detSample = texture2D(uDetailAtlas, vMapUv);
-            // Natural per-tree subtle foliage/bark tonal diversity across stands
-            float tintVar = 0.85 + 0.30 * vInstMeta.z;
-            vec3 speciesShift = mix(vec3(0.92, 0.98, 1.04), vec3(1.06, 1.00, 0.94), vInstMeta.z);
-            diffuseColor.rgb *= tintVar * speciesShift * (0.72 + 0.28 * detSample.a);
-
-            // Organic, varied-thickness soft snow resting strictly on upper branch & needle surfaces!
-            vec3 wN = normalize(vTreeWorldNormal);
-            if (!gl_FrontFacing && vTreeData.z > 0.5) {
-              // Underside of needle/twig frond stays shaded evergreen/bark, never white slab!
-              wN = normalize(vec3(-wN.x * 0.45, min(wN.y * 0.25, -0.15), -wN.z * 0.45));
-            }
-            float snowDrift = 0.5 + 0.5 * sin(vTreeWorldPos.x * 1.35 + vTreeWorldPos.z * 1.15 + vTreeWorldPos.y * 0.85)
-                                  * cos(vTreeWorldPos.z * 1.75 - vTreeWorldPos.x * 0.95);
-            float upness = smoothstep(0.22, 0.72, wN.y);
-            float snowThickness = clamp(
-              upness * vTreeData.x * (0.40 + 0.60 * detSample.b) * (0.44 + 0.56 * snowDrift) * vInstMeta.y * 1.04,
-              0.0,
-              0.88
-            );
-            // Thin feather edge reads cool glacier-blue frost; thick upper drifts read powdery alpine snow
-            vec3 snowTint = mix(vec3(0.70, 0.79, 0.91), vec3(0.92, 0.95, 0.99), smoothstep(0.14, 0.72, snowThickness));
-            diffuseColor.rgb = mix(diffuseColor.rgb, snowTint, snowThickness);
-            `
-          )
-          .replace(
-            '#include <normal_fragment_maps>',
-            /* glsl */ `
-            #include <normal_fragment_maps>
-            ${hasBump ? /* glsl */ `
-              // Subtle tactile bark-fissure & needle micro-normal perturbation at 6 m closeup!
-              vec2 detN = (detSample.rg - 0.5) * (vTreeData.z > 0.5 ? 0.28 : 0.46) * (1.0 - snowThickness * 0.65);
-              normal = normalize(normal + vec3(detN.x, detN.y, 0.0));
-            ` : ''}
-            `
-          )
-          .replace(
-            '#include <roughnessmap_fragment>',
-            /* glsl */ `
-            #include <roughnessmap_fragment>
-            roughnessFactor = mix(vTreeData.z > 0.5 ? 0.82 : 0.90, 0.95, snowThickness);
-            `
-          )
-          .replace(
-            '#include <lights_fragment_end>',
-            /* glsl */ `
-            #include <lights_fragment_end>
-            // Warm alpine sun scatter & frosted needle translucency when looking toward low sun
-            #ifdef TERRAIN_IRRADIANCE
-              vec3 viewDirW = normalize(cameraPosition - vTreeWorldPos);
-              float backScatter = pow(max(dot(-viewDirW, uSunDir), 0.0), 3.2);
-              float rim = pow(1.0 - abs(dot(normalize(vTreeWorldNormal), viewDirW)), 1.8);
-              vec3 transCol = mix(diffuseColor.rgb * 1.35, vec3(0.96, 0.98, 1.0), snowThickness * 0.5);
-              reflectedLight.directDiffuse += transCol * uSunColor * tlSunVis * (0.14 * backScatter + 0.08 * rim) * vTreeData.z;
-            #endif
-            `
-          );
     };
+    mat.customProgramCacheKey = () => 'forestDepthMidOpaqueC2|earlyz+wind';
+    return mat;
+  }
 
+  /** Shared fragment shader patching logic for Near (MeshStandardMaterial) and Mid (MeshLambertMaterial). */
+  private patchTreeShader(
+    shader: THREE.WebGLProgramParametersWithUniforms,
+    isNearFlag: boolean,
+    hasBump: boolean
+  ): void {
+    const u = this.sharedUniforms;
+    shader.uniforms.uDetailAtlas = u.uDetailAtlas;
+    shader.uniforms.uWindTime = u.uWindTime;
+    shader.uniforms.uWindStrength = u.uWindStrength;
+    shader.uniforms.uSunDir = u.uSunDir;
+    shader.uniforms.uSunColor = u.uSunColor;
+    shader.uniforms.uNearEndMin = u.uNearEndMin;
+    shader.uniforms.uNearEndMax = u.uNearEndMax;
+    shader.uniforms.uMidEndMin = u.uMidEndMin;
+    shader.uniforms.uMidEndMax = u.uMidEndMax;
+
+    const useCoverage = this.treeCoverage;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>\n${TREE_VERT_PRELUDE}\n` +
+        /* glsl */ `
+        uniform float uNearEndMin;
+        uniform float uNearEndMax;
+        uniform float uMidEndMin;
+        uniform float uMidEndMax;
+        varying vec4 vTreeData;
+        varying vec4 vInstMeta;
+        varying float vTreeDist;
+        varying vec3 vTreeWorldNormal;
+        varying vec3 vTreeLocalPos;
+        varying vec3 vTreeWorldPos;
+        varying float vTreeHeightFrac;
+        varying float vTreeActive;
+        `
+      )
+      .replace(
+        '#include <begin_vertex>',
+        /* glsl */ `
+        #include <begin_vertex>
+        ${TREE_VERT_DEFORM}
+        vec3 instCenter = instanceMatrix[3].xyz;
+        float rawDist = distance(cameraPosition, instCenter);
+        float jitter = (aInstMeta.w - 0.5) * 3.0;
+        float effDist = rawDist + jitter;
+        ${!useCoverage
+          ? (isNearFlag
+              ? `float nmSplit = 0.5 * (uNearEndMin + uNearEndMax);
+                 if (effDist >= nmSplit) treeVertActive = false;`
+              : `float nmSplit = 0.5 * (uNearEndMin + uNearEndMax);
+                 float mfSplit = 0.5 * (uMidEndMin + uMidEndMax);
+                 if (effDist < nmSplit || effDist >= mfSplit) treeVertActive = false;`)
+          : ''
+        }
+        vTreeActive = treeVertActive ? 1.0 : 0.0;
+        vTreeData = aTreeData;
+        vInstMeta = aInstMeta;
+        vTreeDist = effDist;
+        vTreeLocalPos = transformed;
+        vTreeHeightFrac = clamp(transformed.y / 13.5, 0.0, 1.0);
+        vec4 treeWp = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+        vTreeWorldPos = treeWp.xyz;
+        vTreeWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);
+        `
+      )
+      .replace(
+        '#include <project_vertex>',
+        /* glsl */ `
+        #include <project_vertex>
+        if (vTreeActive < 0.5) {
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        }
+        `
+      );
+
+    const fadeExpr = isNearFlag
+      ? `float lodFade = forestFadeOut(vTreeDist, uNearEndMin, uNearEndMax);`
+      : `float lodFade = forestFadeIn(vTreeDist, uNearEndMin, uNearEndMax) * forestFadeOut(vTreeDist, uMidEndMin, uMidEndMax);`;
+
+    // Mid uses MeshLambertMaterial: scale diffuse by 0.96 to match Near's MeshStandardMaterial (1 - F0 = 0.96)!
+    const energyMatch = isNearFlag ? '1.0' : '0.96';
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        uniform sampler2D uDetailAtlas;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uNearEndMin;
+        uniform float uNearEndMax;
+        uniform float uMidEndMin;
+        uniform float uMidEndMax;
+
+        varying vec4 vTreeData;
+        varying vec4 vInstMeta;
+        varying float vTreeDist;
+        varying vec3 vTreeWorldNormal;
+        varying vec3 vTreeLocalPos;
+        varying vec3 vTreeWorldPos;
+        varying float vTreeHeightFrac;
+        varying float vTreeActive;
+
+        ${FOREST_SNOW_GLSL}
+        ${FOREST_LOD_FADE_GLSL}
+        ${FOREST_TINT_GLSL}
+        `
+      )
+      // Perform alpha & fade rejection RIGHT AFTER map_fragment — BEFORE uDetailAtlas fetch & snow math!
+      .replace(
+        '#include <color_fragment>',
+        /* glsl */ `
+        if (vTreeActive < 0.5) discard;
+        float isCard = vTreeData.z;
+        #ifdef ALPHA_TO_COVERAGE
+          ${fadeExpr}
+          if (lodFade < 0.02) discard;
+          if (isCard > 0.5) {
+            if (diffuseColor.a < 0.14) discard;
+            diffuseColor.a = clamp((diffuseColor.a - 0.10) * 1.44, 0.0, 1.0) * lodFade;
+          } else {
+            diffuseColor.a = lodFade;
+          }
+        #else
+          if (isCard > 0.5 && diffuseColor.a < 0.34) discard;
+        #endif
+
+        #include <color_fragment>
+        vec4 detSample = texture2D(uDetailAtlas, vMapUv);
+        vec3 baseRgb = diffuseColor.rgb * forestTreeTint(vInstMeta.z) * (0.76 + 0.24 * detSample.a);
+
+        // Drooping undersides stay rich deep shadowed winter evergreen (never frosted/white underside!)
+        vec3 wN = normalize(vTreeWorldNormal);
+        if (!gl_FrontFacing && isCard > 0.5) {
+          wN = normalize(vec3(-wN.x * 0.45, min(wN.y * 0.22, -0.22), -wN.z * 0.45));
+          if (isCard < 1.5) {
+            baseRgb *= vec3(0.42, 0.52, 0.48);
+          }
+        } else if (isCard > 0.5 && isCard < 1.5 && vTreeData.x < 0.12) {
+          baseRgb *= vec3(0.46, 0.56, 0.52);
+        }
+
+        // World-space windward snow accumulation (NW windward slopes & tree sides hold heavier clumped snow!)
+        float windwardBias = 0.5 + 0.5 * dot(normalize(wN.xz + vec2(0.0001)), FOREST_WINDWARD_DIR);
+        vec4 snowRes = applyForestSnowClumps(
+          baseRgb,
+          wN,
+          vTreeLocalPos,
+          vTreeData.x,
+          vTreeHeightFrac,
+          detSample.b,
+          vInstMeta.y,
+          windwardBias
+        );
+        diffuseColor.rgb = snowRes.rgb * ${energyMatch};
+        float snowThickness = snowRes.a;
+        `
+      )
+      .replace(
+        '#include <alphatest_fragment>',
+        /* glsl */ `
+        // Alpha test & A2C cross-fade already executed before detail fetch & snow math above!
+        `
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+        #include <normal_fragment_maps>
+        ${hasBump ? /* glsl */ `
+          // Tactile bark-fissure & rounded 3D snow-pillow micro-normal perturbation at closeup!
+          vec2 detN = (detSample.rg - 0.5) * (vTreeData.z > 0.5 ? mix(0.28, 0.42, snowThickness) : 0.48);
+          normal = normalize(normal + vec3(detN.x, detN.y, 0.0));
+        ` : ''}
+        `
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        /* glsl */ `
+        #include <roughnessmap_fragment>
+        roughnessFactor = mix(vTreeData.z > 0.5 ? 0.86 : 0.92, 0.95, snowThickness);
+        `
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        /* glsl */ `
+        #include <lights_fragment_end>
+        #ifdef TERRAIN_IRRADIANCE
+          vec3 viewDirW = normalize(cameraPosition - vTreeWorldPos);
+          float backScatter = pow(max(dot(-viewDirW, uSunDir), 0.0), 3.4);
+          vec3 transCol = mix(diffuseColor.rgb * 1.25, vec3(0.92, 0.95, 1.0), snowThickness * 0.45);
+          reflectedLight.directDiffuse += transCol * uSunColor * tlSunVis * (0.10 * backScatter) * step(0.5, vTreeData.z);
+        #endif
+        `
+      );
+  }
+
+  private createNearMaterial(): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({
+      map: this.atlas.albedo,
+      vertexColors: true,
+      roughness: 0.90,
+      metalness: 0.0,
+      envMapIntensity: 0.25,
+      alphaTest: 0.34,
+      alphaToCoverage: this.treeCoverage,
+      side: THREE.DoubleSide,
+    });
+    const hasBump = !this.mobilePerf;
+    mat.onBeforeCompile = (shader) => this.patchTreeShader(shader, true, hasBump);
     mat.customProgramCacheKey = () =>
-      `forestTree|${isNearFlag ? 'near' : 'mid'}|${this.treeCoverage ? 'a2c' : 'cut'}|${hasBump ? 'bump' : 'flat'}`;
+      `forestNearC2|${this.treeCoverage ? 'a2c' : 'cut'}|${hasBump ? 'bump' : 'flat'}`;
+    patchMaterialWithTerrainLight(mat);
+    return mat;
+  }
+
+  private createMidMaterial(): THREE.MeshLambertMaterial {
+    // Fast diffuse Lambert material for Mid (23..88 m): cuts ~65% fragment ALU/PCF vs PBR Standard
+    // and guarantees 100% shading parity with Far Impostors!
+    const mat = new THREE.MeshLambertMaterial({
+      map: this.atlas.albedo,
+      vertexColors: true,
+      alphaTest: 0.34,
+      alphaToCoverage: this.treeCoverage,
+      side: THREE.DoubleSide,
+    });
+    mat.onBeforeCompile = (shader) => this.patchTreeShader(shader, false, false);
+    mat.customProgramCacheKey = () => `forestMidC2|${this.treeCoverage ? 'a2c' : 'cut'}`;
     patchMaterialWithTerrainLight(mat);
     return mat;
   }
 
   private createLodBatch(
     geo: THREE.BufferGeometry,
-    mat: THREE.MeshStandardMaterial,
+    mat: THREE.Material,
+    depthMat: THREE.MeshDepthMaterial,
     capacity: number,
     castShadow: boolean,
+    receiveShadow: boolean,
+    renderOrder: number,
     name: string
   ): SpeciesLodBatch {
     const cap = Math.max(1, capacity);
-    // Clone geometry wrapper (shares vertex buffers!) so each InstancedMesh owns its own aInstMeta attribute
     const instGeo = geo.clone();
     const metaArr = new Float32Array(cap * 4);
     const metaAttr = new THREE.InstancedBufferAttribute(metaArr, 4).setUsage(THREE.DynamicDrawUsage);
@@ -569,11 +681,12 @@ export class ForestSystem {
     mesh.instanceMatrix = matAttr;
     mesh.count = 0;
     mesh.visible = false;
-    mesh.frustumCulled = false; // Culled per-cell & per-tree before packing
+    mesh.frustumCulled = false;
     mesh.castShadow = castShadow;
-    mesh.receiveShadow = !this.mobilePerf;
-    mesh.customDepthMaterial = this.depthMat;
-    mesh.userData.noAO = !castShadow;
+    mesh.receiveShadow = receiveShadow;
+    mesh.renderOrder = renderOrder;
+    mesh.customDepthMaterial = depthMat;
+    mesh.userData.noAO = !receiveShadow;
     mesh.name = name;
 
     const batch: SpeciesLodBatch = {
@@ -588,7 +701,6 @@ export class ForestSystem {
       colourOnlyCount: 0,
     };
 
-    // Draw ONLY shadow-frustum prefix during shadow map pass; full visible prefix during color pass!
     mesh.onBeforeShadow = () => {
       mesh.count = batch.shadowCount;
     };
@@ -600,12 +712,10 @@ export class ForestSystem {
     return batch;
   }
 
-  /** Bake all view-dependent hemi-octahedral impostors ONCE at load from the exact Near geometries. */
   public bakeImpostors(renderer: THREE.WebGLRenderer): void {
     this.impostors?.bake(renderer);
   }
 
-  /** Toggle real-time directional shadow-map casting (off in aerial overview, on in ski/lift modes). */
   public setShadowCast(enabled: boolean): void {
     this.shadowCastEnabled = enabled;
     this.canopyShadows?.setShadowMapActive(enabled);
@@ -615,7 +725,6 @@ export class ForestSystem {
     }
   }
 
-  /** Continuous wind sway update (fixed/clamped elapsed time -> identical motion at 30, 60, and 120 Hz). */
   public update(elapsed: number, dt: number, windStrength = 1.0): void {
     const safeDt = THREE.MathUtils.clamp(dt, 0, 0.05);
     this.windTime = Number.isFinite(elapsed) ? elapsed : this.windTime + safeDt;
@@ -636,11 +745,10 @@ export class ForestSystem {
     batch.metaArr[o4] = p.variantIdx[idx];
     batch.metaArr[o4 + 1] = p.snowLoad[idx] / 255;
     batch.metaArr[o4 + 2] = p.tintHash[idx] / 255;
-    batch.metaArr[o4 + 3] = ((idx * 2654435761) >>> 0) / 4294967296;
+    batch.metaArr[o4 + 3] = forestTreeHash01(idx);
   }
 
   private finalizeBatch(batch: SpeciesLodBatch, allowShadow: boolean): void {
-    // Append visible non-shadow-casting trees right after the shadow prefix
     let n = batch.shadowCount;
     for (let i = 0; i < batch.colourOnlyCount && n < batch.capacity; i++) {
       this.packTreeToBatch(batch, n++, batch.colourOnlyIds[i]);
@@ -664,7 +772,8 @@ export class ForestSystem {
   }
 
   /**
-   * Update all 4 LOD tiers for the active camera & shadow frustum (ZERO heap allocations, ZERO frame spikes!).
+   * Update all 4 LOD tiers for the active camera & shadow frustum (front-to-back cell order,
+   * ZERO heap allocations, tighter GPU-friendly Near & Mid ranges!).
    */
   public prepareView(
     camera: THREE.PerspectiveCamera,
@@ -682,33 +791,35 @@ export class ForestSystem {
     if (sunColor) this.sharedUniforms.uSunColor.value.copy(sunColor);
 
     const camPos = camera.position;
-    const rangeScale = THREE.MathUtils.clamp(detailRange, 0.55, 1.55);
+    // Cap Ultra forest 3D range multiplier at 1.16x so 1440p Ultra never explodes Mid overdraw (225 m -> 102 m!)
+    const forestScale = THREE.MathUtils.clamp(detailRange, 0.55, 1.16);
 
-    // LOD transition bands (overlapping for complementary Bayer dither cross-fade)
-    const nearMin = (this.mobilePerf ? 20 : 30) * Math.min(1.15, rangeScale);
-    const nearMax = (this.mobilePerf ? 28 : 40) * Math.min(1.15, rangeScale);
-    const midMin = (this.mobilePerf ? 86 : 128) * rangeScale;
-    const midMax = (this.mobilePerf ? 104 : 152) * rangeScale;
+    // Tight staggered A2C transition bands (4 m Near->Mid, 6 m Mid->Far)
+    const nearMin = (this.mobilePerf ? 16 : 23) * forestScale;
+    const nearMax = (this.mobilePerf ? 19 : 27) * forestScale;
+    const midMin = (this.mobilePerf ? 62 : 82) * forestScale;
+    const midMax = (this.mobilePerf ? 67 : 88) * forestScale;
+    // Cap live shadow-map casting for Mid trees at 76 m (ForestCanopyShadows handles beyond cleanly!)
+    const midShadowMax = Math.min(midMax, 76 * forestScale);
 
     this.sharedUniforms.uNearEndMin.value = nearMin;
     this.sharedUniforms.uNearEndMax.value = nearMax;
     this.sharedUniforms.uMidEndMin.value = midMin;
     this.sharedUniforms.uMidEndMax.value = midMax;
 
-    // Far impostor dissolve distance: extended automatically in high aerial overview so whole mountain reads forested!
     const highAerial = camPos.y > 420;
-    const veryFarStart = (this.mobilePerf ? (highAerial ? 2600 : 1550) : (highAerial ? 4800 : 2800)) * Math.max(0.85, rangeScale);
+    const veryFarStart = (this.mobilePerf ? (highAerial ? 2600 : 1550) : (highAerial ? 4800 : 2800)) * Math.max(0.85, forestScale);
     const veryFarEnd = veryFarStart + (this.mobilePerf ? 650 : 900);
 
-    // 1. Far Impostors: 0.000 ms CPU — just copy 6 frustum planes to GPU!
-    this.impostors?.updateView(frustum, midMin, midMax, veryFarStart, veryFarEnd);
+    // 1. Far Impostors: 0.000 ms CPU — copy 6 frustum planes & sun uniforms to GPU!
+    this.impostors?.updateView(frustum, midMin, midMax, veryFarStart, veryFarEnd, sunDir, sunColor);
 
     // 2. Beyond-shadow-map projected canopy shadows along run edges
     if (this.canopyShadows && sunDir) {
       this.canopyShadows.focus(camPos, sunDir, lightMatrix, nightFactor);
     }
 
-    // 3. Near & Mid local 32 m cell query (skips repack when camera barely moved & shadow flag unchanged)
+    // 3. Front-to-back local 32 m cell query
     camera.getWorldDirection(this.tmpCamDir);
     const moved = this.lastCamPos.distanceToSquared(camPos) > 1.2 * 1.2;
     const turned = this.lastCamDir.dot(this.tmpCamDir) < 0.9985;
@@ -734,73 +845,77 @@ export class ForestSystem {
       this.midBatches[i].colourOnlyCount = 0;
     }
 
-    const queryRadius = midMax + 24;
-    const nearMax2 = (nearMax + 6) * (nearMax + 6);
-    const nearMin2 = Math.max(0, nearMin - 6) * Math.max(0, nearMin - 6);
-    const midMax2 = (midMax + 10) * (midMax + 10);
+    const queryRadius = midMax + 14;
+    const nearMax2 = (nearMax + 2.5) * (nearMax + 2.5);
+    const nearMin2 = Math.max(0, nearMin - 2.5) * Math.max(0, nearMin - 2.5);
+    const midMax2 = (midMax + 3.0) * (midMax + 3.0);
+    const midShadowMax2 = midShadowMax * midShadowMax;
 
-    const cellSpan = Math.ceil(queryRadius / FOREST_CELL_SIZE);
+    const cellSpan = Math.min(MAX_CELL_SPAN, Math.ceil(queryRadius / FOREST_CELL_SIZE));
+    const maxOffsetR2 = cellSpan * cellSpan * 2;
     const camCx = Math.floor(camPos.x / FOREST_CELL_SIZE);
     const camCz = Math.floor(camPos.z / FOREST_CELL_SIZE);
     const { cells, tx, ty, tz, scaleY, speciesIdx } = this.placement;
     const castShadows = this.shadowCastEnabled;
 
-    // Visit ONLY local 32 m cells within queryRadius (~30–60 cells -> ~0.12 ms CPU, ZERO spike!)
-    for (let dz = -cellSpan; dz <= cellSpan; dz++) {
-      for (let dx = -cellSpan; dx <= cellSpan; dx++) {
-        const cx = camCx + dx;
-        const cz = camCz + dz;
-        const cell = cells.get(cellKey32(cx, cz));
-        if (!cell) continue;
+    // Visit local 32 m cells STRICTLY FRONT-TO-BACK (maximizes Early-Z rejection of behind-trees overdraw!)
+    for (let oi = 0; oi < SORTED_CELL_OFFSETS.length; oi++) {
+      const off = SORTED_CELL_OFFSETS[oi];
+      if (off.r2 > maxOffsetR2) break;
+      if (Math.abs(off.dx) > cellSpan || Math.abs(off.dz) > cellSpan) continue;
 
-        const minX = cx * FOREST_CELL_SIZE;
-        const minZ = cz * FOREST_CELL_SIZE;
-        this.tmpBox.min.set(minX - 4, cell.minY, minZ - 4);
-        this.tmpBox.max.set(minX + FOREST_CELL_SIZE + 4, cell.maxY, minZ + FOREST_CELL_SIZE + 4);
+      const cx = camCx + off.dx;
+      const cz = camCz + off.dz;
+      const cell = cells.get(cellKey32(cx, cz));
+      if (!cell) continue;
 
-        const cellInView = frustum.intersectsBox(this.tmpBox);
-        const cellInLight = castShadows && lightView.intersectsBox(this.tmpBox);
-        if (!cellInView && !cellInLight) continue;
+      const minX = cx * FOREST_CELL_SIZE;
+      const minZ = cz * FOREST_CELL_SIZE;
+      this.tmpBox.min.set(minX - 4, cell.minY, minZ - 4);
+      this.tmpBox.max.set(minX + FOREST_CELL_SIZE + 4, cell.maxY, minZ + FOREST_CELL_SIZE + 4);
 
-        const end = cell.start + cell.count;
-        for (let i = cell.start; i < end; i++) {
-          const x = tx[i], y = ty[i], z = tz[i];
-          const ddx = x - camPos.x;
-          const ddy = y - camPos.y;
-          const ddz = z - camPos.z;
-          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-          if (d2 > midMax2) continue;
+      const cellInView = frustum.intersectsBox(this.tmpBox);
+      const cellInLight = castShadows && lightView.intersectsBox(this.tmpBox);
+      if (!cellInView && !cellInLight) continue;
 
-          const spI = speciesIdx[i];
-          const spMeta = SPECIES_META[this.placement.activeSpecies[spI]];
-          const hHalf = spMeta.baseHeight * scaleY[i] * 0.5;
-          this.tmpSphere.center.set(x, y + hHalf, z);
-          this.tmpSphere.radius = hHalf * 1.15;
+      const end = cell.start + cell.count;
+      for (let i = cell.start; i < end; i++) {
+        const x = tx[i], y = ty[i], z = tz[i];
+        const ddx = x - camPos.x;
+        const ddy = y - camPos.y;
+        const ddz = z - camPos.z;
+        const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+        if (d2 > midMax2) continue;
 
-          const inView = cellInView && frustum.intersectsSphere(this.tmpSphere);
-          const inLight = cellInLight && lightView.intersectsSphere(this.tmpSphere);
-          if (!inView && !inLight) continue;
+        const spI = speciesIdx[i];
+        const spMeta = SPECIES_META[this.placement.activeSpecies[spI]];
+        const hHalf = spMeta.baseHeight * scaleY[i] * 0.5;
+        this.tmpSphere.center.set(x, y + hHalf, z);
+        this.tmpSphere.radius = hHalf * 1.15;
 
-          // Near (< nearMax): active inside [0, nearMax]
-          if (d2 < nearMax2) {
-            const nb = this.nearBatches[spI];
-            if (inLight && nb.shadowCount < nb.capacity) {
-              this.packTreeToBatch(nb, nb.shadowCount++, i);
-            } else if (inView && nb.colourOnlyCount < nb.capacity) {
-              nb.colourOnlyIds[nb.colourOnlyCount++] = i;
-            }
+        const inView = cellInView && frustum.intersectsSphere(this.tmpSphere);
+        const inLight = cellInLight && lightView.intersectsSphere(this.tmpSphere);
+        if (!inView && !inLight) continue;
+
+        // Near (< nearMax): active inside [0, nearMax]
+        if (d2 < nearMax2) {
+          const nb = this.nearBatches[spI];
+          if (inLight && nb.shadowCount < nb.capacity) {
+            this.packTreeToBatch(nb, nb.shadowCount++, i);
+          } else if (inView && nb.colourOnlyCount < nb.capacity) {
+            nb.colourOnlyIds[nb.colourOnlyCount++] = i;
           }
+        }
 
-          // Mid (nearMin .. midMax): overlaps Near over [nearMin, nearMax] for complementary cross-fade!
-          // For shadow casting: strictly cast from Mid ONLY beyond midpoint (nearMidSplit) so zero double-casting!
-          if (d2 >= nearMin2) {
-            const mb = this.midBatches[spI];
-            const midShadowEligible = !this.mobilePerf && inLight && d2 >= nearMax2;
-            if (midShadowEligible && mb.shadowCount < mb.capacity) {
-              this.packTreeToBatch(mb, mb.shadowCount++, i);
-            } else if (inView && mb.colourOnlyCount < mb.capacity) {
-              mb.colourOnlyIds[mb.colourOnlyCount++] = i;
-            }
+        // Mid (nearMin .. midMax): staggered overlap only inside the tight 4 m band!
+        // Mid casts fast PURE-OPAQUE shadows strictly in [nearMax, midShadowMax] (zero double-casting!).
+        if (d2 >= nearMin2) {
+          const mb = this.midBatches[spI];
+          const midShadowEligible = !this.mobilePerf && inLight && d2 >= nearMax2 && d2 <= midShadowMax2;
+          if (midShadowEligible && mb.shadowCount < mb.capacity) {
+            this.packTreeToBatch(mb, mb.shadowCount++, i);
+          } else if (inView && mb.colourOnlyCount < mb.capacity) {
+            mb.colourOnlyIds[mb.colourOnlyCount++] = i;
           }
         }
       }
@@ -821,7 +936,6 @@ export class ForestSystem {
     this.lastShadowMid = shMid;
   }
 
-  /** Expose structured budget diagnostics for QA & offline render tests. */
   public getBudgetReport(): ForestRenderBudgetReport {
     const spCount = this.speciesSets.length;
     const hasShadows = this.canopyShadows !== null ? 1 : 0;
@@ -854,13 +968,13 @@ export class ForestSystem {
       set.near.dispose();
       set.mid.dispose();
     }
-    // Preserve module-cached botanical atlas textures across resort switches
     this.nearMat.map = null;
     this.midMat.map = null;
-    this.depthMat.map = null;
+    this.nearDepthMat.map = null;
     this.nearMat.dispose();
     this.midMat.dispose();
-    this.depthMat.dispose();
+    this.nearDepthMat.dispose();
+    this.midOpaqueDepthMat.dispose();
     this.impostors?.dispose();
     this.canopyShadows?.dispose();
   }

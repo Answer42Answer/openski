@@ -282,7 +282,8 @@ try {
     }
     assert.ok(rNonZero > 20_000 && gNonZero > 20_000, 'District Very-Far canopy tint & height must be populated');
 
-    // Verify every lit forest material compiles cleanly with TerrainLighting + Bayer cross-fade + wind sway
+    // Verify every lit forest material compiles cleanly with TerrainLighting, wind sway / impostor,
+    // clumped snow, and zero-Bayer staggered alpha-to-coverage cross-fade!
     const checkedMats = new Set();
     forest.group.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;
@@ -296,18 +297,23 @@ try {
         assert.ok(shader.vertexShader.includes('vTlWorldPos'), `${obj.name} missing TerrainLighting vTlWorldPos`);
         assert.ok(shader.fragmentShader.includes('tlSunVis'), `${obj.name} missing TerrainLighting tlSunVis`);
         assert.ok(shader.fragmentShader.includes('throughAir('), `${obj.name} missing AlpineAir haze`);
-        assert.ok(shader.fragmentShader.includes('bayer4x4('), `${obj.name} missing stable Bayer dither cross-fade`);
-        if (mat.isMeshStandardMaterial) {
-          assert.ok(shader.vertexShader.includes('uWindTime'), `${obj.name} missing wind sway`);
-        } else {
+        assert.ok(!shader.fragmentShader.includes('bayer4x4('), `${obj.name} must NOT use Bayer dot-grid cross-fade`);
+        assert.ok(shader.fragmentShader.includes('forestFade'), `${obj.name} missing staggered A2C cross-fade`);
+        if (obj.name === 'ForestFarImpostors') {
           assert.ok(shader.vertexShader.includes('hemiOctEncodeImp'), `${obj.name} missing octahedral impostor`);
           assert.ok(!shader.vertexShader.includes('octCellUv(slotOrigin, c0, uv)'), 'Impostor must not rely on USE_UV');
+        } else {
+          assert.ok(shader.vertexShader.includes('uWindTime'), `${obj.name} missing wind sway`);
+          assert.ok(shader.fragmentShader.includes('applyForestSnowClumps'), `${obj.name} missing clumped snow shader`);
         }
       }
       if (obj.customDepthMaterial) {
         const dShader = { vertexShader: THREE.ShaderLib.depth.vertexShader, fragmentShader: THREE.ShaderLib.depth.fragmentShader, uniforms: {} };
         obj.customDepthMaterial.onBeforeCompile(dShader, null);
         assert.ok(dShader.vertexShader.includes('uWindTime'), `${obj.name} depth material missing synced wind sway`);
+        if (obj.name.startsWith('ForestMid_')) {
+          assert.ok(!dShader.fragmentShader.includes('discard'), `${obj.name} Mid depth material should be Early-Z opaque without discard`);
+        }
       }
     });
     assert.ok(checkedMats.size >= 3, 'Expected Near, Mid, and Impostor materials');

@@ -6,6 +6,7 @@ import {GuestRoute, GuestSpacing} from './GuestSpacing';
 import type { SnowVFX } from './SnowVFX';
 import { PassingGuest, helmetLandmark } from './GuestExposure';
 import { GuestSupport } from './GuestSupport';
+import { finishGuest } from './GuestFinish';
 import { guestDepth, guestDetail, patchGuestPack, roundGuest } from './GuestCloseup';
 import { winterGLSL,winterLight } from './EnvReflections';
 import { GuestTracks } from './GuestTracks';
@@ -353,7 +354,7 @@ export class CrowdSystem {
     this.dummy.scale.setScalar(1);
   }
 
-  private buildInstancedGroup(scene: THREE.Group, maxCount: number,lod?:ArrayBuffer): InstancedMultiPrim {
+  private buildInstancedGroup(scene: THREE.Group, maxCount: number,lod?:ArrayBuffer,board=false): InstancedMultiPrim {
     const parts = modelParts(scene);
     const jacket = parts.findIndex(p => !Array.isArray(p.mat) && p.mat.name.includes('Jacket'));
     if (jacket > 0) [parts[0], parts[jacket]] = [parts[jacket], parts[0]];
@@ -393,6 +394,7 @@ export class CrowdSystem {
           diffuseColor.rgb*=1.-trim*(.22*guard+pocket*(.27*flap+.49*tape));
         `);
         this.cloth(shader,true);
+        finishGuest(shader,true,board,this.mobilePerf);
       };
     }
     const gear=parts.find(p=>!Array.isArray(p.mat)&&p.mat.name.includes('DarkGear'))?.mat;
@@ -476,6 +478,7 @@ export class CrowdSystem {
           }
           #include <opaque_fragment>`);
         this.cloth(shader,false);
+        finishGuest(shader,false,board,this.mobilePerf);
       };
     }
     const poses = Array.from({length:maxCount}, () => new THREE.Matrix4());
@@ -495,7 +498,7 @@ export class CrowdSystem {
     const close=parts.map(({geo,mat})=>({geo:roundGuest(geo),mat}));
     const compact=guestDetail(parts,lod);
     const batch = new InstanceDetail(this.riders, compact??parts, proxy, poses, this.mobilePerf ? 168 : 246, 2.5, true, jackets, weights,
-      close,this.mobilePerf?8.5:14,compact?parts:undefined,this.mobilePerf?26:35,reach);
+      close,this.mobilePerf?8.5:12,compact?parts:undefined,this.mobilePerf?26:35,reach);
     batch.count = 0;
     for (const m of this.riders.children) {
       m.receiveShadow=false;
@@ -646,7 +649,7 @@ export class CrowdSystem {
     ]);
 
     this.skiInst = this.buildInstancedGroup(skiGltf.scene, this.maxInstPerType,lod);
-    this.boardInst = this.buildInstancedGroup(boardGltf.scene, this.maxInstPerType,lod);
+    this.boardInst = this.buildInstancedGroup(boardGltf.scene, this.maxInstPerType,lod,true);
 
     const validTrails = trails.filter(crowdTrail);
     if (validTrails.length === 0) return;

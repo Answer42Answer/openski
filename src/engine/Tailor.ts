@@ -51,7 +51,7 @@ export function tailor(skeleton:THREE.Skeleton,board:boolean){
       const boot=board?0:1-smooth(y,.271,.505);
       const seat=smooth(y,.656,.8);
       const waist=smooth(y,.797,1.021);
-      const radius=(board?.228:.208)-waist*(board?.061:.039);
+      const radius=(board?.207:.195)-waist*(board?.04:.026);
       const cuff=1-smooth(y,.214,.373);
       const knee=1-smooth(abs(y-.576),.01,.14);
       const pole=Math.min(.14,Math.max(-.14,y-.576));
@@ -68,15 +68,15 @@ export function tailor(skeleton:THREE.Skeleton,board:boolean){
         const panel=THREE.MathUtils.clamp((k-cut)/(sections-2*cut),0,1)*PI;
         const outside=sin(a), taper=smooth(y,.275,.683);
         const across=.1015+.003*taper;
-        const breadth=outside<0?.081+.009*taper:(board?.112:.098)+.009*taper-.005*knee-.006*calf;
-        const depth=(board?.112:.102)+.009*taper+.006*cuff-.008*knee-.004*calf;
+        const breadth=outside<0?.074+.005*taper:(board?.093:.089)+.012*taper-.008*knee-.004*calf;
+        const depth=(board?.094:.091)+.009*taper+.012*cuff-.009*knee-.005*calf;
         const centre=.021-.044*taper-curvature;
         const slack=(.56+.73*cuff+.13*knee)*(1-.76*ripples);
         const t=y+.018*sin(3*a+side*1.13)+.012*cos(2*a+side*y*8);
         const tuck=(.0049*sin(t*66.+side*2.41)+.0027*cos(t*108.-a*2)
           +.0032*sin(a*6.-y*19.+side*.37))*slack;
         const gaiter=j<7?[-.024,-.019,-.012,.002,.004,-.0008,.001][j]:0;
-        const flare=(board?.009:.004)*cuff;
+        const flare=(board?.013:.004)*cuff;
         const seamBias=.0025*cos(7*a+side*2.9);
         // The outer thigh pocket is part of the cut. Its two lower
         // pleats open under load. Keep it clear of the inseam, the boot
@@ -88,7 +88,9 @@ export function tailor(skeleton:THREE.Skeleton,board:boolean){
         const panelFold=smooth(outside,.05,.84)*(
           .006*(1-smooth(abs(dart+.021),.002,.041))-
           .005*(1-smooth(abs(dart-.009),.003,.028)));
-        const r=(.51-.28*knee)*tuck+gaiter+flare+seamBias+.53*panelFold+bellows*((board?.017:.011)+.78*welt);
+        // Boxed thigh, pre-shaped knee, separate flat face on the cargo pocket.
+        const flat=.0065*sin(2*a)**2*(1-cuff);
+        const r=(.69-.38*knee)*tuck+gaiter+flare+seamBias+flat+.82*panelFold+bellows*((board?.013:.011)+.72*welt);
         // From the upper thighs, taper the inner circumference into a
         // curved common seam that runs from the fly to the seat.
         const inside=1-Math.min(1,end/cut);
@@ -151,8 +153,8 @@ export function tailor(skeleton:THREE.Skeleton,board:boolean){
   g.computeVertexNormals();
   // A flared cuff crosses the centre plane in the bind pose. Tag the
   // pattern pieces before skinning so these vertices keep their own leg.
-  const pieces = new Int8Array(xyz.length/3).fill(-1,0,runs[1][0]).fill(1,runs[1][0]);
-  g.setAttribute('patternSide',new THREE.Int8BufferAttribute(pieces,1));
+  const pieces = new Float32Array(xyz.length/3).fill(-1,0,runs[1][0]).fill(1,runs[1][0]);
+  g.setAttribute('patternSide',new THREE.BufferAttribute(pieces,1));
   g.userData.seamRuns=runs;
   g.userData.chaseIndex=Uint16Array.from(compact);
   g.userData.sunIndex=Uint16Array.from(distant);

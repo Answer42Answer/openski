@@ -3,6 +3,7 @@ import type { MastDetail } from './PaddedMast';
 import type { MastShadows } from './MastShadows';
 import { ForestSystem, preloadBotanicalAtlas } from './ForestSystem';
 import { planResortFacilities, type ResortFacilitiesData, type ResortFacilityPlan } from './FacilityRules';
+import { snowGun, gunConnections } from './SnowGun';
 import { buildPisteFurniture } from './PisteFurniture';
 import { NightLightingSystem } from './NightLighting';
 import { PisteEdges } from './PisteEdges';
@@ -122,7 +123,6 @@ export class ResortBuilder {
       summitGltf,
       baseGltf,
       chaletGltf,
-      cannonGltf,
       snowcatGltf,
       jumpTowerGltf,
     ] = await Promise.all([
@@ -133,7 +133,6 @@ export class ResortBuilder {
       loadGltfWithProgress(this.loader, assetUrl('/models/summit_lodge.glb?v=5'), 782_216),
       loadGltfWithProgress(this.loader, assetUrl('/models/base_lodge.glb?v=5'), 1_042_336),
       loadGltfWithProgress(this.loader, assetUrl('/models/resort_chalet.glb?v=5'), 319_532),
-      loadGltfWithProgress(this.loader, assetUrl('/models/snow_cannon.glb'), 10_000),
       loadGltfWithProgress(this.loader, assetUrl('/models/snowcat.glb'), 38_000),
       loadGltfWithProgress(this.loader, assetUrl('/models/ski_jump_tower.glb'), 18_000),
       preloadBotanicalAtlas(this.mobilePerf),
@@ -162,7 +161,7 @@ export class ResortBuilder {
       jumpTowerGltf.scene
     );
     this.buildAltayCity(city, resort.trails, resort.landmarks);
-    this.buildTrailsGuardrailsAndProps(resort.trails, cannonGltf.scene, litByLabel);
+    this.buildTrailsGuardrailsAndProps(resort.trails, snowGun(this.mobilePerf), litByLabel);
     this.buildForest(resort.trails, resort.lifts, resort.landmarks, chaletZones, city);
     this.buildSnowMonsters(resort);
     this.buildSignatureResortLandmarks(resort);
@@ -171,6 +170,11 @@ export class ResortBuilder {
     this.terrain.cover?.banks.build(this.collisions.structures, pylons, this.facilityPlan!.floodlights,
       this.forestSystem?.placement, this.park);
     this.courts.pack(resort,snowcatGltf.scene,this.flagUniforms.uTime);
+    const service=gunConnections(this.facilityPlan!,this.terrain,this.mobilePerf);
+    if(service){
+      this.staticBatches.push(new StaticVisibility(service,64,this.mobilePerf?54:115));
+      this.group.add(service);
+    }
     this.powder = new PowderLayer(this.terrain, this.mobilePerf);
     this.tiles.mesh.add(this.powder.mesh);
     this.buildCannonSnowPlumes();

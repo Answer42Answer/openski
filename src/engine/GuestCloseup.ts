@@ -88,14 +88,14 @@ export function roundGuest(g:THREE.BufferGeometry){
   out.setIndex(new THREE.BufferAttribute(count>65535?index:Uint16Array.from(index),1));
   const flags=g.attributes._touring;
   if(flags){
-    const bag=new Uint8Array(count);
+    const bag=new Float32Array(count);
     for(let i=0;i<nv;i++)bag[i]=flags.getX(i);
     for(let j=0;j<ends.length;j+=2)bag[nv+j/2]=bag[ends[j]];
     out.setAttribute('_touring',new THREE.BufferAttribute(bag,1));
   }
   // Preserve the glTF colour arity. Repacking opaque RGBA into RGB
   // selected a different Three.js program on the first close pass.
-  // A normalized short per channel is smaller than the old float triple.
+  // Keep four shorts or three floats so every stride is word aligned.
   const channels=color.itemSize;
   const tint=new Uint16Array(count*channels);
   for(let i=0;i<nv;i++){
@@ -110,7 +110,13 @@ export function roundGuest(g:THREE.BufferGeometry){
     for(let k=0;k<channels;k++)
       tint[channels*i+k]=(tint[channels*a+k]+tint[channels*b+k]+1)>>1;
   }
-  out.setAttribute('color',new THREE.BufferAttribute(tint,channels,true));
+  out.setAttribute('color',channels===4?new THREE.BufferAttribute(tint,4,true):
+    new THREE.BufferAttribute(Float32Array.from(tint,x=>x/65535),3));
+  const curve=new Float32Array(count);
+  // Fade the Hermite bulge back to the coarse chord before the index
+  // switch. Project along the split normal so the correction follows turns.
+  g.setAttribute('guestCurve',new THREE.BufferAttribute(new Float32Array(nv),1));
+  out.setAttribute('guestCurve',new THREE.BufferAttribute(curve,1));
   const pa=new THREE.Vector3(),pb=pa.clone(),na=pa.clone(),nb=pa.clone(),d=pa.clone(),temp=pa.clone();
   const pos:THREE.BufferAttribute[]=[],normals:THREE.BufferAttribute[]=[];
   for(let layer=-1;layer<(g.morphAttributes.position?.length??0);layer++){
@@ -132,8 +138,10 @@ export function roundGuest(g:THREE.BufferGeometry){
       d.subVectors(pb,pa);
       const u=.124*THREE.MathUtils.smoothstep(na.dot(nb),.28,.92)*
         (1-THREE.MathUtils.smoothstep(d.lengthSq(),.0121,.038));
-      pa.lerp(pb,.5).addScaledVector(na,-u*na.dot(d)).addScaledVector(nb,u*nb.dot(d)).toArray(p,j);
+      temp.copy(na).multiplyScalar(-u*na.dot(d)).addScaledVector(nb,u*nb.dot(d));
+      pa.lerp(pb,.5).add(temp).toArray(p,j);
       if(na.dot(nb)>-.996)na.add(nb).normalize();
+      if(layer===-1)curve[j/3]=temp.dot(na);
       na.toArray(n,j);
     }
     if(layer!==-1)for(let k=0;k<p.length;k++){

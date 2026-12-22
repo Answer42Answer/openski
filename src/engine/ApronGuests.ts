@@ -144,9 +144,9 @@ export function apronGuests(crowd:THREE.Group,places:Guests,clock:THREE.IUniform
           'vColor.xyz *= mix(vec3(1.),instanceColor.xyz,jacket);'));
       if(walk)walking(shader,clock);
     };
-    const tint=new Uint8Array(geometry.attributes.position.count);
+    const tint=new Float32Array(geometry.attributes.position.count);
     tint.fill(1,0,coat.attributes.position.count);
-    geometry.setAttribute('jacket',new THREE.Uint8BufferAttribute(tint,1));
+    geometry.setAttribute('jacket',new THREE.BufferAttribute(tint,1));
     const mesh=new THREE.InstancedMesh(geometry,mat,spots.length);
     if(walk){
       const depth=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});

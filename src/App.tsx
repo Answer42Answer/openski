@@ -210,6 +210,13 @@ export function App() {
   const [crowdReport, setCrowdReport] = useState<CrowdRecommendationReport | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraMode>('third');
   const [heatmap, setHeatmap] = useState(false);
+  const [cameraMotion, setCameraMotion] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('openski.cameraMotion') ?? .7);
+      if (saved >= 0 && saved <= 1) return saved;
+    } catch { /* Storage may be disabled. */ }
+    return .7;
+  });
   const [goggleRim, setGoggleRim] = useState(false);
   const [ambientOcclusion, setAmbientOcclusion] = useState(true);
   const [quality, setQuality] = useState(loadQuality);
@@ -518,6 +525,7 @@ export function App() {
           }
         );
         engine = created;
+        created.cameraMotion = cameraMotion;
         engineRef.current = created;
         installDebugBridge(created);
         document.title = `${activeResortMeta.name} · OpenSki`;
@@ -1600,6 +1608,17 @@ export function App() {
                 </button>
               </div>
             )}
+            <label className="flex items-center justify-between gap-3 text-[11px] text-white/80">
+              镜头动态
+              <input type="range" className="w-28 accent-white" min="0" max="1" step="0.05"
+                value={cameraMotion} onChange={event => {
+                  const value = event.currentTarget.valueAsNumber;
+                  setCameraMotion(value);
+                  if (engineRef.current) engineRef.current.cameraMotion = value;
+                  try { localStorage.setItem('openski.cameraMotion',String(value)); } catch { /* Session only. */ }
+                }} />
+              <span className="w-8 text-right font-mono">{Math.round(cameraMotion*100)}%</span>
+            </label>
             <div className="flex items-center justify-between">
               <span className="text-[11px] text-white/80">第一人称雪镜边框</span>
               <button

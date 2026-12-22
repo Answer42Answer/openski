@@ -1,3 +1,4 @@
+import { ChaseCamera } from './ChaseCamera';
 import { RideFeedback } from './RideFeedback';
 import * as THREE from 'three';
 import { VisorView } from './VisorView';
@@ -192,16 +193,12 @@ export class SkiEngine {
   // Smooth camera transition & velocity-aligned spring cinematography state
   private camPosSmooth = new THREE.Vector3();
   private camLookSmooth = new THREE.Vector3();
-  private camRelOffsetSmooth = new THREE.Vector3(0, 1.4, 3.2);
-  private chasePosOffsetSmooth = new THREE.Vector3(0, 1.5, 2.8);
-  private chaseLookOffsetSmooth = new THREE.Vector3(0, -1.2, -18);
-  private camHeadingSmooth = 0;
-  private camRollSmooth = 0;
-  private pursuitSpeed=0;
-  private pursuitSide=0;
-  private readonly pursuitVelocity=new THREE.Vector3();
-  private lateralLoad=0;
-  private slopeLoad=0;
+  private readonly chase = new ChaseCamera();
+  private motion = .7;
+  get cameraMotion() { return this.motion; }
+  set cameraMotion(value: number) {
+    this.motion = Number.isFinite(value) ? THREE.MathUtils.clamp(value,0,1) : .7;
+  }
   private skiOrbitYaw = 0;
   private skiOrbitPitch = 0;
   private skiOrbitIdleSec = 99;
@@ -210,19 +207,6 @@ export class SkiEngine {
   private inspectingLandmark = false;
   private camTargetPos = new THREE.Vector3();
   private camTargetLook = new THREE.Vector3();
-  private tmpFwdBody = new THREE.Vector3();
-  private tmpRightBody = new THREE.Vector3();
-  private tmpFwdCam = new THREE.Vector3();
-  private tmpRightCam = new THREE.Vector3();
-  private tmpSlopeFwd = new THREE.Vector3();
-  private tmpDesiredPos = new THREE.Vector3();
-  private tmpDesiredLook = new THREE.Vector3();
-  private tmpDesiredOffset = new THREE.Vector3();
-  private tmpDesiredLookOffset = new THREE.Vector3();
-  private crowdClearance=0;
-  private readonly cameraAnchor = new THREE.Vector3();
-  private tmpBehindDir = new THREE.Vector3();
-
   private rafId = 0;
   private clock = new THREE.Clock();
   private elapsed = 0;
@@ -895,27 +879,9 @@ export class SkiEngine {
   }
 
   public setCameraMode(cm: CameraMode): void {
-    this.crowdClearance=0;
+    this.chase.reset();
     this.cameraMode = cm;
-    if (cm === 'filmer') {
-      this.skiOrbitYaw = 0;
-      this.skiOrbitPitch = 0;
-      const fwd = new THREE.Vector3(-Math.sin(this.physics.headingRad), 0, -Math.cos(this.physics.headingRad));
-      const right = new THREE.Vector3(Math.cos(this.physics.headingRad), 0, -Math.sin(this.physics.headingRad));
-      this.camRelOffsetSmooth.set(
-        fwd.x * 2.45 + right.x * 1.75,
-        1.24,
-        fwd.z * 2.45 + right.z * 1.75
-      );
-    } else if (cm === 'third') {
-      const fwd = new THREE.Vector3(-Math.sin(this.physics.headingRad), 0, -Math.cos(this.physics.headingRad));
-      this.pursuitSpeed=0;
-      this.pursuitSide=0;
-      this.lateralLoad=this.slopeLoad=0;
-      this.pursuitVelocity.copy(this.physics.vel);
-      this.chasePosOffsetSmooth.set(-fwd.x * 3.35, 1.52, -fwd.z * 3.35);
-      this.chaseLookOffsetSmooth.set(fwd.x * 20, -1.5, fwd.z * 20);
-    }
+    if (cm === 'filmer') this.skiOrbitYaw = this.skiOrbitPitch = 0;
     if (this.mode === 'ski') {
       this.character.setVisible(true);
       this.character.setFirstPersonMode(cm === 'first');
@@ -1413,30 +1379,9 @@ export class SkiEngine {
     this.physics.spawnOnTrail(target, startProg);
     this.physics.autoCruise = autoCruise;
     this.callbacks.onAutoCruiseChange(autoCruise);
-    this.camHeadingSmooth = this.physics.headingRad;
-    this.camRollSmooth = 0;
-    this.skiOrbitYaw = 0;
-    this.skiOrbitPitch = 0;
-    this.wardrobeShowcaseSec = 0;
-
-    // Snap camera immediately behind rider at snug 3A hero distance (on 35° K95/K70 start gate, enforce clearance ABOVE the elevated snow deck behind the rider!)
-    const fwd = new THREE.Vector3(-Math.sin(this.physics.headingRad), 0, -Math.cos(this.physics.headingRad));
-    if (this.physics.isOnJumpInrun()) {
-      const camX = this.physics.pos.x - fwd.x * 2.65;
-      const camZ = this.physics.pos.z - fwd.z * 2.65;
-      const deckBehind = this.skiJumps.queryInrun(camX, camZ, target.id);
-      const camY = Math.max(this.physics.pos.y + 2.8, (deckBehind ? deckBehind.deckY : this.physics.pos.y + 1.8) + 1.48);
-      this.camPosSmooth.set(camX, camY, camZ);
-      this.camLookSmooth.copy(this.physics.pos).addScaledVector(fwd, 26).add(new THREE.Vector3(0, -11.5, 0));
-    } else {
-      this.camPosSmooth.copy(this.physics.pos).addScaledVector(fwd, -3.35).add(new THREE.Vector3(0, 1.55, 0));
-      this.camLookSmooth.copy(this.physics.pos).addScaledVector(fwd, 20).add(new THREE.Vector3(0, 0.65, 0));
-    }
-    this.chasePosOffsetSmooth.subVectors(this.camPosSmooth, this.physics.pos);
-    this.chaseLookOffsetSmooth.subVectors(this.camLookSmooth, this.physics.pos);
-    this.camera.position.copy(this.camPosSmooth);
-    this.camera.lookAt(this.camLookSmooth);
-    this.camera.fov = 54;
+    this.skiOrbitYaw = this.skiOrbitPitch = this.wardrobeShowcaseSec = 0;
+    this.chase.reset();
+    this.updateSkiCamera(0);
     this.syncMobileCameraClipPlanes();
     this.camera.updateProjectionMatrix();
     if (this.mobilePerf) {
@@ -1478,16 +1423,9 @@ export class SkiEngine {
 
     this.physics.spawnAtWorldPoint(x, z);
     this.callbacks.onAutoCruiseChange(false);
-    this.camHeadingSmooth = this.physics.headingRad;
-    this.camRollSmooth = 0;
-
-    const fwd = new THREE.Vector3(-Math.sin(this.physics.headingRad), 0, -Math.cos(this.physics.headingRad));
-    this.camPosSmooth.copy(this.physics.pos).addScaledVector(fwd, -3.35).add(new THREE.Vector3(0, 1.55, 0));
-    this.camLookSmooth.copy(this.physics.pos).addScaledVector(fwd, 20).add(new THREE.Vector3(0, 0.65, 0));
-    this.chasePosOffsetSmooth.subVectors(this.camPosSmooth, this.physics.pos);
-    this.chaseLookOffsetSmooth.subVectors(this.camLookSmooth, this.physics.pos);
-    this.camera.position.copy(this.camPosSmooth);
-    this.camera.lookAt(this.camLookSmooth);
+    this.skiOrbitYaw = this.skiOrbitPitch = this.wardrobeShowcaseSec = 0;
+    this.chase.reset();
+    this.updateSkiCamera(0);
     this.syncMobileCameraClipPlanes();
     if (this.mobilePerf) {
       this.atmosphere.focusShadowOn(this.physics.pos, 48, true);
@@ -1724,268 +1662,20 @@ export class SkiEngine {
       this.terrain, view.clientWidth, view.clientHeight) : [];
   }
 
-  private updateSkiCamera(dt: number, telemetry: SkiTelemetry): void {
-    const pos = this.physics.pos;
-    const heading = this.physics.headingRad;
-    const horizSpeed = Math.hypot(this.physics.vel.x, this.physics.vel.z);
-    const onJump = this.physics.isOnJumpInrun();
-    const speedNorm = THREE.MathUtils.clamp(telemetry.speedKmh / 95, 0, 1);
-
-    // Shortest-angle helper for silky gimbal rotation without 360° wrap jumps
-    const angleDiff = (a: number, b: number) => {
-      let d = a - b;
-      while (d > Math.PI) d -= Math.PI * 2;
-      while (d < -Math.PI) d += Math.PI * 2;
-      return d;
-    };
-
-    // Smooth, anti-motion-sickness camera heading: 90% actual travel trajectory + 10% ski heading
-    let targetCamHeading = heading;
-    if (!onJump && horizSpeed > 2.4) {
-      const velHeading = Math.atan2(-this.physics.vel.x, -this.physics.vel.z);
-      targetCamHeading = velHeading + angleDiff(heading, velHeading) * 0.10;
-    }
-    const headLerp = 1.0 - Math.exp(-dt * (onJump ? 12.0 : 3.8));
-    this.camHeadingSmooth += angleDiff(targetCamHeading, this.camHeadingSmooth) * headLerp;
-
+  private updateSkiCamera(dt: number): void {
     if (!this.isDraggingPreview) {
       this.skiOrbitIdleSec += dt;
       if (this.cameraMode === 'third' && this.skiOrbitIdleSec > 2.0) {
-        this.skiOrbitYaw = THREE.MathUtils.lerp(this.skiOrbitYaw, 0, Math.min(1, dt * 4.2));
-        this.skiOrbitPitch = THREE.MathUtils.lerp(this.skiOrbitPitch, 0, Math.min(1, dt * 4.2));
+        this.skiOrbitYaw = THREE.MathUtils.lerp(this.skiOrbitYaw, 0, 1 - Math.exp(-dt * 4.2));
+        this.skiOrbitPitch = THREE.MathUtils.lerp(this.skiOrbitPitch, 0, 1 - Math.exp(-dt * 4.2));
       }
     }
     if (this.wardrobeShowcaseSec > 0) {
       this.wardrobeShowcaseSec = Math.max(0, this.wardrobeShowcaseSec - dt);
     }
 
-    this.tmpFwdBody.set(-Math.sin(heading), 0, -Math.cos(heading));
-    this.tmpRightBody.set(Math.cos(heading), 0, -Math.sin(heading));
-    this.tmpFwdCam.set(-Math.sin(this.camHeadingSmooth), 0, -Math.cos(this.camHeadingSmooth));
-    this.tmpRightCam.set(Math.cos(this.camHeadingSmooth), 0, -Math.sin(this.camHeadingSmooth));
-    const fwdBody = this.tmpFwdBody;
-    const rightBody = this.tmpRightBody;
-    const fwdCam = this.tmpFwdCam;
-    const rightCam = this.tmpRightCam;
-
-    if (this.cameraMode === 'first') {
-      // True GoPro MAX Helmet First-Person POV: stabilized horizon + carving skis / snowboard nose & poles visible!
-      const headPos = this.character.getHeadWorldPosition(this.tmpDesiredPos);
-      const slopeN = this.physics.getJumpInrunNormal() ?? this.terrain.getNormal(pos.x, pos.z);
-      const slopeFwd = this.tmpSlopeFwd.crossVectors(slopeN, rightBody).normalize();
-
-      const bob = Math.sin(this.elapsed * 9.5) * 0.028 * speedNorm * (telemetry.airborne ? 0 : 1);
-      const landDip = -this.physics.landingImpact * 0.18;
-      headPos.addScaledVector(fwdBody, -0.10);
-      headPos.y += bob + landDip + 0.06;
-      this.camera.position.lerp(headPos, Math.min(1, dt * 24));
-
-      const lookTarget = this.tmpDesiredLook
-        .copy(headPos)
-        .addScaledVector(slopeFwd, 24)
-        .addScaledVector(rightBody, -this.physics.edgeAngle * 1.1);
-      lookTarget.y -= 6.2;
-      this.camera.lookAt(lookTarget);
-      this.camRollSmooth = THREE.MathUtils.lerp(this.camRollSmooth, -this.physics.edgeAngle * 0.042, Math.min(1, dt * 4.5));
-      this.camera.rotateZ(this.camRollSmooth);
-
-      const targetFov = 88 + speedNorm * 11 + (telemetry.tucking ? 4 : 0);
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, dt * 5.5);
-      this.camera.updateProjectionMatrix();
-    } else if (this.cameraMode === 'filmer') {
-      // Red Bull Ski-Film Rider-Locked Front-Quarter Gimbal Cam:
-      // Smooths offset in the RIDER-RELATIVE frame so there is ZERO high-speed lag pushing the skier into the corner!
-      const baseAngle = 2.54 + this.skiOrbitYaw; // ~145° front-three-quarter heroic lead angle (draggable 360°!)
-      const cosA = Math.cos(baseAngle);
-      const sinA = Math.sin(baseAngle);
-      const dist = 3.15 + speedNorm * 0.28;
-      const height = 1.24 + this.skiOrbitPitch * 1.8 - (telemetry.airborne ? 0.12 : 0);
-
-      const desiredOffset = this.tmpDesiredOffset.set(
-        (fwdCam.x * (-cosA) + rightCam.x * sinA) * dist,
-        height,
-        (fwdCam.z * (-cosA) + rightCam.z * sinA) * dist
-      );
-      this.camRelOffsetSmooth.lerp(desiredOffset, Math.min(1, dt * 10.5));
-
-      const desiredPos = this.tmpDesiredPos.copy(pos).add(this.camRelOffsetSmooth);
-      const minG = this.terrain.getHeight(desiredPos.x, desiredPos.z) + 0.95;
-      desiredPos.y = Math.max(desiredPos.y, minG);
-
-      // Frame athlete cleanly slightly above/left of center (100% clear of bottom-right speedometer at 0-110 km/h!)
-      const desiredLook = this.tmpDesiredLook
-        .copy(pos)
-        .addScaledVector(fwdCam, -0.35)
-        .addScaledVector(rightCam, -0.22);
-      desiredLook.y += 0.96 - this.physics.landingImpact * 0.14;
-
-      this.camPosSmooth.copy(desiredPos);
-      this.camLookSmooth.copy(desiredLook);
-      this.camera.position.copy(desiredPos);
-      this.camera.lookAt(desiredLook);
-      this.camRollSmooth = THREE.MathUtils.lerp(this.camRollSmooth, this.physics.edgeAngle * 0.014 * speedNorm, Math.min(1, dt * 4));
-      this.camera.rotateZ(this.camRollSmooth);
-
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 50 + speedNorm * 6, dt * 5);
-      this.camera.updateProjectionMatrix();
-    } else if (this.cameraMode === 'cinema') {
-      // FPV Helicopter / DJI Inspire Tracking Shot with smooth banking & elevated terrain clearance!
-      const angle = Math.sin(this.elapsed * 0.28) * 0.72 + 0.78;
-      const desiredPos = this.tmpDesiredPos
-        .copy(pos)
-        .addScaledVector(fwdCam, -Math.cos(angle) * 10.2)
-        .addScaledVector(rightCam, Math.sin(angle) * 9.2);
-      desiredPos.y += 5.8;
-      const minG = this.terrain.getHeight(desiredPos.x, desiredPos.z) + 3.2;
-      desiredPos.y = Math.max(desiredPos.y, minG);
-
-      this.camPosSmooth.lerp(desiredPos, Math.min(1, dt * 4.8));
-      const desiredLook = this.tmpDesiredLook.copy(pos).addScaledVector(fwdCam, 2.2);
-      desiredLook.y += 1.1;
-      this.camLookSmooth.lerp(desiredLook, Math.min(1, dt * 8));
-      this.camera.position.copy(this.camPosSmooth);
-      this.camera.lookAt(this.camLookSmooth);
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 53 + speedNorm * 8, dt * 4);
-      this.camera.updateProjectionMatrix();
-    } else {
-      // 3A Steep / Shredders Velocity-Spring Hero Chase Camera:
-      // - Rule-of-Thirds Carve Framing + Subtle G-Force Horizon Roll (~3.8°)
-      // - Steep-Slope Elevation Lift + Low-Angle Big-Air Silhouette + Optional Live Mouse Orbit / Wardrobe Showcase!
-      const showcaseBlend = THREE.MathUtils.smoothstep(this.wardrobeShowcaseSec, 0.0, 0.65);
-      const effOrbitYaw = THREE.MathUtils.lerp(this.skiOrbitYaw, 2.32, showcaseBlend);
-      const effOrbitPitch = THREE.MathUtils.lerp(this.skiOrbitPitch, -0.06, showcaseBlend);
-
-      const steepLift = onJump ? 0 : THREE.MathUtils.smoothstep(telemetry.slopeDeg, 19, 36) * 0.36;
-      const airPull = telemetry.airborne ? 0.52 : 0.0;
-      const tuckPull = telemetry.tucking && !telemetry.airborne ? 0.20 : 0.0;
-      const landThud = -this.physics.landingImpact * 0.24;
-      // Gentle camera crouch dip (-0.08m) so the rider's deep 36 cm vertical squat reads unmistakably against the horizon!
-      const crouchDip = -telemetry.ollieCharge * 0.08 * (1 - (telemetry.airborne ? 1 : 0));
-      const baseDist = onJump
-        ? 2.85 + speedNorm * 0.55
-        : 3.35 + speedNorm * 0.85 + tuckPull + airPull - telemetry.ollieCharge * 0.12;
-      // A following skier eases into a turn after the leader and closes
-      // up under braking. Smooth the difference in velocities, not the
-      // absolute world coordinates, to avoid lag when cruising fast.
-      const speed=telemetry.speedKmh/3.6;
-      const lean=this.physics.edgeAngle;
-      this.pursuitSpeed+=(speed-this.pursuitSpeed)*(1-Math.exp(-dt*2.1));
-      this.pursuitSide+=(lean-this.pursuitSide)*(1-Math.exp(-dt*2.75));
-      const follow=onJump||telemetry.airborne?0:1-showcaseBlend;
-      const delay=THREE.MathUtils.clamp((speed-this.pursuitSpeed)*.14,-.31,.45);
-      // The following skier crosses the same grade a fraction later.
-      // Resolve turns in the current view rather than locking the lens
-      // to the athlete's waist on a sideslip. Reject discontinuous cuts.
-      const dv=this.pursuitVelocity;
-      const tracking=dt>.001&&dt<.08&&dv.distanceToSquared(this.physics.vel)<6.25;
-      dv.sub(this.physics.vel);
-      const gain=1-Math.exp(-dt*5.4);
-      const load=tracking?THREE.MathUtils.clamp(dv.dot(rightCam)/(.0981+9.81*dt),-1,1):0;
-      const dip=tracking?THREE.MathUtils.clamp(dv.y/(.07+7.2*dt),-1,1):0;
-      this.lateralLoad+=(load-this.lateralLoad)*gain;
-      this.slopeLoad+=(dip-this.slopeLoad)*gain;
-      dv.copy(this.physics.vel);
-      const dist = THREE.MathUtils.lerp(baseDist, 2.85, showcaseBlend)+follow*delay;
-      const height =
-        (onJump
-          ? 1.44 + speedNorm * 0.12
-          : 1.48 + steepLift + speedNorm * 0.12 - (telemetry.airborne ? 0.12 : 0) + landThud + crouchDip) +
-        effOrbitPitch * 1.6 + follow*(.146*this.slopeLoad-.082*Math.abs(this.lateralLoad));
-
-      const cosY = Math.cos(effOrbitYaw);
-      const sinY = Math.sin(effOrbitYaw);
-      const behindDir = this.tmpBehindDir.set(
-        fwdCam.x * (-cosY) + rightCam.x * sinY,
-        0,
-        fwdCam.z * (-cosY) + rightCam.z * sinY
-      );
-      // Gentle outer-carve offset (anti-dizziness: minimal horizontal camera swing on A/D edge changes!)
-      const carveFraming = -lean * .25 * (1 - showcaseBlend)+
-        follow*THREE.MathUtils.clamp((this.pursuitSide-lean)*.66+.38*this.lateralLoad,-.47,.47);
-      const desiredPos = this.tmpDesiredPos
-        .copy(pos)
-        .addScaledVector(behindDir, dist)
-        .addScaledVector(rightCam, carveFraming);
-      desiredPos.y += height;
-
-      const lookDist = THREE.MathUtils.lerp(20, 0.35, Math.max(showcaseBlend, Math.min(1, Math.abs(effOrbitYaw) * 0.75)));
-      const slopeAheadH = this.terrain.getHeight(pos.x + fwdCam.x * 20, pos.z + fwdCam.z * 20);
-      const lookLeadX = rightCam.x * (-this.physics.edgeAngle * 1.30) * (1 - showcaseBlend);
-      const lookLeadZ = rightCam.z * (-this.physics.edgeAngle * 1.30) * (1 - showcaseBlend);
-      const baseLookY = onJump
-        ? pos.y - 10.2
-        : telemetry.airborne
-          ? pos.y - 1.05
-          : Math.max(slopeAheadH + 1.65, pos.y - 4.25 - steepLift * 1.35) + landThud * 0.5;
-      const desiredLook = this.tmpDesiredLook.set(
-        pos.x + fwdCam.x * lookDist + lookLeadX,
-        THREE.MathUtils.lerp(baseLookY, pos.y + 1.08, Math.max(showcaseBlend, Math.min(1, Math.abs(effOrbitYaw) * 0.75))),
-        pos.z + fwdCam.z * lookDist + lookLeadZ
-      );
-
-      // Smooth in rider-relative space so high speed (100+ km/h) NEVER induces +4.5m world-space lerp lag behind the rider!
-      this.tmpDesiredOffset.subVectors(desiredPos, pos);
-      this.tmpDesiredLookOffset.subVectors(desiredLook, pos);
-      this.chasePosOffsetSmooth.lerp(this.tmpDesiredOffset, Math.min(1, dt * 7.2));
-      this.chaseLookOffsetSmooth.lerp(this.tmpDesiredLookOffset, Math.min(1, dt * 7.8));
-      this.camPosSmooth.copy(pos).add(this.chasePosOffsetSmooth);
-      this.camLookSmooth.copy(pos).add(this.chaseLookOffsetSmooth);
-
-      // Multi-point terrain + elevated ski-jump in-run deck clearance check AFTER rider-relative offset so camera NEVER dips under snow!
-      const midX = (pos.x + this.camPosSmooth.x) * 0.5;
-      const midZ = (pos.z + this.camPosSmooth.z) * 0.5;
-      let minGroundY = Math.max(
-        this.terrain.getHeight(this.camPosSmooth.x, this.camPosSmooth.z) + 1.12,
-        this.terrain.getHeight(midX, midZ) + 0.85
-      );
-      const hitCam = this.skiJumps.queryInrun(this.camPosSmooth.x, this.camPosSmooth.z, this.selectedTrail?.id);
-      const hitMid = this.skiJumps.queryInrun(midX, midZ, this.selectedTrail?.id);
-      if (hitCam) minGroundY = Math.max(minGroundY, hitCam.deckY + 1.48);
-      if (hitMid) minGroundY = Math.max(minGroundY, hitMid.deckY + 1.18);
-      if (this.camPosSmooth.y < minGroundY) {
-        this.camPosSmooth.y = minGroundY;
-        this.chasePosOffsetSmooth.y = minGroundY - pos.y;
-      }
-
-      // Ultra-subtle high-speed corduroy feel (> 68 km/h, stabilized to prevent any screen shake dizziness)
-      const chatterAmp =
-        !telemetry.airborne && !telemetry.inBackcountry && telemetry.speedKmh > 68 && showcaseBlend < 0.1
-          ? ((telemetry.speedKmh - 68) / 45) * 0.0035 * (1 + Math.abs(this.physics.edgeAngle) * 0.35)
-          : 0;
-      const chatX = chatterAmp > 0 ? Math.sin(this.elapsed * 38.0) * chatterAmp : 0;
-      const chatY = chatterAmp > 0 ? Math.cos(this.elapsed * 52.0) * chatterAmp : 0;
-      this.camera.position.set(this.camPosSmooth.x + chatX, this.camPosSmooth.y + chatY, this.camPosSmooth.z);
-      this.camera.lookAt(this.camLookSmooth);
-
-      // Calm horizon stabilization (~1.0° max gentle tilt instead of dizzying 3.8° roll!)
-      const targetRoll =
-        -this.physics.edgeAngle * 0.018 * speedNorm * (telemetry.airborne || onJump ? 0.10 : 1.0) * (1 - showcaseBlend);
-      this.camRollSmooth = THREE.MathUtils.lerp(this.camRollSmooth, targetRoll, Math.min(1, dt * 3.8));
-      this.camera.rotateZ(this.camRollSmooth+.009*follow*this.lateralLoad);
-
-      const targetFov =
-        54.0 +
-        speedNorm * 6.5 +
-        (telemetry.tucking ? 2.0 : 0) +
-        (telemetry.airborne ? 2.2 : 0) -
-        telemetry.ollieCharge * 2.2;
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, THREE.MathUtils.lerp(targetFov, 50, showcaseBlend), dt * 5);
-      this.camera.updateProjectionMatrix();
-    }
-    if (this.cameraMode !== 'first') {
-      this.cameraAnchor.copy(pos);
-      this.cameraAnchor.y += 1.18;
-      this.collisions.clipCamera(this.cameraAnchor,this.camera.position);
-      const eye=this.camera.position,anchor=this.cameraAnchor;
-      const dz=Math.hypot(eye.x-anchor.x,eye.z-anchor.z);
-      const required=this.crowd.cameraRise(eye,this.camera.near);
-      this.crowdClearance=Math.max(required,this.crowdClearance*Math.exp(-dt*5.8));
-      if(this.crowdClearance>.001&&dz>1.1){
-        const pitch=Math.atan2(eye.y-anchor.y,dz);
-        eye.y+=this.crowdClearance;
-        this.camera.rotateX(pitch-Math.atan2(eye.y-anchor.y,dz));
-      }
-    }
+    this.chase.update(this,this.camera,this.cameraMode,dt,this.elapsed,this.skiOrbitYaw,this.skiOrbitPitch,
+      this.wardrobeShowcaseSec,this.cameraMotion,this.selectedTrail?.id,this.mobilePerf);
   }
 
   private prepareView() {
@@ -2028,7 +1718,7 @@ export class SkiEngine {
     // while the ski chase camera still responds to mouse-drag orbit so shots can be framed.
     if (this.paused) {
       if (this.mode === 'ski' && this.lastTelemetry) {
-        this.updateSkiCamera(dt, this.lastTelemetry);
+        this.updateSkiCamera(dt);
       }
       this.applyPhotoCamera();
       this.prepareView();
@@ -2167,50 +1857,10 @@ export class SkiEngine {
       const telemetry = this.physics.step(dt, this.keys);
       this.lastTelemetry = telemetry;
 
-      // Update fluid spring-damper Steep athlete pose (align flush with 35° elevated in-run chute when ski-jumping!)
-      this.character.container.position.copy(this.physics.pos);
-      const chuteNormal=this.physics.getJumpInrunNormal();
-      const slopeN = chuteNormal ?? this.terrain.getNormal(this.physics.pos.x, this.physics.pos.z, undefined, 1.4);
-      this.character.update({
-        dt,
-        elapsed: this.elapsed,
-        speedMs: Math.hypot(this.physics.vel.x, this.physics.vel.z),
-        verticalVel: this.physics.vel.y,
-        slopeChangeRate: this.physics.lastSlopeChangeRate,
-        trafficYaw:this.crowd.glance(this.physics.pos,this.physics.headingRad),
-        edgeAngle: this.physics.edgeAngle,
-        steerInput:
-          Math.abs(this.keys.analogSteer ?? 0) > 0.02
-            ? (this.keys.analogSteer ?? 0)
-            : (this.keys.left ? 1 : 0) - (this.keys.right ? 1 : 0),
-        tucking: telemetry.tucking,
-        braking: telemetry.brakingIntensity,
-        ollieCharge: this.physics.ollieCharge,
-        technique: this.physics.technique,
-        airborne: this.physics.airborne,
-        airHeight: this.physics.airHeight,
-        airTime: telemetry.airTimeSec,
-        airFlipPitch: this.physics.airFlipPitch,
-        airSpinYaw: this.physics.airSpinYaw,
-        grabbing: this.physics.grabbing,
-        grabVariant: this.physics.grabVariant,
-        grinding: this.physics.grinding,
-        butter: this.physics.butter,
-        buttering: this.physics.buttering,
-        butterSpinYaw: this.physics.butterSpinYaw,
-        butterVariant: this.physics.butterVariant,
-        butterProgress: this.physics.butterProgress,
-        butterDir: this.physics.butterDir,
-        wipedOut: this.physics.wipedOut,
-        wipeoutTime: this.physics.wipeoutTime,
-        landingImpact: this.physics.landingImpact,
-        powderDepth: this.physics.powderDepth,
-        slopeNormal: slopeN,
-        ground: chuteNormal ? undefined : this.terrain,
-        headingRad: this.physics.headingRad,
-        preferredStance: this.physics.preferredStance,
-        ridingSwitch: this.physics.ridingSwitch,
-      });
+      const frame = this.physics.render;
+      this.character.container.position.copy(frame.pos);
+      this.character.update(frame.pose(this.physics,this.terrain,this.keys,telemetry,dt,this.elapsed,
+        this.crowd.glance(frame.pos,frame.heading)));
 
       // Tight 64m 4K Shadow Cascade -> ultra-crisp 3cm shadows on poles, skis, pines, kickers & B-nets!
       // On mobile, update sun shadow matrix ONLY on the exact frame ShadowMap renders (zero 30Hz matrix/map desync!)
@@ -2220,7 +1870,7 @@ export class SkiEngine {
       } else if (updateMobileShadowThisFrame) {
         this.atmosphere.focusShadowOn(this.physics.pos, 48, true);
       }
-      this.updateSkiCamera(dt, telemetry);
+      this.updateSkiCamera(dt);
 
       // Dynamic Night Skiing Stadium Floodlight tracking rider on-piste (dims dramatically when entering dark backcountry!)
       const stadiumOn = THREE.MathUtils.smoothstep(this.atmosphere.nightFactor, 0.48, 0.95);
@@ -2245,9 +1895,9 @@ export class SkiEngine {
       this.vfx.update(
         dt,
         this.camera.position,
-        this.physics.pos,
+        frame.pos,
         this.physics.vel,
-        this.physics.headingRad,
+        frame.heading,
         this.character.contact.edge,
         telemetry.brakingIntensity + extraSpray,
         telemetry.airborne || telemetry.grinding,
@@ -2290,7 +1940,7 @@ export class SkiEngine {
       const uiEmitInterval = this.mobilePerf ? 0.1 : 0.05;
       if (this.uiEmitAcc > uiEmitInterval) {
         this.uiEmitAcc = 0;
-        this.callbacks.onTelemetry(telemetry);
+        this.callbacks.onTelemetry({ ...telemetry });
         if (chStatus) this.callbacks.onChallengeUpdate?.(chStatus);
         // Check proximity to ALL 15 Jiangjunshan lift base stations -> show interactive "坐缆车 [G]" button!
         const nearby = this.findNearbyLift(this.physics.pos.x, this.physics.pos.z);

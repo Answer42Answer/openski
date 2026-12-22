@@ -95,7 +95,7 @@ export class PressPose {
   }
 
   placeBoard(rig: Legs, l: THREE.Vector3, r: THREE.Vector3, slide: number,
-             tail: boolean, tripod: boolean, duck: number) {
+             tail: boolean, tripod: boolean, duck: number, hipAngle = 0, balance = 0, bank = 0) {
     const {left,right} = this.bindings;
     const body = rig.bodyYawGroup.position;
     this.a.subVectors(left,l);
@@ -104,8 +104,11 @@ export class PressPose {
     const w = this.upperBody;
     const hip = this.joint.setFromMatrixPosition(rig.bones.Hips.matrixWorld)
       .applyMatrix4(this.inverse.copy(rig.stanceGroup.matrixWorld).invert());
-    body.z = THREE.MathUtils.lerp(body.z-slide, (tail ? .244 : -.244)-hip.z, w);
-    body.y -= .058*w + .047*this.absorb;
+    body.z = THREE.MathUtils.lerp(body.z-slide, (tail ? .302 : -.302)-hip.z, w);
+    body.y -= .099*w + .047*this.absorb;
+    // The base centre rides above the supporting edge when rolled.
+    body.x = THREE.MathUtils.lerp(body.x, (body.y+hip.y-.032)*Math.tan(hipAngle)-hip.x
+      + .112*Math.sin(bank), balance*(1-w));
     if (tripod) {
       body.x = THREE.MathUtils.lerp(body.x, -.052-hip.x, w);
       body.y = THREE.MathUtils.lerp(body.y, .568-hip.y, w);
@@ -123,6 +126,19 @@ export class PressPose {
     this.ik.place(LeftArm,LeftForeArm,LeftHand,rig.stanceGroup,delta.x,delta.y,delta.z);
   }
 
+  // Share the press reach limits and boot lock with an edged pair of skis.
+  carveSkis(rig: Legs, l: THREE.Vector3, r: THREE.Vector3, roll: number, angle: number, weight: number) {
+    const hip = this.joint.setFromMatrixPosition(rig.bones.Hips.matrixWorld)
+      .applyMatrix4(this.inverse.copy(rig.stanceGroup.matrixWorld).invert());
+    const midY = (l.y+r.y)*.5;
+    const spread = .163 + .032*Math.abs(Math.sin(roll));
+    const x = spread*Math.cos(roll), y = spread*Math.sin(roll);
+    this.a.set(-x-l.x,midY-y-l.y,0).multiplyScalar(weight);
+    this.b.set(x-r.x,midY+y-r.y,0).multiplyScalar(weight);
+    rig.bodyYawGroup.position.x = ((hip.y-midY)*Math.tan(angle)-hip.x-.046*Math.sin(roll))*weight;
+    this.solve(rig,0);
+  }
+
   placeSkis(rig: Legs, l: THREE.Vector3, r: THREE.Vector3, tail: boolean, scissor: boolean, dir: number) {
     const w = this.upperBody;
     const midZ = (l.z + r.z)*.5;
@@ -132,7 +148,7 @@ export class PressPose {
     this.a.set(0, (midY-l.y)*level, (midZ-l.z+stagger)*w);
     this.b.set(0, (midY-r.y)*level, (midZ-r.z-stagger)*w);
     const shift = rig.bodyYawGroup.position;
-    shift.x = (scissor ? -.122 : -.094)*w*dir;
+    shift.x = (scissor ? -.138 : -.124)*w*dir;
     shift.y = -.071*w - .047*this.absorb;
     shift.z = (scissor ? -.25 : tail ? .114 : -.152)*w;
     this.solve(rig,0);

@@ -1,3 +1,4 @@
+import {verifyCarve} from './verify_carve.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import * as THREE from 'three';
@@ -148,19 +149,10 @@ export async function verifyButter(load) {
     let neutral,prevAxis;
     for (let i=-hz;i<2*hz;i++) {
       if(i===0)p.vel.set(0,0,-26/3.6);
-      const tel=p.step(dt,{trick:i>=0&&i<hold*hz,jump:false,tuck:false,brake:false,left:false,right:false});
-      rider.container.position.copy(p.pos);
-      rider.update({
-        dt,elapsed:i*dt,ground,speedMs:Math.hypot(p.vel.x,p.vel.z),verticalVel:p.vel.y,
-        slopeChangeRate:p.lastSlopeChangeRate,edgeAngle:p.edgeAngle,steerInput:0,
-        tucking:tel.tucking,braking:tel.brakingIntensity,ollieCharge:p.ollieCharge,technique:p.technique,
-        airborne:p.airborne,airHeight:p.airHeight,airTime:p.airTime,airFlipPitch:p.airFlipPitch,
-        airSpinYaw:p.airSpinYaw,grabbing:p.grabbing,grabVariant:p.grabVariant,grinding:p.grinding,
-        butter:p.butter,buttering:p.buttering,butterSpinYaw:p.butterSpinYaw,butterVariant:p.butterVariant,
-        butterProgress:p.butterProgress,butterDir:p.butterDir,wipedOut:p.wipedOut,wipeoutTime:p.wipeoutTime,
-        landingImpact:p.landingImpact,powderDepth:p.powderDepth,slopeNormal:new THREE.Vector3(0,1,0),
-        headingRad:p.headingRad,preferredStance:p.preferredStance,ridingSwitch:p.ridingSwitch,
-      });
+      const keys={trick:i>=0&&i<hold*hz,jump:false,tuck:false,brake:false,left:false,right:false};
+      const tel=p.step(dt,keys);
+      rider.container.position.copy(p.render.pos);
+      rider.update(p.render.pose(p,ground,keys,tel,dt,i*dt,0));
       if(i < -1)continue;
       checkBoots(rider,rider.exposureRig,ski);
       const points=rider.sampleDeck();
@@ -181,6 +173,21 @@ export async function verifyButter(load) {
         if (u===1)peak=Math.max(peak,q.y);
         if (p.buttering>=.5&&!tel.airborne&&u<=1/3)assert.ok(Math.abs(q.y)<.03,'loaded third');
         if (finish)assert.ok(Math.abs(q.y-neutral[j].y)<.02,'release');
+      }
+      if(!ski && (variant===1||variant===3) && (i===-1||p.butter.pivot>.99)) {
+        const rig=rider.exposureRig;
+        const at=name=>rig.stanceGroup.worldToLocal(rig.bones[name].getWorldPosition(new THREE.Vector3()));
+        const drop=side=>at(side+'Arm').y-at(side+'Hand').y;
+        if(i===-1)assert.ok(Math.min(drop('Left'),drop('Right'))>.34,'relaxed hands');
+        else {
+          const direction=variant===1?1:-1;
+          assert.ok(direction*at('Hips').z>.26 && direction*at('Spine2').z>.23,'loaded binding');
+          assert.ok(Math.abs(drop('Left')-drop('Right'))>.14,'asymmetric press');
+          for(const side of ['Left','Right']){
+            const elbow=at(side+'ForeArm');
+            assert.ok(elbow.clone().sub(at(side+'Arm')).angleTo(at(side+'Hand').sub(elbow))>.48,'bent elbow');
+          }
+        }
       }
       if (p.buttering===1 && variant!==3) {
         const rig=rider.exposureRig;
@@ -228,6 +235,7 @@ export async function verifyButter(load) {
     }
     simulate(style,variant,60,.6,1);
   }
+  await verifyCarve(load,rider,checkBoots);
   rider.dispose();
   console.log("Deck flex, bindings and flatland tricks passed at 30, 60 and 120 Hz");
 }

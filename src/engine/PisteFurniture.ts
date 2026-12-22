@@ -4,12 +4,11 @@ import type { LiftData, TrailData } from '../types';
 import { DIFFICULTY_INFO } from '../types';
 import type { CollisionWorld } from './CollisionWorld';
 import type {
-  EdgePolePlacement,
   MapBoardPlacement,
-  NetSection,
   ResortFacilityPlan,
   StartArchPlacement,
 } from './FacilityRules';
+import { buildSafetyNets } from './NetRenderer';
 import { modelParts } from './SceneDetail';
 import { StaticVisibility } from './StaticVisibility';
 import type { TerrainField } from './TerrainField';
@@ -26,79 +25,6 @@ export interface PisteFurnitureContext {
   lifts: LiftData[];
   litByLabel?: string;
   mobilePerf: boolean;
-}
-
-/**
- * Procedural 2 m alpine B-net texture (~60 mm diamond mesh, reinforced top/bottom binding cords,
- * and windblown powder dusting along the snow-contact toe).
- */
-function createSafetyNetTexture(colorHex: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 768;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = colorHex;
-  ctx.globalAlpha = 0.022;
-  ctx.fillRect(0, 8, c.width, c.height - 8);
-
-  const knot = (i: number, j: number): [number, number] => {
-    const phase = (i * Math.PI) / 32;
-    const tension = Math.sin(j * 0.13);
-    return [
-      i * 12 + 2.8 * Math.sin(3 * phase + 0.22 * j) + tension * 2.3 * Math.sin(11 * phase - j),
-      8 + 10.2 * j + tension * (3.1 * Math.sin(phase * 6 + 0.41 * j) + 1.7 * Math.cos(phase * 13 - j * 0.32)),
-    ];
-  };
-
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  for (const sign of [1, -1]) {
-    for (let i = -26; i < 92; i += 2) {
-      ctx.beginPath();
-      for (let j = 0; j < 25; j++) {
-        const [x, y] = knot(i + sign * j, j);
-        if (j === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-        ctx.globalAlpha = 0.9;
-        ctx.fillRect(x - 2.1, y - 2.2, 4.2, 4.4);
-      }
-      ctx.globalAlpha = sign === 1 ? 0.92 : 0.76;
-      ctx.strokeStyle = colorHex;
-      ctx.lineWidth = 2.25 + 0.28 * Math.sin(i * 2.61);
-      ctx.stroke();
-    }
-  }
-
-  for (const y of [5, 241]) {
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = colorHex;
-    ctx.fillRect(0, y, 768, y === 5 ? 11 : 7);
-    ctx.fillStyle = '#1e242d';
-    ctx.globalAlpha = 0.55;
-    ctx.fillRect(0, y === 5 ? y : y + 4, 768, 3);
-    ctx.fillStyle = '#ffd598';
-    ctx.globalAlpha = 0.45;
-    ctx.fillRect(0, y + 2, 768, 1.5);
-  }
-
-  ctx.globalCompositeOperation = 'source-atop';
-  for (let i = 0; i < 768; i++) {
-    const phase = (i * Math.PI) / 384;
-    const drift = 22 + 11 * Math.cos(phase * 2) + 5 * Math.sin(phase * 9) + 3.5 * Math.cos(phase * 31);
-    const gradient = ctx.createLinearGradient(0, 256 - drift, 0, 256);
-    gradient.addColorStop(0, 'rgba(226,235,245,0)');
-    gradient.addColorStop(1, 'rgba(226,235,245,0.95)');
-    ctx.fillStyle = gradient;
-    ctx.globalAlpha = 1;
-    ctx.fillRect(i, 256 - drift, 1, drift);
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
 }
 
 function paintVertexColor(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
@@ -131,188 +57,36 @@ function setQuadAtlasUv(
 }
 
 /**
- * Builds all instanced and spatially-culled slope facilities in <= 10 draw calls:
- * - B-net sections (2 m high, 15–20 m sections overlapping 0.5 m, sagging top cord, snow-flush bottom, staggered 2nd row)
- * - Ø 34 mm 2.5 m polycarbonate B-net poles every 2 m on the hazard side + queue lane poles
- * - Ø 45 mm 2.0 m piste edge poles coloured by difficulty with European 80 cm (right) / 30 cm (left) orange bands
- * - Single signage atlas mesh: 200 m & junction trail-name discs, merge SLOW banners, base/summit trail map boards, and <= 1 start arch sign
- * - Single structural mesh: start arch frame, map board timber/roof stands, slow banner poles, queue ribbons, and tower crash pads
- * - Instanced snow guns and paired water/air hydrants along one side of snowmaking runs
+ * Builds all instanced and spatially-culled slope facilities within <= 14 draw calls:
+ * - Analytical anti-aliased A-net, B-net, and C-net ribbons + wind-packed snow foot berm + poles/posts (via `NetRenderer.ts`)
+ * - Unfenced piste edge marker poles (Ø 45 mm, 2.0 m above snow, European orange bands)
+ * - Single signage atlas mesh: net-mounted & pole-mounted trail discs, net-mounted & merge SLOW banners, map boards, and <= 1 start arch sign
+ * - Single structural & crash-pad mesh: start arch frame, map board stands, freestanding banner poles, lift pylon orange pads, and snow-gun orange pads
+ * - Instanced snow guns and paired orange-padded snowmaking hydrants
  */
 export function buildPisteFurniture(plan: ResortFacilityPlan, ctx: PisteFurnitureContext): number {
   let drawCalls = 0;
   const dummy = new THREE.Object3D();
 
   // ---------------------------------------------------------------------------
-  // 1. B-Net Ribbons (Orange & Alpine Blue) + Ø 34 mm 2.5 m Hazard-Side Poles
+  // 1. A-Net, B-Net, C-Net Ribbons + Snow Foot Berm + Leaning Poles & Heavy Posts (<= 5 draw calls)
   // ---------------------------------------------------------------------------
-  const orangeNetTex = createSafetyNetTexture('#e84518');
-  const blueNetTex = createSafetyNetTexture('#1e80e0');
-  const makeNetMat = (tex: THREE.CanvasTexture) =>
-    patchMaterialWithTerrainLight(
-      new THREE.MeshStandardMaterial({
-        map: tex,
-        transparent: true,
-        alphaTest: 0.105,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        forceSinglePass: true,
-        roughness: 0.65,
-      })
-    );
-  const orangeNetMat = makeNetMat(orangeNetTex);
-  const blueNetMat = makeNetMat(blueNetTex);
-
-  const orangeBuf = { pos: [] as number[], uv: [] as number[], idx: [] as number[], vertCount: 0 };
-  const blueBuf = { pos: [] as number[], uv: [] as number[], idx: [] as number[], vertCount: 0 };
-  const netPoleTransforms: { x: number; y: number; z: number; color: THREE.Color }[] = [];
-
-  const colorOrangePole = new THREE.Color(0xe84518);
-  const colorBluePole = new THREE.Color(0x1e80e0);
-  const colorTensionEnd = new THREE.Color(0x1d232c);
-  const subdivisions = ctx.mobilePerf ? 2 : 5;
-
-  const appendNetSection = (sec: NetSection, isBlue: boolean) => {
-    const pts = sec.points;
-    if (pts.length < 2) return;
-    const buf = isBlue ? blueBuf : orangeBuf;
-    const poleTint = isBlue ? colorBluePole : colorOrangePole;
-    const totalSecLen = Math.max(2.0, sec.length);
-    let accDist = 0;
-
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const isEnd = i === 0 || i === pts.length - 1;
-      netPoleTransforms.push({
-        x: p.poleX,
-        y: p.poleY,
-        z: p.poleZ,
-        color: isEnd ? colorTensionEnd : poleTint,
-      });
-    }
-
-    for (let i = 1; i < pts.length; i++) {
-      const p = pts[i - 1];
-      const q = pts[i];
-      const dx = q.x - p.x;
-      const dz = q.z - p.z;
-      const segLen = Math.max(0.05, Math.hypot(dx, dz));
-
-      for (let j = i === 1 ? 0 : 1; j <= subdivisions; j++) {
-        const f = j / subdivisions;
-        const localBayBow = 4 * f * (1 - f); // Sag between 2 m poles (~6.5 cm)
-        const secProgress = THREE.MathUtils.clamp((accDist + segLen * f) / totalSecLen, 0, 1);
-        const macroSecBow = 4 * secProgress * (1 - secProgress); // Macro section catenary sag (~9 cm)
-
-        const x = p.x + dx * f;
-        const z = p.z + dz * f;
-        const groundY = ctx.terrain.getBaseHeight(x, z);
-
-        // Bottom edge touches snow continuously; top cord stands 2.0 m high at poles and sags between supports
-        const bottomY = groundY - 0.014 + localBayBow * 0.016;
-        const sag = localBayBow * (0.068 + 0.016 * Math.sin(x * 0.9 + z * 0.5)) + macroSecBow * 0.088;
-        const topY = groundY + 1.99 - sag;
-        const windDrift = (localBayBow * 0.032 + macroSecBow * 0.045) * Math.sin(x * 0.43 + z * 0.37);
-
-        const u = (accDist + segLen * f) / 4.2;
-        const vIdx = buf.vertCount;
-        buf.pos.push(x, bottomY, z, x + p.hx * windDrift, topY, z + p.hz * windDrift);
-        buf.uv.push(u, 0, u + 0.014 * localBayBow, 1);
-        if (j > 0 || i > 1) {
-          buf.idx.push(vIdx - 2, vIdx, vIdx - 1, vIdx - 1, vIdx, vIdx + 1);
-        }
-        buf.vertCount += 2;
-      }
-
-      accDist += segLen;
-      ctx.collisions.addFenceSegment(p.x, p.z, q.x, q.z);
-    }
-  };
-
-  for (const net of plan.nets) {
-    const isBlue = net.color === 'blue';
-    for (const sec of net.sections) appendNetSection(sec, isBlue);
-    for (const sec2 of net.secondRow) appendNetSection(sec2, isBlue);
-  }
-
-  // Queue corral posts also share the Ø 34 mm polycarbonate pole batch
-  for (const ql of plan.queueLanes) {
-    const qColor = ql.color === 'orange' ? colorOrangePole : colorBluePole;
-    for (const line of ql.barriers) {
-      for (let i = 0; i < line.length; i++) {
-        netPoleTransforms.push({ x: line[i].x, y: line[i].y, z: line[i].z, color: qColor });
-        if (i > 0) {
-          ctx.collisions.addFenceSegment(line[i - 1].x, line[i - 1].z, line[i].x, line[i].z);
-        }
-      }
-    }
-  }
-
-  for (const [buf, mat] of [
-    [orangeBuf, orangeNetMat],
-    [blueBuf, blueNetMat],
-  ] as const) {
-    if (buf.vertCount === 0) continue;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(buf.pos, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uv, 2));
-    geo.setIndex(buf.idx);
-    geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = !ctx.mobilePerf;
-    if (!ctx.mobilePerf) {
-      mesh.customDepthMaterial = new THREE.MeshDepthMaterial({
-        depthPacking: THREE.RGBADepthPacking,
-        map: mat.map,
-        alphaTest: 0.64,
-        side: THREE.DoubleSide,
-      });
-    }
-    mesh.receiveShadow = !ctx.mobilePerf;
-    mesh.userData.noAO = true;
-    ctx.staticBatches.push(new StaticVisibility(mesh, 126, ctx.mobilePerf ? 560 : 880));
-    ctx.group.add(mesh);
-    drawCalls++;
-  }
-
-  // 2.5 m polycarbonate poles Ø 34 mm (0.45 m buried in snow, 2.05 m above snow)
-  if (netPoleTransforms.length > 0) {
-    const bPoleGeo = new THREE.CylinderGeometry(0.017, 0.0175, 2.5, 6);
-    bPoleGeo.translate(0, 0.8, 0); // [-0.45 m, +2.05 m]
-    const bPoleMat = patchMaterialWithTerrainLight(
-      new THREE.MeshStandardMaterial({ roughness: 0.34, metalness: 0.14 })
-    );
-    const inst = new THREE.InstancedMesh(bPoleGeo, bPoleMat, netPoleTransforms.length);
-    inst.castShadow = !ctx.mobilePerf;
-    inst.receiveShadow = !ctx.mobilePerf;
-    for (let i = 0; i < netPoleTransforms.length; i++) {
-      const p = netPoleTransforms[i];
-      dummy.position.set(p.x, p.y, p.z);
-      dummy.rotation.set(0.012 * Math.sin(i * 19.7), 0, 0.016 * Math.cos(i * 11.3));
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
-      inst.setColorAt(i, p.color);
-    }
-    inst.instanceMatrix.needsUpdate = true;
-    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    ctx.staticBatches.push(new StaticVisibility(inst, 96, ctx.mobilePerf ? 340 : 540));
-    ctx.group.add(inst);
-    drawCalls++;
-  }
+  drawCalls += buildSafetyNets(plan, {
+    group: ctx.group,
+    staticBatches: ctx.staticBatches,
+    terrain: ctx.terrain,
+    collisions: ctx.collisions,
+    mobilePerf: ctx.mobilePerf,
+  });
 
   // ---------------------------------------------------------------------------
-  // 2. Piste Edge Marker Poles (Ø 45 mm <= 50 mm, 2.0 m above snow, difficulty colour
-  //    + European orange band: 80 cm on right side, 30 cm on left side)
+  // 2. Unfenced Piste Edge Marker Poles (Ø 45 mm, 2.0 m above snow, difficulty colour + orange bands)
   // ---------------------------------------------------------------------------
   if (plan.edgePoles.length > 0) {
     const edgeGeo = new THREE.CylinderGeometry(0.022, 0.023, 2.3, 6);
     edgeGeo.translate(0, 0.85, 0); // [-0.30 m buried, +2.00 m above snow]
     const edgeMat = new THREE.MeshStandardMaterial({ roughness: 0.36, metalness: 0.08 });
     edgeMat.onBeforeCompile = (shader) => {
-      // Encode side (+1 right => rotation 0 => m[0].x > 0 => 80 cm orange band [1.20..2.00 m];
-      // -1 left => rotation PI => m[0].x < 0 => 30 cm orange band [1.70..2.00 m]).
-      // Stored inside instanceMatrix so StaticVisibility repacking preserves side automatically!
       const decl = 'varying float vPoleY;\nvarying float vBandStart;\n';
       shader.vertexShader =
         decl +
@@ -352,43 +126,38 @@ export function buildPisteFurniture(plan: ResortFacilityPlan, ctx: PisteFurnitur
     }
     eInst.instanceMatrix.needsUpdate = true;
     if (eInst.instanceColor) eInst.instanceColor.needsUpdate = true;
-    ctx.staticBatches.push(new StaticVisibility(eInst, 96, ctx.mobilePerf ? 280 : 460));
+    ctx.staticBatches.push(new StaticVisibility(eInst, 96, ctx.mobilePerf ? 260 : 440));
     ctx.group.add(eInst);
     drawCalls++;
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Unified Resort Signage Atlas + Unified Structural Frames & Crash Pads
+  // 3. Unified Resort Signage Atlas + Unified Structural Frames & Orange Safety Pads (<= 2 draw calls)
   // ---------------------------------------------------------------------------
   const signPanels: THREE.BufferGeometry[] = [];
   const structParts: THREE.BufferGeometry[] = [];
 
-  const atlasMesh = buildSignageAndStructures(
-    plan,
-    ctx,
-    signPanels,
-    structParts
-  );
+  const atlasMesh = buildSignageAndStructures(plan, ctx, signPanels, structParts);
   if (atlasMesh) {
-    ctx.staticBatches.push(new StaticVisibility(atlasMesh, 112, ctx.mobilePerf ? 440 : 760));
+    ctx.staticBatches.push(new StaticVisibility(atlasMesh, 112, ctx.mobilePerf ? 420 : 720));
     ctx.group.add(atlasMesh);
     drawCalls++;
   }
 
   if (structParts.length > 0) {
     const structMat = patchMaterialWithTerrainLight(
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.24 })
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.54, metalness: 0.22 })
     );
     const structMesh = new THREE.Mesh(mergeGeometries(structParts, false), structMat);
     structMesh.castShadow = !ctx.mobilePerf;
     structMesh.receiveShadow = true;
-    ctx.staticBatches.push(new StaticVisibility(structMesh, 120, ctx.mobilePerf ? 460 : 780));
+    ctx.staticBatches.push(new StaticVisibility(structMesh, 120, ctx.mobilePerf ? 440 : 760));
     ctx.group.add(structMesh);
     drawCalls++;
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Snowmaking Guns & Paired Hydrants Along One Consistent Side
+  // 4. Snowmaking Guns + Orange-Padded Hydrants (3 cannon prims + 1 hydrant draw call = 4 draw calls)
   // ---------------------------------------------------------------------------
   if (plan.snowGuns.length > 0) {
     const cannonPrimitives = modelParts(ctx.cannonScene);
@@ -409,7 +178,7 @@ export function buildPisteFurniture(plan: ResortFacilityPlan, ctx: PisteFurnitur
       dummy.scale.setScalar(1.0);
       dummy.updateMatrix();
       hydrantMatrices.push(dummy.matrix.clone());
-      ctx.collisions.addCircle(sg.hydrantX, sg.hydrantZ, 0.32, 'cannon');
+      ctx.collisions.addCircle(sg.hydrantX, sg.hydrantZ, 0.36, 'cannon');
     }
 
     for (const prim of cannonPrimitives) {
@@ -419,29 +188,37 @@ export function buildPisteFurniture(plan: ResortFacilityPlan, ctx: PisteFurnitur
       inst.castShadow = !ctx.mobilePerf;
       for (let i = 0; i < cannonMatrices.length; i++) inst.setMatrixAt(i, cannonMatrices[i]);
       inst.instanceMatrix.needsUpdate = true;
-      ctx.staticBatches.push(new StaticVisibility(inst, 108, ctx.mobilePerf ? 520 : 1040));
+      ctx.staticBatches.push(new StaticVisibility(inst, 108, ctx.mobilePerf ? 500 : 980));
       ctx.group.add(inst);
       drawCalls++;
     }
 
-    // Insulated alpine snowmaking hydrant (blue padded riser sleeve + galvanized valve head + red wheel)
-    const hydrantGeo = mergeGeometries([
-      paintVertexColor(new THREE.CylinderGeometry(0.105, 0.115, 0.92, 8).translate(0, 0.42, 0), 0x1d6fd6),
-      paintVertexColor(new THREE.CylinderGeometry(0.048, 0.048, 0.38, 6).translate(0, 1.04, 0), 0x94a3b8),
-      paintVertexColor(
-        new THREE.CylinderGeometry(0.036, 0.036, 0.24, 6).rotateX(Math.PI * 0.38).translate(0, 1.1, 0.1),
-        0xcbd5e1
-      ),
-      paintVertexColor(new THREE.CylinderGeometry(0.095, 0.095, 0.028, 8).translate(0, 1.24, 0), 0xdc2626),
-    ]);
+    // Snowmaking hydrant fitted with a vivid safety-orange cylindrical foam crash pad, black straps & silver reflective band
+    const padHydrant = plan.fencingProfile.pads.hydrant;
+    const hydrantParts: THREE.BufferGeometry[] = padHydrant
+      ? [
+          paintVertexColor(new THREE.CylinderGeometry(0.22, 0.24, 1.32, 8).translate(0, 0.62, 0), 0xf05212),
+          paintVertexColor(new THREE.CylinderGeometry(0.238, 0.238, 0.06, 8).translate(0, 0.36, 0), 0x18181b),
+          paintVertexColor(new THREE.CylinderGeometry(0.232, 0.232, 0.06, 8).translate(0, 1.06, 0), 0x18181b),
+          paintVertexColor(new THREE.CylinderGeometry(0.234, 0.234, 0.08, 8).translate(0, 0.86, 0), 0xe2e8f0),
+          paintVertexColor(new THREE.CylinderGeometry(0.052, 0.052, 0.28, 6).translate(0, 1.38, 0), 0x94a3b8),
+          paintVertexColor(new THREE.CylinderGeometry(0.095, 0.095, 0.03, 8).translate(0, 1.52, 0), 0xdc2626),
+        ]
+      : [
+          paintVertexColor(new THREE.CylinderGeometry(0.105, 0.115, 0.92, 8).translate(0, 0.42, 0), 0x1d6fd6),
+          paintVertexColor(new THREE.CylinderGeometry(0.048, 0.048, 0.38, 6).translate(0, 1.04, 0), 0x94a3b8),
+          paintVertexColor(new THREE.CylinderGeometry(0.095, 0.095, 0.028, 8).translate(0, 1.24, 0), 0xdc2626),
+        ];
+
+    const hydrantGeo = mergeGeometries(hydrantParts);
     const hydrantMat = patchMaterialWithTerrainLight(
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.32 })
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56, metalness: 0.14 })
     );
     const hInst = new THREE.InstancedMesh(hydrantGeo, hydrantMat, hydrantMatrices.length);
     hInst.castShadow = !ctx.mobilePerf;
     for (let i = 0; i < hydrantMatrices.length; i++) hInst.setMatrixAt(i, hydrantMatrices[i]);
     hInst.instanceMatrix.needsUpdate = true;
-    ctx.staticBatches.push(new StaticVisibility(hInst, 108, ctx.mobilePerf ? 340 : 620));
+    ctx.staticBatches.push(new StaticVisibility(hInst, 108, ctx.mobilePerf ? 340 : 600));
     ctx.group.add(hInst);
     drawCalls++;
   }
@@ -465,7 +242,6 @@ function buildSignageAndStructures(
   g.fillStyle = '#11151d';
   g.fillRect(0, 0, W, H);
 
-  // Canvas Y=0 is top (V=1 in Three.js flipY=true default)
   const uvRect = (px: number, py: number, pw: number, ph: number): [number, number, number, number] => [
     (px + 2) / W,
     1 - (py + ph - 2) / H,
@@ -473,11 +249,33 @@ function buildSignageAndStructures(
     1 - (py + 2) / H,
   ];
 
-  // 1) Top Half Left (0..1024, 0..384): Up to 24 Trail-Name / Number Discs (128x128 each -> 8x3 grid)
+  // 1) Top Half Left (0..1024, 0..384): Up to 24 Trail-Name / Number Discs (shared by net-mounted & pole-mounted discs!)
+  const allDiscs = [
+    ...plan.netDiscs.map((d) => ({
+      difficulty: d.difficulty,
+      discLabel: d.discLabel,
+      x: d.x,
+      y: d.y,
+      z: d.z,
+      yaw: d.yaw,
+      attachedToNet: true,
+    })),
+    ...plan.edgePoles
+      .filter((p) => Boolean(p.discLabel))
+      .map((p) => ({
+        difficulty: p.difficulty,
+        discLabel: p.discLabel!,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        yaw: p.yaw,
+        attachedToNet: false,
+      })),
+  ];
+
   const discSlot = new Map<string, [number, number, number, number]>();
-  const discPoles: EdgePolePlacement[] = plan.edgePoles.filter((p) => Boolean(p.discLabel));
   let nextSlot = 0;
-  for (const dp of discPoles) {
+  for (const dp of allDiscs) {
     const key = `${dp.difficulty}:${dp.discLabel}`;
     if (discSlot.has(key) || nextSlot >= 24) continue;
     const col = nextSlot % 8;
@@ -495,7 +293,7 @@ function buildSignageAndStructures(
     g.arc(x0 + cell * 0.5, y0 + cell * 0.5, cell * 0.42, 0, Math.PI * 2);
     g.stroke();
     g.fillStyle = '#ffffff';
-    const label = dp.discLabel!;
+    const label = dp.discLabel;
     const fontPx = Math.round((label.length <= 2 ? 48 : label.length === 3 ? 38 : 30) * scale);
     g.font = `900 ${fontPx}px system-ui, "PingFang SC", sans-serif`;
     g.textAlign = 'center';
@@ -506,7 +304,7 @@ function buildSignageAndStructures(
     nextSlot++;
   }
 
-  // 2) Top Half Right (1024..1536, 0..384): Merge SLOW Banner
+  // 2) Top Half Right (1024..1536, 0..384): SLOW Banner (fixed to nets & merges)
   {
     const sx = 1024 * scale;
     const sy = 0;
@@ -533,7 +331,7 @@ function buildSignageAndStructures(
     g.font = `900 ${Math.round(74 * scale)}px system-ui`;
     g.fillText('SLOW', sx + sw * 0.5, sy + 224 * scale);
     g.font = `bold ${Math.round(42 * scale)}px system-ui, "PingFang SC", sans-serif`;
-    g.fillText('雪道合流 · 减速慢行', sx + sw * 0.5, sy + 302 * scale);
+    g.fillText('注意安全 · 减速慢行', sx + sw * 0.5, sy + 302 * scale);
   }
   const slowUv = uvRect(1024 * scale, 0, 512 * scale, 384 * scale);
 
@@ -603,7 +401,6 @@ function buildSignageAndStructures(
       const mw = 512 * scale;
       const mh = 384 * scale;
 
-      // Crisp snowy alpine map background + dark header banner
       g.fillStyle = '#e6eff8';
       g.fillRect(mx, my, mw, mh);
       g.fillStyle = '#132030';
@@ -623,7 +420,6 @@ function buildSignageAndStructures(
       const toMapX = (wx: number) => mx + pad + ((wx - minX) / spanX) * plotW;
       const toMapY = (wz: number) => my + 82 * scale + ((wz - minZ) / spanZ) * plotH;
 
-      // Draw lift lines (dashed dark slate)
       g.save();
       g.setLineDash([6 * scale, 4 * scale]);
       g.strokeStyle = '#475569';
@@ -639,7 +435,6 @@ function buildSignageAndStructures(
       }
       g.restore();
 
-      // Draw trail network coloured by difficulty
       g.lineCap = 'round';
       for (const tr of ctx.trails) {
         if (tr.points.length < 2) continue;
@@ -657,7 +452,6 @@ function buildSignageAndStructures(
         g.stroke();
       }
 
-      // Red "YOU ARE HERE" locator marker
       const hx = THREE.MathUtils.clamp(toMapX(mb.x), mx + pad, mx + mw - pad);
       const hy = THREE.MathUtils.clamp(toMapY(mb.z), my + 84 * scale, my + mh - pad);
       g.fillStyle = '#dc2626';
@@ -676,34 +470,44 @@ function buildSignageAndStructures(
   const m4 = new THREE.Matrix4();
   const rotY = new THREE.Matrix4();
 
-  // A) Trail-name / number discs mounted on edge poles at y = 1.56 m
-  const baseDiscFront = new THREE.CircleGeometry(0.17, 10);
-  const baseDiscBack = new THREE.CircleGeometry(0.17, 10).rotateY(Math.PI);
-  for (const dp of discPoles) {
+  // A) Trail-name / number discs fixed to B-nets (at y = 1.62 m) and unfenced edge poles (at y = 1.56 m)
+  const baseDiscFront = new THREE.CircleGeometry(0.18, 10);
+  const baseDiscBack = new THREE.CircleGeometry(0.18, 10).rotateY(Math.PI);
+  for (const dp of allDiscs) {
     const uv = discSlot.get(`${dp.difficulty}:${dp.discLabel}`);
     if (!uv) continue;
+    const mountY = dp.attachedToNet ? 1.64 : 1.56;
     rotY.makeRotationY(dp.yaw);
-    m4.copy(rotY).setPosition(dp.x, dp.y + 1.56, dp.z);
+    m4.copy(rotY).setPosition(dp.x, dp.y + mountY, dp.z);
     signPanels.push(
       setQuadAtlasUv(baseDiscFront.clone(), uv[0], uv[1], uv[2], uv[3]).applyMatrix4(m4),
       setQuadAtlasUv(baseDiscBack.clone(), uv[0], uv[1], uv[2], uv[3]).applyMatrix4(m4)
     );
+    if (dp.attachedToNet) {
+      // Compact dark mounting clamp collar fixing the trail disc onto the B-net pole
+      structParts.push(
+        paintVertexColor(new THREE.BoxGeometry(0.06, 0.08, 0.07).translate(0, 0, -0.025).applyMatrix4(m4), 0x1e2530)
+      );
+    }
   }
 
-  // B) Slow banners at merges + twin flexible side poles
+  // B) SLOW banners fixed directly to B-net bays (no extra legs!) or freestanding twin poles on unfenced merges
   for (const sb of plan.slowBanners) {
     rotY.makeRotationY(sb.yaw);
     m4.copy(rotY).setPosition(sb.x, sb.y, sb.z);
+    const w = sb.attachedToNet ? (sb.spanWidth ?? 1.48) : 1.38;
+    const h = sb.attachedToNet ? 0.86 : 0.92;
+    const cy = sb.attachedToNet ? 1.46 : 1.56;
 
     const front = setQuadAtlasUv(
-      new THREE.PlaneGeometry(1.38, 0.92).translate(0, 1.56, 0.015),
+      new THREE.PlaneGeometry(w, h).translate(0, cy, 0.015),
       slowUv[0],
       slowUv[1],
       slowUv[2],
       slowUv[3]
     ).applyMatrix4(m4);
     const back = setQuadAtlasUv(
-      new THREE.PlaneGeometry(1.38, 0.92).rotateY(Math.PI).translate(0, 1.56, -0.015),
+      new THREE.PlaneGeometry(w, h).rotateY(Math.PI).translate(0, cy, -0.015),
       slowUv[0],
       slowUv[1],
       slowUv[2],
@@ -711,13 +515,22 @@ function buildSignageAndStructures(
     ).applyMatrix4(m4);
     signPanels.push(front, back);
 
-    for (const px of [-0.73, 0.73]) {
-      structParts.push(
-        paintVertexColor(
-          new THREE.CylinderGeometry(0.022, 0.025, 2.35, 6).translate(px, 1.08, 0).applyMatrix4(m4),
-          0x1e2530
-        )
-      );
+    if (sb.attachedToNet) {
+      // Top & bottom dark tie-bar battens clamping the SLOW banner directly to the B-net mesh & poles
+      for (const ty of [cy + h * 0.5 + 0.02, cy - h * 0.5 - 0.02]) {
+        structParts.push(
+          paintVertexColor(new THREE.BoxGeometry(w + 0.08, 0.035, 0.035).translate(0, ty, 0).applyMatrix4(m4), 0x1a2029)
+        );
+      }
+    } else {
+      for (const px of [-0.73, 0.73]) {
+        structParts.push(
+          paintVertexColor(
+            new THREE.CylinderGeometry(0.022, 0.025, 2.35, 6).translate(px, 1.08, 0).applyMatrix4(m4),
+            0x1e2530
+          )
+        );
+      }
     }
   }
 
@@ -739,7 +552,6 @@ function buildSignageAndStructures(
       ).applyMatrix4(m4)
     );
 
-    // Twin timber/steel posts, backing cabinet, and pitched snow-capped rooflet
     structParts.push(
       paintVertexColor(new THREE.BoxGeometry(2.14, 1.32, 0.1).translate(0, 1.48, 0).applyMatrix4(m4), 0x2c221e),
       paintVertexColor(new THREE.CylinderGeometry(0.065, 0.07, 2.35, 6).translate(-1.02, 1.05, 0).applyMatrix4(m4), 0x262c36),
@@ -787,7 +599,6 @@ function buildSignageAndStructures(
         ).applyMatrix4(m4)
       );
     } else {
-      // Shoulder-mounted twin-column cantilevered portal (zero pillars inside run)
       const p0 = sa.pillars[0];
       const p1 = sa.pillars[1];
       const dx = p0.x - p1.x;
@@ -825,33 +636,31 @@ function buildSignageAndStructures(
     }
   }
 
-  // E) Lift queue lane corral divider ribbons
-  for (const ql of plan.queueLanes) {
-    const hex = ql.color === 'orange' ? 0xe84518 : 0x1e80e0;
-    for (const line of ql.barriers) {
-      for (let i = 1; i < line.length; i++) {
-        const a = line[i - 1];
-        const b = line[i];
-        const len = Math.hypot(b.x - a.x, b.z - a.z);
-        if (len < 0.2) continue;
-        const yaw = Math.atan2(b.x - a.x, b.z - a.z);
-        const qm = new THREE.Matrix4()
-          .makeRotationY(yaw)
-          .setPosition((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 + 0.92, (a.z + b.z) * 0.5);
-        structParts.push(paintVertexColor(new THREE.BoxGeometry(0.03, 0.24, len).applyMatrix4(qm), hex));
-      }
-    }
-  }
-
-  // F) Tower crash pads (octagonal safety-orange vinyl foam mattresses with dark Velcro straps)
+  // E) Lift pylon orange foam crash pads (tall 2.88 m safety-orange vinyl pads with black straps & silver reflective band)
   for (const tp of plan.towerPads) {
     rotY.makeRotationY(tp.yaw);
     m4.copy(rotY).setPosition(tp.x, tp.y, tp.z);
     structParts.push(
-      paintVertexColor(new THREE.CylinderGeometry(1.03, 1.08, 2.24, 8).translate(0, 1.1, 0).applyMatrix4(m4), 0xea580c),
-      paintVertexColor(new THREE.CylinderGeometry(1.06, 1.06, 0.09, 8).translate(0, 0.52, 0).applyMatrix4(m4), 0x18181b),
-      paintVertexColor(new THREE.CylinderGeometry(1.05, 1.05, 0.09, 8).translate(0, 1.72, 0).applyMatrix4(m4), 0x18181b)
+      paintVertexColor(new THREE.CylinderGeometry(1.03, 1.09, 2.88, 8).translate(0, 1.42, 0).applyMatrix4(m4), 0xf05212),
+      paintVertexColor(new THREE.CylinderGeometry(1.07, 1.07, 0.09, 8).translate(0, 0.62, 0).applyMatrix4(m4), 0x18181b),
+      paintVertexColor(new THREE.CylinderGeometry(1.06, 1.06, 0.09, 8).translate(0, 1.62, 0).applyMatrix4(m4), 0x18181b),
+      paintVertexColor(new THREE.CylinderGeometry(1.05, 1.05, 0.09, 8).translate(0, 2.48, 0).applyMatrix4(m4), 0x18181b),
+      paintVertexColor(new THREE.CylinderGeometry(1.055, 1.055, 0.11, 8).translate(0, 2.12, 0).applyMatrix4(m4), 0xe2e8f0)
     );
+  }
+
+  // F) Snow-gun tower orange foam crash pads (wrapped cleanly around the lower 2.15 m steel pedestal, clear of fan barrel at y=2.55 m)
+  if (plan.fencingProfile.pads.gun) {
+    for (const sg of plan.snowGuns) {
+      rotY.makeRotationY(sg.yaw);
+      m4.copy(rotY).setPosition(sg.x, sg.y, sg.z);
+      structParts.push(
+        paintVertexColor(new THREE.CylinderGeometry(0.46, 0.50, 2.25, 8).translate(0, 1.02, 0).applyMatrix4(m4), 0xf05212),
+        paintVertexColor(new THREE.CylinderGeometry(0.495, 0.495, 0.075, 8).translate(0, 0.52, 0).applyMatrix4(m4), 0x18181b),
+        paintVertexColor(new THREE.CylinderGeometry(0.475, 0.475, 0.075, 8).translate(0, 1.78, 0).applyMatrix4(m4), 0x18181b),
+        paintVertexColor(new THREE.CylinderGeometry(0.482, 0.482, 0.09, 8).translate(0, 1.44, 0).applyMatrix4(m4), 0xe2e8f0)
+      );
+    }
   }
 
   if (signPanels.length === 0) return null;

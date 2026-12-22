@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getTileableNoiseLUT } from './TerrainField';
 import type { TerrainField } from './TerrainField';
+import { PowderTracks } from './PowderLayer';
 import { looseSnow } from './SnowImprint';
 import type { RideStyle } from '../types';
 
@@ -45,6 +46,7 @@ export class CarveTracks {
   private connected = false;
   private runLength = 0;
   private style?: RideStyle;
+  private powder:PowderTracks;
 
   constructor(private terrain: TerrainField) {
     const geo = new THREE.BufferGeometry();
@@ -72,11 +74,13 @@ export class CarveTracks {
     geo.setAttribute('normal', this.normal.setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('color', new THREE.BufferAttribute(color,4));
     geo.setDrawRange(0,0);
+    this.powder=new PowderTracks(terrain,geo);
     this.mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
       vertexColors:true, transparent:true, roughness:.97, depthWrite:false,
       side:THREE.DoubleSide, forceSinglePass:true, polygonOffset:true, polygonOffsetFactor:-1,
     }));
     (this.mesh.material as THREE.MeshStandardMaterial).onBeforeCompile = shader => {
+      this.powder.patch(shader);
       shader.uniforms.uSnowBits={value:getTileableNoiseLUT()};
       shader.fragmentShader = 'uniform sampler2D uSnowBits;\n'+shader.fragmentShader.replace('#include <color_fragment>', `
         #include <color_fragment>
@@ -205,7 +209,7 @@ export class CarveTracks {
           const k=start+ROW*2+5*m+j;
           const sx=RIM_X[j]*cx-RIM_Z[j]*cz,sz=RIM_Z[j]*cx+RIM_X[j]*cz;
           const dx=sx*rx-sz*rz*(1+.45*scatter),dz=sx*rz+sz*rx*(1+.45*scatter);
-          const depth=j===4?.26+.18*variation(seed+6):-.04;
+          const depth=j===4?.36+.26*variation(seed+6):-.04;
           const dh=depth-(n.x*dx+n.z*dz)/Math.max(.25,n.y);
           this.position.setXYZ(k,x+dx*radius,h+dh*radius,z+dz*radius);
           this.normal.setXYZ(k,n.x+.38*dx,n.y,n.z+.38*dz);
@@ -215,6 +219,7 @@ export class CarveTracks {
     this.last.copy(p);
     this.connected = true;
     if (!append) return;
+    this.powder.sync(this.position,start,STRIDE);
     tint.addUpdateRange(start*4,STRIDE*4);
     tint.needsUpdate=true;
     for (const attr of [this.position,this.normal]) {

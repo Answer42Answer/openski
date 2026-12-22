@@ -80,6 +80,19 @@ const FRAG_COMMON = /* glsl */ `
 
   uniform sampler2D uHeight;
   uniform sampler2D uSplat;
+  uniform sampler2D uDistrict;
+  uniform bool uHasDistrict;
+
+  // The land-cover raster includes forest above the local treeline
+  // and in cleared valleys. Only cast its diffuse shadow where the
+  // placement pass actually left a crown. District G stores heights
+  // in half-metres. Taller opaque buildings have a separate shadow.
+  float canopyAt(vec2 uv) {
+    float forest=texture2D(uSplat,uv).b;
+    if(!uHasDistrict || forest<=.001)return forest;
+    vec2 placed=texture2D(uDistrict,uv).rg;
+    return forest*smoothstep(0.,.036,placed.g)*(1.-smoothstep(.29,.46,placed.r));
+  }
   uniform float uGrid;
   uniform float uWorld;
   uniform vec2 uOrigin;
@@ -120,8 +133,6 @@ const FRAG_COMMON = /* glsl */ `
 const FRAG_SUN = /* glsl */ `
   ${FRAG_COMMON}
 
-  uniform sampler2D uDistrict;
-  uniform bool uHasDistrict;
   // Walk from a ground receiver towards the sun. No camera shadow cascade
   // is available at city distances. Use the green channel of the existing
   // shadow target so neither the lit building nor a skier self-occludes.
@@ -183,7 +194,7 @@ const FRAG_SUN = /* glsl */ `
       float t = (float(i) + 0.5) / 10.0;
       vec2 p = xz + dir * len * t;
       vec2 suv = clamp((p - uOrigin) / uWorld, 0.001, 0.999);
-      float f = texture2D(uSplat, suv).b;
+      float f = canopyAt(suv);
       // Trees close to the shaded point occlude more than the far end of the shadow streak.
       occ = max(occ, f * (1.0 - 0.55 * t));
     }
@@ -200,7 +211,7 @@ const FRAG_SUN = /* glsl */ `
     vec2 z = x.yx;
     vec3 n = normalize(vec3(sampleH(xz-x)-sampleH(xz+x),2.*uTexel,
                             sampleH(xz-z)-sampleH(xz+z)));
-    float canopy = uForestShadow>0. ? texture2D(uSplat,vUv).b : 0.;
+    float canopy = uForestShadow>0. ? canopyAt(vUv) : 0.;
     float ground = vis*cityLight(xz,h0);
     float flux = ground*max(0.,dot(n,uSunDir))*(1.-.76*canopy);
     gl_FragColor = vec4(vis,ground,flux,1.);
@@ -271,8 +282,7 @@ const FRAG_SKY = /* glsl */ `
     float expo = clamp(0.5 + tpi * uTpiGain, 0.0, 1.0);
     // Preserve horizon visibility in B. Add local canopy occlusion
     // only to the ambient channel, retaining open groomer corridors.
-    vec3 land = uForestShadow>0. ? texture2D(uSplat,vUv).rgb : vec3(0.);
-    float canopy = .24*land.b*(1.-land.r);
+    float canopy = uForestShadow>0. ? .24*canopyAt(vUv)*(1.-texture2D(uSplat,vUv).r) : 0.;
     float ambient = sky * mix(1.0 - uTpiAmp, 1.0 + uTpiAmp, expo) * (1.-canopy);
 
     // R = combined ambient factor (0..1.5 range stored as 0..1), G = exposure, B = raw sky visibility
@@ -451,8 +461,8 @@ export class TerrainLightBaker {
   }
 
   public setDistrict(map?:THREE.Texture){
-    this.sunMat.uniforms.uDistrict.value=map??null;
-    this.sunMat.uniforms.uHasDistrict.value=!!map;
+    this.sunMat.uniforms.uDistrict.value=this.skyMat.uniforms.uDistrict.value=map??null;
+    this.sunMat.uniforms.uHasDistrict.value=this.skyMat.uniforms.uHasDistrict.value=!!map;
   }
 
   public setForestShadow(strength: number): void {

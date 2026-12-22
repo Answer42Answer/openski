@@ -1,4 +1,4 @@
-import { alpineAir,alpineSun } from './AlpineAir';
+import { alpineAir,alpineSun,alpineHorizon } from './AlpineAir';
 import { winterGround, winterProjection } from './WinterCover';
 import { winterLight, winterGLSL } from './EnvReflections';
 import { ridgeMesh, ridgeLightGrid, stitchHorizon } from './RidgeMesh';
@@ -10,7 +10,7 @@ import type { HeightFieldSource } from './TerrainLightBaker';
 import { createNeutralLightTexture } from './TerrainLighting';
 import { getTileableNoiseLUT } from './PBRTextures';
 import { frozenWater } from './FrozenWater';
-import { wallScan } from './TerrainMaterial';
+import { wallScan, vistaSurface } from './MountainRelief';
 import { setEnvironmentTexture } from './EnvReflections';
 
 export interface AtmospherePreset {
@@ -353,7 +353,7 @@ export class AtmosphereSystem {
       uSunColor: { value: new THREE.Color(0xff8e3c) },
       uSunsetStrength: { value: 1.0 },
       uNightFactor: { value: 0.36 },
-      uFogColor: { value: new THREE.Color(0xc99482) },
+      uFogColor: alpineHorizon,
       uAirDensity: { value:this.fog.density },
       uWaterLevelY: { value: -99999.0 },
       uBaseElev: { value: 865.0 },
@@ -674,88 +674,14 @@ export class AtmosphereSystem {
           uniform sampler2D uRidgeNoise;
           ${winterGround(true)}
           ${frozenWater}
+          ${this.mobilePerf ? '#define SNOW_MOBILE' : ''}
           ${wallScan}
           float fbm(vec2 p) {
             return texture2D(uRidgeNoise, p * .125).g;
           }
 
           void main() {
-            vec3 baseN = normalize(vNormalW);
-            vec3 face=surveySlope(vWorldPos.xz,baseN);
-            vec2 surveyBend=face.rg-baseN.xz;
-            vec2 oriented=mix(baseN.xz,face.rg,.966);
-            baseN=normalize(vec3(oriented.x,sqrt(max(.035,1.-dot(oriented,oriented))),oriented.y));
-            vec3 sDir = normalize(uSunDir);
-            float absElevM = vWorldPos.y + uBaseElev;
-
-            // Subtle realistic alpine crag & strata micro-relief on real Z11 satellite slopes
-            vec2 pXZ = vWorldPos.xz * 0.0012;
-            float nMacro = fbm(pXZ + vec2(absElevM * 0.0015));
-            float nCrag = 1.0 - abs(fbm(pXZ * 3.0 - vec2(absElevM * 0.0038)) * 2.0 - 1.0);
-            // Broad glacial folds and finer broken faces use independent projections.
-            vec2 rockUV = vWorldPos.xz * .0013 + vec2(.00034,.00073)*absElevM;
-            vec3 detail = textureGrad(uRelief,rockUV+vec2(.081*nMacro,.064*nCrag),
-              dFdx(rockUV)*.78,dFdy(rockUV)*.78).rgb;
-            vec3 fold = texture2D(uRelief, mat2(.6,.8,-.8,.6)*rockUV*.28).rgb;
-            // Light catches small shoulders inside a DEM face. The fine
-            // relief rotates independently of the larger wind-scoured flutes.
-            // Keep the relief anchored to this valley. Repeating the
-            // elevation survey as a detail tile duplicated whole ravines.
-            vec3 spines=vec3(clamp(surveyBend,-.19,.19),.36*face.b+.19*(fold.b-.5));
-            // Openness is a lighting cue. Preserve the surveyed gradient at
-            // breaks of slope without drawing a bright and a dark contour
-            // around every convex roll in the distance.
-            float ridgeLine=clamp(face.b*.96,-.34,.3);
-            float slope = length(baseN.xz);
-            float exposure = smoothstep(.11,.45,slope+.20*(nMacro-.51)+.12*(fold.b-.45));
-            vec2 relief = (detail.rg-.5)*.64 + (fold.rg-.5)*.36;
-            vec2 fineSlope=spines.rg*(.062+exposure*.22);
-            vec3 n = normalize(baseN+vec3(fineSlope.x,0.,fineSlope.y)+vec3(relief.x,0.,-relief.y)*(.21+exposure*.84));
-            vec3 fissure = textureGrad(uRelief,rockUV*3.13+vec2(.033*detail.b,.061*nMacro),
-              dFdx(rockUV)*2.63,dFdy(rockUV)*2.63).rgb;
-            float broken = .78*(.49-detail.b)+.52*(fold.b-.5)+.43*(.51-fissure.b);
-            float rib = dot(detail.rg-.5,vec2(.52,-.37))+dot(fissure.rg-.5,vec2(.48,.52));
-            // Cut talus into sloping ledges. Wind-packed gullies retain
-            // snow even where a neighbouring spur is bare.
-            vec3 chip=wallSample(uRelief,vWorldPos,baseN,vec2(.0047,.0097),.13*fold.rg);
-            float spurs=(chip.b-.51)*.94+dot(chip.rg-.5,vec2(.43,-.69));
-            float branch=.54*spines.b+.34*dot(spines.rg,vec2(.65,.76));
-            float scour=dot(baseN.xz,vec2(-.43,.68))*.16;
-            float cliffMask = smoothstep(.407,.629,.36*length(n.xz)+.62*slope+broken*.66+rib*.92+
-                spurs*(.43+1.37*exposure)+scour+(.13+exposure*.48)*ridgeLine+.37*branch);
-            cliffMask *= mix(.036,.83,exposure);
-            // Keep the oblique survey registered across the horizon seam.
-            // A large displacement is tens of metres at the edge of the map.
-            vec3 measured=winterMask(vWorldPos.xz,(spines.rg+chip.rg-.5)*(.39*exposure));
-            // A mixed survey pixel usually contains some snow. At a
-            // grazing angle, thresholding its footprint as one exposed
-            // cliff turns a whole gully into a black stripe. Resolve loose
-            // debris separately from steep, contiguous rock faces.
-            float coverage=clamp(measured.x+.24*measured.z+.1*spurs+.063*branch,0.,1.);
-            float mantle=smoothstep(.164,.845,coverage);
-            float escarpment=smoothstep(.30,.658,slope+.14*branch);
-            float stone=max(coverage*(.22+.28*exposure),mantle*(.69+.21*escarpment));
-            float fissures=cliffMask*(.12+.33*escarpment+.42*mantle);
-            cliffMask=mix(cliffMask,max(stone,fissures),measured.y);
-            // Beyond the survey keep snow in hollows and on high ridges.
-            // Resolve rock along drainage lines below the skyline.
-            float summit=smoothstep(175.,960.,vWorldPos.y);
-            cliffMask*=1.-(1.-measured.y)*(.34+.36*summit)*(1.-smoothstep(.22,.58,ridgeLine+scour));
-            cliffMask*=.61+.39*smoothstep(-.13,.13,ridgeLine+.5*branch+.19*spurs);
-
-            n=normalize(n+vec3(chip.r-.5,0.,.5-chip.g)*(.14+.6*exposure));
-            n = normalize(n+vec3(fissure.r-.5,0.,.5-fissure.g)*(.26+.77*exposure));
-            vec3 darkRock = mix(vec3(.084,.082,.084),vec3(.151,.112,.078),smoothstep(-.27,.32,scour+branch+broken))*(.53+detail.b+fold.b*.45);
-            vec3 winterSnow = mix(vec3(.62,.72,.86), vec3(.95,.96,.99),
-                clamp(.22+nMacro*.51+detail.b*.34,0.,1.));
-            // Broken ledges should not lose their contrast in the
-            // broad snow-covered part of a DEM cell.
-            vec3 albedo = mix(winterSnow, darkRock, cliffMask * .92);
-            albedo*=1.+clamp((detail.b-fissure.b)*(.42+.9*exposure),-.32,.24);
-            albedo*=1.-measured.y*measured.x*vec3(.29,.32,.36)-.79*measured.z;
-            albedo *= 1.+(.119+.24*exposure)*ridgeLine+.16*branch*exposure;
-            albedo *= 1.+clamp(rib,-.21,.19)*(.21+.56*exposure);
-            albedo *= (.74+.23*fold.b+.08*nCrag+.17*fissure.b)*(1.+spurs*(.15+.43*exposure));
+            ${vistaSurface}
             // Winter ice at the mapped lake elevation.
             float isLake = step(vWorldPos.y, uWaterLevelY + 2.5) * step(-50000.0, uWaterLevelY);
             if (isLake > 0.5) {
@@ -763,6 +689,7 @@ export class AtmosphereSystem {
               float crack = pow(max(1.0 - abs(sin(vWorldPos.x * 0.006 + iceWave * 3.2) * cos(vWorldPos.z * 0.006 - iceWave * 2.6)), 0.0), 16.0);
               albedo = frostAlbedo(iceWave, crack);
               n = vec3(0.0, 1.0, 0.0);
+              cornice = 0.;
             }
 
             float ndl = max(dot(n, sDir), 0.0);
@@ -783,7 +710,7 @@ export class AtmosphereSystem {
             shadowAmbient+=vec3(.096,.085,.08)*(slope+trough*.4)*(1.-uNightFactor)*(1.-cliffMask);
 
             shadowAmbient += uSunColor*sunlight.b*(.09+.16*slope)*uOuterLightStrength;
-            float sunCatch = ndl * (1.0 - uNightFactor * 0.86) * oSun;
+            float sunCatch = ndl * (1.-cornice) * (1.0 - uNightFactor * 0.86) * oSun;
             vec3 lit = albedo * (shadowAmbient + uSunColor * sunCatch * (1.18 + uSunsetStrength * 0.55));
 
             vec3 finalCol=throughAir(lit,vWorldPos,uFogColor,uAirDensity);

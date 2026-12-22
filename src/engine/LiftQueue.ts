@@ -8,26 +8,48 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 /** Short C-net dividers entirely within the boarding approach. These are
  * separate from run protection. Leave both approaches to the lift open. */
 export function liftQueue(stations:THREE.Matrix4[],terrain:TerrainField,world:CollisionWorld,
-    kit:LiftKit,guests:THREE.Matrix4[]){
+    kit:LiftKit,guests:THREE.Matrix4[],bases:readonly {busy:boolean}[],reserved:Footprint[]){
   const panels:THREE.BufferGeometry[]=[];
   const red=0xdd3920;
   for(let i=0;i<stations.length;i+=2){
     const frame=stations[i],m=frame.elements;
     const scale=Math.hypot(m[0],m[2]);
     const yaw=Math.atan2(m[8],m[0]);
+    let setback=0;
     const foot=(x:number,t:number)=>{
-      const p=new THREE.Vector3(x,0,-10.51-t).applyMatrix4(frame);
+      const p=new THREE.Vector3(x,0,-10.51-setback-t).applyMatrix4(frame);
       p.y=terrain.getHeight(p.x,p.z);
       return p;
     };
     // The return lane and central emergency passage remain unobstructed.
     const lines=[-5.84,-3.38,-.92];
-    const length=kit.mobile?5.7:7.9;
-    const centre=foot(-3.38,length/2);
-    const check=new Footprint('boarding',centre.x,centre.z,yaw,2.61*scale,length*scale/2,centre.y+1);
-    if(world.structures.some(b=>b.overlaps(check)))continue;
+    const busy=bases[i/2]?.busy;
+    const length=busy?11.8/scale:7.9;
+    // Some approaches have a fixed route board next to the mat. Slide both
+    // lanes back together within the packed approach, leaving room to turn.
+    for(;setback<=8;setback+=2){
+      const centre=foot(-3.38,length/2);
+      const check=new Footprint('boarding',centre.x,centre.z,yaw,2.61*scale,length*scale/2,centre.y+1);
+      if(world.structures.some(b=>b.overlaps(check))||reserved.some(b=>b.overlaps(check,.34)))continue;
+      reserved.push(check);
+      break;
+    }
+    if(setback>8)continue;
+    // Two readers on the central divider. Each lane keeps an unobstructed
+    // exit to the loading mat. Fit each pedestal to the ramp independently.
+    for(const side of [-1,1]){
+      const p=foot(-3.38+side*.24,.81);
+      kit.box(0x2e3844,p.x,p.y+.55,p.z,.32,1.28,.61,0,yaw);
+      kit.box(0xd2482a,p.x,p.y+1.18,p.z,.37,.36,.64,0,yaw);
+      kit.box(0xe9e4dc,p.x,p.y+1.39,p.z,.39,.076,.67,0,yaw);
+      const q=foot(-3.38+side*.24,.81+.34/scale);
+      kit.box(0x141a21,q.x,p.y+1.17,q.z,.31,.25,.06,0,yaw);
+      kit.box(0x83e4b2,q.x,p.y+1.23,q.z,.18,.061,.077,0,yaw);
+      const end=foot(-3.38+side*1.06,.79);
+      kit.rod(0xb6c4ce,p.x,p.y+.84,p.z,end.x,p.y+.84,end.z,.034);
+    }
     for(const x of lines){
-      const n=kit.mobile?3:5;
+      const n=kit.mobile?3:busy?7:5;
       let prev=foot(x,0);
       for(let j=0;j<=n;j++){
         const p=foot(x,length*j/n);
@@ -48,8 +70,8 @@ export function liftQueue(stations:THREE.Matrix4[],terrain:TerrainField,world:Co
         prev=p;
       }
     }
-    for(let j=0;j<(kit.mobile?1:4);j++){
-      const p=foot(j%2?-2.14:-4.61,1.16+j*1.29);
+    for(let j=0;j<(busy?(kit.mobile?5:10):kit.mobile?1:4);j++){
+      const p=foot((j%2?-2.14:-4.61)+.15*Math.sin(i*73+j*12),2.25+Math.floor(j/2)*1.97/scale+.33*(j%2));
       const transform=new THREE.Matrix4().makeRotationY(yaw+Math.PI+.09*Math.cos(i+j));
       const up=terrain.getNormal(p.x,p.z,new THREE.Vector3(),.74);
       transform.premultiply(new THREE.Matrix4().makeRotationFromQuaternion(
@@ -69,36 +91,4 @@ export function liftQueue(stations:THREE.Matrix4[],terrain:TerrainField,world:Co
   const mat=new THREE.MeshStandardMaterial({name:'Queue C-net',map,color:red,
     alphaTest:.1,transparent:true,depthWrite:false,forceSinglePass:true,side:THREE.DoubleSide,roughness:.85});
   return new THREE.Mesh(mergeGeometries(panels),mat);
-}
-
-// Freeze the game's compact guest in the Stand morph. Keep the NPC jacket's
-// vertex shading and individual instance colours, without a second animator.
-export function waitingGuests(crowd:THREE.Group,places:THREE.Matrix4[]){
-  const found=new Set<string>(),result:THREE.InstancedMesh[]=[];
-  if(!places.length)return result;
-  const colours=[0xf3a535,0x366d84,0xad3422,0x7e9491,0xd6d6cf,0x324051];
-  crowd.traverse(obj=>{
-    if(!(obj instanceof THREE.InstancedMesh))return;
-    const name=obj.material.name;
-    if(!name.startsWith('NPC_')||found.has(name))return;
-    const g=obj.geometry,stand=g.morphAttributes.position?.[2];
-    if(!stand)return;
-    found.add(name);
-    const out=new THREE.BufferGeometry();
-    for(const key of ['position','normal']){
-      const v=g.attributes[key].clone(),delta=g.morphAttributes[key][2];
-      for(let i=0;i<v.count;i++)v.setXYZ(i,v.getX(i)+delta.getX(i),v.getY(i)+delta.getY(i),v.getZ(i)+delta.getZ(i));
-      out.setAttribute(key,v);
-    }
-    out.setIndex(g.index!.clone());
-    out.setAttribute('color',g.attributes.color.clone());
-    const mesh=new THREE.InstancedMesh(out,new THREE.MeshStandardMaterial({
-      name:'Waiting '+name,vertexColors:true,roughness:.7}),places.length);
-    for(const [i,m] of places.entries()){
-      mesh.setMatrixAt(i,m);
-      if(name.includes('Jacket'))mesh.setColorAt(i,new THREE.Color(colours[i%colours.length]));
-    }
-    result.push(mesh);
-  });
-  return result;
 }

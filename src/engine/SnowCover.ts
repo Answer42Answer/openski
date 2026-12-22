@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TerrainField } from './TerrainField';
+import type { BaseApron } from './BaseApron';
 import { SnowBanks } from './SnowBanks';
 import { PowderContact } from './PowderContact';
 import { PowderRelief } from './PowderRelief';
@@ -9,6 +10,7 @@ const smooth=THREE.MathUtils.smoothstep;
 /** CPU side of the snow material. Both the local render grid and the
  * collision sampler call depthAtNode in the same world coordinate frame. */
 export class SnowCover {
+  apron?:BaseApron;
   readonly banks=new SnowBanks();
   readonly contact=new PowderContact();
   readonly wind=new PowderRelief();
@@ -18,6 +20,10 @@ export class SnowCover {
     private land:Uint8ClampedArray|undefined, private resolution:number, private world:number){}
 
   groomed(x:number,z:number){
+    return Math.max(this.runMask(x,z),this.apron?.at(x,z)??0);
+  }
+
+  runMask(x:number,z:number){
     const b=this.bounds,n=this.width;
     const u=(x-b.x)*n/b.z-.5,v=(z-b.y)*n/b.w-.5;
     if(u<0||v<0||u>=n-1||v>=n-1)return 0;
@@ -53,10 +59,12 @@ export class SnowCover {
     const bank=this.banks.at(i,j);
     const free=1-(bank>>8)/255;
     if(free<=0)return 0;
-    const run=this.groomed(i*.5,j*.5);
+    const packed=this.apron?.at(i*.5,j*.5)??0;
+    if(packed>=.735)return 0;
+    const run=Math.max(packed,this.runMask(i*.5,j*.5));
     const amount=this.amount(i*.5,j*.5,run);
     const h=amount>0 ? amount*this.wind.depth(i,j,run) : 0;
-    return free*((bank&255)*.01+h);
+    return free*((bank&255)*.01*(1-smooth(packed,.12,.735))+h);
   }
 }
 
@@ -74,7 +82,7 @@ export function deposit(t:TerrainField,i:number,j:number){
     // Roads and building apron traffic exceed the 74/255 canopy cap.
     const n=map.image.width,s=n/t.meta.worldSize;
     const ix=Math.floor(x*s+n*.5),iz=Math.floor(z*s+n*.5);
-    const wear=(map.image.data as Uint8Array)[(iz*n+ix)*2];
+    const wear=(map.image.data as Uint8Array)[(iz*n+ix)*(t.cover!.apron?4:2)];
     if(wear>74 && !(t.cover!.banks.at(i,j)&255))return h*(1-smooth(wear,74,136));
   }
   return h;

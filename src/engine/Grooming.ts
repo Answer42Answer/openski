@@ -28,7 +28,7 @@ function flowAt(map:THREE.DataTexture,u:number,v:number,c:number){
 }
 
 export function corduroyStrength(t:TerrainField,x:number,z:number){
-  const run=t.cover?.groomed(x,z)??0;
+  const run=t.cover?.runMask(x,z)??0;
   if(run<.29)return 0;
   const uniforms=t.shaderUniforms,bounds=uniforms.uFlowBounds.value;
   const flow=uniforms.uTrailFlowMap.value,noise=uniforms.uNoiseTex.value;
@@ -50,7 +50,7 @@ export function corduroyStrength(t:TerrainField,x:number,z:number){
   const dents=t.traffic?channel(t.traffic,lateral/42+.034*a,axis/42+.034*h,1)-128/255:0;
   const marks=Math.abs(dents*run)*(.21+.69*Math.min(1.25,rate));
   const intact=(1-.88*worn*worn)*(1-.77*smooth(time,.6,.98));
-  return smooth(run,.29,.84)*intact*(1-smooth(marks,.025,.152))
+  return (1-smooth(t.cover?.apron?.at(x,z)??0,.55,1))*smooth(run,.29,.84)*intact*(1-smooth(marks,.025,.152))
     *(1-smooth(Math.abs(imprintAt(t,x,z)),.01,.39));
 }
 
@@ -58,7 +58,7 @@ export function corduroyStrength(t:TerrainField,x:number,z:number){
 // retain the low-frequency modulation of pairs and sets of four teeth,
 // never the unresolved carrier. Filter each frequency before Nyquist.
 export const combRelief=/* glsl */`
-  float comb=flowQuality*smoothstep(.29,.84,run)*(1.-crushed)
+  float comb=(1.-smoothstep(.55,1.,apron))*flowQuality*smoothstep(.29,.84,run)*(1.-crushed)
     *(1.-.88*worn*worn)*(1.-.77*smoothstep(.6,.98,uSnowUse))
     *(1.-smoothstep(.025,.152,abs(marks)*aging));
   #ifdef SNOW_MOBILE

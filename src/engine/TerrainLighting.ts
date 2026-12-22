@@ -29,6 +29,7 @@ export function createNeutralLightTexture(): THREE.DataTexture {
 export const terrainLightUniforms = {
   /** Soft direct-sun visibility for the inner high-res DEM (R channel). */
   uTlSunVis: { value: makeWhiteTexture(0) as THREE.Texture },
+  uSnowLight: { value: makeWhiteTexture(0) as THREE.Texture },
   uTlHeight: { value: null as THREE.Texture|null },
   /** Sky visibility / terrain ambient occlusion for the inner DEM (R channel). */
   uTlSkyVis: { value: makeWhiteTexture() as THREE.Texture },
@@ -91,10 +92,9 @@ export function snowBounce(shader:THREE.WebGLProgramParametersWithUniforms){
     #include <lights_fragment_end>`);
 }
 
-const FRAG_DECL = /* glsl */ `
+const fragDecl = (snow:boolean) => /* glsl */ `
 varying vec3 vTlWorldPos;
-uniform sampler2D uTlSunVis;
-uniform sampler2D uTlSkyVis;
+${snow?'uniform sampler2D uSnowLight;':'uniform sampler2D uTlSunVis, uTlSkyVis;'}
 uniform vec4 uTlBounds;
 uniform float uTlSunStrength;
 uniform float uTlAoStrength;
@@ -141,16 +141,24 @@ const FRAG_DEBUG = /* glsl */ `
   }
 `;
 
-const FRAG_PRE = /* glsl */ `
+// Two square regions, flush left and right. Clamp in texel space so a
+// footprint at either map boundary cannot interpolate across the join.
+const fragPre = (snow:boolean) => /* glsl */ `
   vec2 tlUv = clamp((vTlWorldPos.xz - uTlBounds.xy) / uTlBounds.zw, 0.0, 1.0);
-  vec3 tlSunSample = texture2D(uTlSunVis, tlUv).rgb;
+  ${snow?`
+  vec2 tlSize=vec2(textureSize(uSnowLight,0));
+  float tlSide=max(1.,tlSize.x-tlSize.y);
+  vec2 tlSunUv=min(tlUv*tlSize.y,vec2(tlSize.y-.5))/tlSize;
+  vec2 tlSkyUv=(vec2(tlSize.x-tlSide,0.)+clamp(tlUv*tlSide,.5,tlSide-.5))/tlSize;
+  vec3 tlSunSample=textureLod(uSnowLight,tlSunUv,0.).rgb;`
+  :'vec3 tlSunSample = texture2D(uTlSunVis, tlUv).rgb;'}
   float tlSnowSun = mix(1.0, tlSunSample.r, uTlSunStrength);
   // A body can shadow itself while the snow beside it is still sunlit.
   #define TERRAIN_IRRADIANCE
   // RiderShadow inserts the near caster visibility here. Keep local
   // occlusion separate for the warm sky above a hidden solar disc.
   float tlSunVis=1.;
-  vec4 tlSkySample = texture2D(uTlSkyVis, tlUv);
+  vec4 tlSkySample = ${snow?'textureLod(uSnowLight,tlSkyUv,0.)':'texture2D(uTlSkyVis, tlUv)'};
   // R = combined ambient factor stored as 0..1 for a 0..1.5 range; keep luminous shadow floor (0.68..1.08) so shaded snow stays airy & soft
   float tlSkyVis = mix(1.0, clamp(tlSkySample.r * 1.5, 0.68, 1.08), uTlAoStrength);
   float tlExposure = mix(.5,tlSkySample.g,uTlAoStrength);
@@ -247,8 +255,7 @@ const groundShadow=/* glsl */`
                  texture(uSnowDepth,vec3(last,p.z))*b.x;
         shadow=(lo*a.y+hi*b.y)*(1./9.);
       }
-      // The displaced powder already binds its pack grid. Reading the
-      // blocker there would need a 17th sampler, above the WebGL limit.
+      // Keep the pack grid in place of the extra blocker sampler on powder.
       #if defined(SNOW_FOOTPRINT) && !defined(SNOW_BANK)
         if(shadow<.999){
           // The packed colour and hardware depth are the two attachments
@@ -301,13 +308,19 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
   const prevKey = material.customProgramCacheKey ? material.customProgramCacheKey() : '';
   const useAo = options.ao !== false;
   const glossy = /HelmetShell|GoggleLens|AlpineGlass|WindowGlass/i.test(material.name);
-  const receiver=options.receiveCity?FRAG_PRE.replace('tlSunSample.r','tlSunSample.g'):FRAG_PRE;
+  const snow=!!options.snow;
+  const pre=fragPre(snow);
+  const receiver=options.receiveCity?pre.replace('tlSunSample.r','tlSunSample.g'):pre;
 
   material.onBeforeCompile = function (shader, renderer) {
     prevCompile.call(this, shader, renderer);
 
-    shader.uniforms.uTlSunVis = terrainLightUniforms.uTlSunVis;
-    shader.uniforms.uTlSkyVis = terrainLightUniforms.uTlSkyVis;
+    if (snow) {
+      shader.uniforms.uSnowLight = terrainLightUniforms.uSnowLight;
+    } else {
+      shader.uniforms.uTlSunVis = terrainLightUniforms.uTlSunVis;
+      shader.uniforms.uTlSkyVis = terrainLightUniforms.uTlSkyVis;
+    }
     shader.uniforms.uTlBounds = terrainLightUniforms.uTlBounds;
     shader.uniforms.uTlSunStrength = terrainLightUniforms.uTlSunStrength;
     shader.uniforms.uTlAoStrength = terrainLightUniforms.uTlAoStrength;
@@ -321,7 +334,7 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
 
     shader.fragmentShader=shader.fragmentShader.replace('#include <shadowmap_pars_fragment>',sunMapShader);
     if (shader.fragmentShader.includes('#include <lights_fragment_begin>')) {
-      let frag = shader.fragmentShader.replace('void main() {', `${FRAG_DECL}\nvoid main() {`);
+      let frag = shader.fragmentShader.replace('void main() {', `${fragDecl(snow)}\nvoid main() {`);
       let lights=getPatchedLightsBegin();
       if(options.snow){
         // Both point lights are stadium lamps. Bypass their distance
@@ -396,7 +409,7 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
     if (shader.fragmentShader.includes('#include <opaque_fragment>')) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
-        `${glossy ? SNOW_REFLECTION : ''}\n#include <opaque_fragment>\n${FRAG_DEBUG}`
+        `${glossy && !snow ? SNOW_REFLECTION : ''}\n#include <opaque_fragment>\n${FRAG_DEBUG}`
       );
     }
   };

@@ -28,12 +28,7 @@ const surface = /* glsl */ `
   vec2 xz = vTlWorldPos.xz;
   float camD = length(vViewPosition);
   vec2 uvLand = xz / uWorldSize + .5;
-  // Two independent scales of the packed relief. B is the crest, A
-  // controls patchy abrasion. RG remains continuous across mip levels.
-  // Elongate the 8–32 cycle relief along the prevailing wind (inferred).
-  // Transform the gradient with the same anisotropy as the height.
-  vec4 drift = texture2D(uNoiseTex,xz*vec2(.0046,.0097));
-  vec4 roll = texture2D(uNoiseTex,xz*.029 + drift.ba*.053);
+  vec2 shift=vec2(0.);
   #ifdef SNOW_BANK
   // The coarse park underbed can sit below the DEM. Never draw a dry
   // overlay across a pipe, ramp or the piste, even inside that excavation.
@@ -45,15 +40,27 @@ const surface = /* glsl */ `
   land.ra*=1.-vLoose;
   vec4 flow=vec4(0.);
   if(vLoose<1.){
-    flow=textureLod(uTrailFlowMap,(xz-uFlowBounds.xy)/uFlowBounds.zw,0.);
+    flow=filteredFlow((xz-uFlowBounds.xy)/uFlowBounds.zw);
     flow.r*=1.-vLoose;
   }
-  vec3 seam=vec3(0.);
   #else
   vec4 land = texture2D(uSplatMap,uvLand);
   vec2 flowUV = (xz-uFlowBounds.xy)/uFlowBounds.zw;
-  vec3 seam;
-  vec4 flow = snowFlow(flowUV,camD,.16*(drift.b-.58)+.055*(roll.a-.5),seam);
+  vec2 grid;
+  vec4 flow=snowFlow(flowUV,camD,grid,shift);
+  #endif
+  // Two independent scales of the packed relief. B is the crest, A
+  // controls patchy abrasion. RG remains continuous across mip levels.
+  // Elongate the 8–32 cycle relief along the prevailing wind (inferred).
+  // Transform the gradient with the same anisotropy as the height.
+  vec4 drift = texture2D(uNoiseTex,xz*vec2(.0046,.0097));
+  vec4 roll = texture2D(uNoiseTex,xz*.029 + drift.ba*.053);
+  vec3 seam=vec3(0.);
+  #ifndef SNOW_BANK
+    if(flow.r>=3.){
+      float windOffset=.16*(drift.b-.58)+.055*(roll.a-.5);
+      flow=refineFlow(grid,flow,true,windOffset,seam,shift);
+    }
   #endif
   float joinLip=seam.z;
   float run = flow.r;
@@ -68,6 +75,7 @@ const surface = /* glsl */ `
   vec3 baseN = normalize(vWorldNorm);
   vec2 dx = dFdx(xz), dy = dFdy(xz);
   float span2 = max(dot(dx,dx),dot(dy,dy));
+  flow.g += dot(shift,across);
   float lateral = flow.g;
   vec2 freq = abs(vec2(dFdx(lateral),dFdy(lateral)));
   float footprint = max(freq.x,freq.y)+.3*min(freq.x,freq.y);

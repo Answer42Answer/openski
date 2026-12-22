@@ -16,12 +16,15 @@ export function shadeTrack(shader:THREE.WebGLProgramParametersWithUniforms) {
       bool chip=vColor.a>1.;
       float polish=chip?0.:vColor.r;
       vec2 grain=texture2D(uSnowBits,vTlWorldPos.xz*1.93).rg;
+      // Both fades reach exactly zero. Cull before the shadow and
+      // standard material loops, keeping the full powder transition.
+      float metres=length(vViewPosition);
+      if(metres>=96. || (metres>=31. && vCutBed.z<=.05))discard;
       if(chip){
         diffuseColor.a=.95*smoothstep(1.01,1.64,vColor.a+.39*(grain.g-.5));
       }else{
         diffuseColor.rgb=vec3(.84,.897,.96)*vColor.g*(.963+.074*grain.r);
       }
-      float metres=length(vViewPosition);
       diffuseColor.a*=1.-smoothstep(32.,96.,metres);
     `).replace('#include <normal_fragment_begin>',`
       #include <normal_fragment_begin>

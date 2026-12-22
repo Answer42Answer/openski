@@ -684,6 +684,15 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
       }
     }
 
+    // Inferred cohorts. Keep the existing exclusion tests conservative
+    // and the same stem positions. Sheltered groups are taller. Exposed
+    // groups have gaps and smaller, less heavily loaded crowns.
+    const shelter = THREE.MathUtils.smoothstep(standNoise + .12 * aspectNorth, .25, .72);
+    if (!street && !isEdgeWall) {
+      scaleY *= .79 + .25 * shelter;
+      scaleXZ *= .76 + .24 * shelter;
+    }
+
     // Natural slight trunk lean (subtle downhill creep on steep slopes + random wind lean)
     const slopeLean = Math.min(0.08, Math.hypot(normal.x, normal.z) * 0.14);
     const leanX = normal.x * slopeLean + (h3 - 0.5) * 0.095;
@@ -692,7 +701,7 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
     // Snow load: heavier on north aspects, higher elevations, maritime Japan resorts, conifers
     const elevSnow = THREE.MathUtils.clamp((elevM - treelineMin) / Math.max(150, treelineMax - treelineMin), 0, 1);
     const snowF = THREE.MathUtils.clamp(
-      spMeta.snowAffinity * biome.snowLoadBias * (0.72 + 0.28 * aspectNorth + 0.22 * elevSnow) * (0.75 + 0.50 * h4),
+      spMeta.snowAffinity * biome.snowLoadBias * (0.72 + 0.28 * aspectNorth + 0.22 * elevSnow) * (.54 + .52 * h4 + .37 * shelter),
       0.08,
       1.0
     );
@@ -709,7 +718,7 @@ export function generateForestPlacement(input: ForestPlacementInput): ForestPlac
     rawSp[idx] = spI;
     rawVar[idx] = variantIdx;
     rawSnow[idx] = Math.round(snowF * 255);
-    rawTint[idx] = Math.round(h3 * 255);
+    rawTint[idx] = Math.round((.68*h3+.32*shelter)*255);
     rawEdge[idx] = isEdgeWall && scaleY > 0.62 ? 1 : 0;
 
     // Insert into O(1) Poisson linked-list bucket

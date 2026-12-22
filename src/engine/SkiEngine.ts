@@ -2,6 +2,7 @@ import { ChaseCamera } from './ChaseCamera';
 import { RideFeedback } from './RideFeedback';
 import {RideAudit} from './RideAudit';
 import {warmRide} from './RideWarmup';
+import { prepareVertexLayout, assertVertexStrides } from './VertexLayout';
 import * as THREE from 'three';
 import { VisorView } from './VisorView';
 import { RiderShadow } from './RiderShadow';
@@ -455,7 +456,7 @@ export class SkiEngine {
         .then((r) => (r.ok ? (r.json() as Promise<ResortFacilitiesData>) : null))
         .catch(() => null),
       this.character.load((key, loaded, total) => tracker.makeReporter(key)(loaded, total)),
-      this.atmosphere.loadRealOuterVista(dataDir, this.terrain.rockRelief,this.terrain.scree,this.terrain.winterCover.texture),
+      this.atmosphere.loadRealOuterVista(dataDir, this.terrain.rockRelief,this.terrain.scree,this.terrain.winterCover.texture,this.terrain.timber),
       prefetchSharedModels,
     ]);
     if (this.disposed) return;
@@ -571,6 +572,10 @@ export class SkiEngine {
     // Idempotent safety net: catch any material created after the initial patch pass (challenge gates, etc.)
     applyTerrainLightingToObject(this.scene);
     emitProgress(99, '正在准备雪场材质', '预编译雪道、建筑与索道的着色器');
+    // Align static compact streams before warmup uploads anything.
+    prepareVertexLayout(this.scene);
+    const audit = new URLSearchParams(window.location.search).has('rideAudit');
+    if (import.meta.env.DEV || audit) assertVertexStrides(this.scene);
     this.resortBuilder.rideModels.warm(this.renderer,this.currentOutfit);
     this.vfx.beginWarmup(this.renderer);
     await this.postFX.precompile(this.character.container);
@@ -588,7 +593,7 @@ export class SkiEngine {
     await yieldFrame();
     if (this.disposed) return;
     emitProgress(100, '雪场实景加载完成', `${shortName} · 准备进入沙盘`);
-    if(new URLSearchParams(window.location.search).has('rideAudit')){
+    if(audit){
       this.rideAudit=new RideAudit(this.renderer);
       (window as unknown as Record<string,unknown>).__skiResources=this.rideAudit;
     }
@@ -1670,7 +1675,7 @@ export class SkiEngine {
     sun.shadow.updateMatrices(sun);
     const lightView=sun.shadow.getFrustum();
     this.resortBuilder.mastShadows?.focus(this.camera.position,this.atmosphere.sunDir,
-      sun.shadow.matrix,this.atmosphere.nightFactor);
+      this.atmosphere.nightFactor);
     this.character.detail.update(this.camera,sceneHeight,this.character.container.position);
     this.character.visor?.capture(this.renderer,this.camera,this.character,this.elapsed,
       this.mode==='ski' && !!this.postFX.gtaoPass?.enabled);

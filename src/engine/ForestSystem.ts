@@ -525,6 +525,7 @@ export class ForestSystem {
         /* glsl */ `
         if (vTreeActive < 0.5) discard;
         float isCard = vTreeData.z;
+        if (isCard > 1.5) diffuseColor.a = twigCoverage(diffuseColor.a);
         ${fadeExpr}
         #ifdef ALPHA_TO_COVERAGE
           // Preserve filtered atlas alpha, including the fine needle edges.
@@ -547,7 +548,7 @@ export class ForestSystem {
 
         // World-space windward snow accumulation (NW windward slopes & tree sides hold heavier clumped snow!)
         float windwardBias = 0.5 + 0.5 * dot(normalize(wN.xz + vec2(0.0001)), FOREST_WINDWARD_DIR);
-        vec4 snowRes = applyForestSnowClumps(
+        vec4 snowRes = isCard > 1.5 ? winterTwigs(baseRgb,wN,detSample.b,vTreeHeightFrac) : applyForestSnowClumps(
           baseRgb,
           wN,
           vTreeLocalPos,

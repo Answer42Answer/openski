@@ -21,6 +21,43 @@ const server = await createServer({
 try {
   const load = name => server.ssrLoadModule('/src/engine/' + name + '.ts');
   await verifySnowSamplers(load);
+  const { prepareVertexLayout, assertVertexStrides, vertexStride } = await load('VertexLayout');
+  {
+    const scene = new THREE.Scene(), g = new THREE.BufferGeometry();
+    const {CarveTracks} = await load('CarveTracks');
+    const tracks = new CarveTracks({getHeight:()=>0,getNormal:(_x,_z,n)=>n.set(0,1,0)});
+    scene.add(tracks.mesh);
+    assertVertexStrides(scene);
+    assert.equal(vertexStride(tracks.mesh.geometry.attributes.cutBed), 8);
+    const hidden = new THREE.Mesh(g);
+    hidden.visible = false;
+    scene.add(hidden);
+    g.setIndex([0,1,2]);
+    const short = new THREE.Int16BufferAttribute([32767,0,-32767],3,true);
+    g.setAttribute('compact', short);
+    assert.throws(() => assertVertexStrides(scene), /compact.*6-byte/);
+    prepareVertexLayout(scene);
+    assert.equal(vertexStride(g.attributes.compact),8);
+    assert.equal(g.attributes.compact.itemSize,3);
+    assert.equal(g.attributes.compact.getZ(0),-1);
+    assertVertexStrides(scene);
+    g.setAttribute('cutBed',short.setUsage(THREE.DynamicDrawUsage));
+    prepareVertexLayout(scene);
+    assert.throws(() => assertVertexStrides(scene), /cutBed.*6-byte/);
+    g.deleteAttribute('cutBed');
+    const stream = new THREE.InstancedInterleavedBuffer(new Int16Array(10),5);
+    g.setAttribute('pair',new THREE.InterleavedBufferAttribute(stream,2,1));
+    assert.throws(() => assertVertexStrides(scene), /pair.*10-byte/);
+  }
+  {
+    const {timberBelt} = await load('MountainRelief');
+    for (const id of ['jl_songhuahu','jp_niseko','jiangjunshan']) {
+      const meta=JSON.parse(readFileSync('public/data/resorts/'+id+'/terrain_meta.json','utf8'));
+      const belt=timberBelt(meta);
+      assert.equal(belt.w, meta.worldSize/2);
+      assert.equal(belt.z>0, id!=='jiangjunshan', id+' winter forest extension');
+    }
+  }
   {
     const {bakeGroomerCells}=await load('Grooming');
     const {toHalfFloat,fromHalfFloat}=THREE.DataUtils;
@@ -299,7 +336,8 @@ try {
       const a=new THREE.Matrix4(),b=new THREE.Matrix4();
       field.children[i].getMatrixAt(j,a);field.children[i+1].getMatrixAt(j,b);
       assert.equal(a.elements[14],b.elements[14]);
-      assert.ok(field.children[i].castShadow&&field.children[i+1].castShadow);
+      assert.ok(!field.children[i].castShadow && !field.children[i+1].castShadow,
+          'never overlay a hard cascade shadow on the soft mast projection');
     }
   }
   const standing=paddedMast().geometry;
@@ -312,14 +350,20 @@ try {
   assert.ok(Math.abs(radius-mastRadius)<1e-6);
   const {MastShadows}=await load('MastShadows');
   const mast=new MastShadows({getBaseHeight:(x,z)=>.1*x},[0,14.3,0]);
-  mast.focus(new THREE.Vector3(),new THREE.Vector3(-1,1,0).normalize(),new THREE.Matrix4(),0);
+  mast.focus(new THREE.Vector3(),new THREE.Vector3(-1,1,0).normalize(),0);
   const projection=mast.mesh.geometry.getAttribute('position');
   assert.ok(mast.mesh.visible && mast.mesh.geometry.drawRange.count>0);
   assert.ok(Math.abs(projection.getX(54)-13.67)<.04);
   assert.equal(mast.mesh.geometry.drawRange.count,28*6);
+  const beam = new MastShadows({getBaseHeight:()=>0},[0,14.3,0]);
+  beam.focus(new THREE.Vector3(),new THREE.Vector3(0,.32,.947).normalize(),0);
+  const strip = beam.mesh.geometry.attributes;
+  assert.ok(strip.position.getX(41)-strip.position.getX(40)>1.6);
+  assert.ok(strip.uv.getY(40)>0 && strip.uv.getY(40)<.08);
+  assert.ok(strip.uv.getY(2)>.4);
   for(let j=56;j<60;j++)assert.ok(mast.mesh.geometry.attributes.uv.getY(j)<0);
   for(let j=0;j<60;j++)assert.ok(Math.abs(projection.getY(j)-.1*projection.getX(j)-.033)<.0001);
-  mast.focus(new THREE.Vector3(),new THREE.Vector3(-1,1,0).normalize(),new THREE.Matrix4(),1);
+  mast.focus(new THREE.Vector3(),new THREE.Vector3(-1,1,0).normalize(),1);
   assert.ok(!mast.mesh.visible);
   const {fallEnvelope,fallMomentum,blendFall,guestClearance,plazaGlide}=await load('CrowdSystem');
   for(const length of [3.5,6.44,9.8,13])for(const phase of [0,.73,1.8,3.1,4.6]){
@@ -939,6 +983,7 @@ try {
             );
 
             let totalRenderables = 0;
+            assertVertexStrides(group);
             group.traverse((obj) => {
               if (obj.isMesh || obj.isPoints) {
                 totalRenderables++;
@@ -1260,6 +1305,7 @@ try {
       assert.equal(vfx.volume.sheetMesh, undefined, 'stretched sheetMesh ribbon must be removed');
       let renderables = 0;
       let instancedMeshesChecked = 0;
+      assertVertexStrides(vfx.group);
       vfx.group.traverse((obj) => {
         if (obj.isMesh || obj.isPoints) {
           renderables++;
@@ -1782,6 +1828,7 @@ try {
         forestGrp.userData.forestPlacement = { count: 4, cellSize: 32, cells, tx, ty, tz, scaleXZ, scaleY, snowLoad };
         const forestVfx = new SnowVFX(flatTerrain, false);
         mockScene.add(forestGrp, forestVfx.group);
+        assertVertexStrides(mockScene);
         forestVfx.setTint(0xffffff, new THREE.Vector3(0, 0.62, 0.78).normalize(), new THREE.Color(0xfff6e7), 0, 'noon');
         forestVfx.setWeather({ ...clearColdWx, windKmh: 12 });
         const rPos = new THREE.Vector3(0, 0, 0);
@@ -1921,6 +1968,7 @@ try {
 
   const tracks = new CarveTracks({getHeight:()=>0,getNormal:(_x,_z,n)=>n.set(0,1,0)});
   const stamp = (z,style='ski') => tracks.stamp(new THREE.Vector3(0,0,z),0,style,.3);
+  assertVertexStrides(tracks.mesh);
   const geo = tracks.mesh.geometry;
   stamp(0); stamp(.1);
   assert.equal(geo.drawRange.count,0);

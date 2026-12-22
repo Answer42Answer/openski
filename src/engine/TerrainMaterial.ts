@@ -12,7 +12,7 @@ const uniforms = /* glsl */ `
   uniform sampler2D uRockRelief, uErosion;
   uniform vec4 uFlowBounds, uDoors[2];
   uniform vec3 uCutOrigin, uSunDir;
-  uniform float uWorldSize, uHeatmapOpacity, uNightFactor, uSnowUse, uAlbedoScale;
+  uniform float uBaseElev, uWorldSize, uHeatmapOpacity, uNightFactor, uSnowUse, uAlbedoScale;
   varying vec3 vWorldNorm;
   #ifdef SNOW_BANK
     varying vec3 vDeposit;
@@ -105,6 +105,7 @@ const surface = /* glsl */ `
 
   float ice = polish;
   float sparkle = 0.;
+  float passDepth = 1.;
   // Inferred 4.48 m alternating tiller passes. The broad changes in nap
   // and sheen survive long after individual teeth have been filtered out.
   // The two flanks of the overlap catch opposite directions of light.
@@ -113,6 +114,7 @@ const surface = /* glsl */ `
       *(1.-smoothstep(116.,215.,camD))*(1.-smoothstep(.64,1.96,footprint));
     float phase = (PI/4.48)*lateral+.13*(drift.a-.5);
     float nap = sin(phase);
+    passDepth += .087*pass*smoothstep(.0,.52,abs(nap))*sign(nap);
     float width = .081+.51*footprint;
     float flank = nap/width;
     float overlap = (1.-smoothstep(.02,1.,abs(flank)))*(.081/width);
@@ -124,9 +126,10 @@ const surface = /* glsl */ `
   // 74/255) and crown height into G. Keep its tint without sampling
   // road ruts and packed snow under trees.
   float outside = (1.-smoothstep(.06,.62,piste))*(1.-smoothstep(.10,.66,land.a));
-  float canopy = smoothstep(.008,.026,district.g)*(1.-smoothstep(.291,.36,district.r))*outside;
-  float trees = max(land.b*outside*(.16+.84*canopy),canopy*smoothstep(.01,.19,district.r));
-  float road = district.r*(1.-canopy);
+  float crown = (1.-smoothstep(.291,.36,district.r))*smoothstep(.0,.024,district.g);
+  float canopy = crown*outside;
+  float trees = canopy*smoothstep(.0,.214,district.r);
+  float road = district.r*(1.-crown);
   #ifdef SNOW_BANK
     road*=1.-vLoose;
     outside*=1.-vLoose;
@@ -232,7 +235,11 @@ const surface = /* glsl */ `
       #endif
       float aging = (.21+.69*min(1.25,useRate))*nearWeight*(1.-.86*crushed);
       col *= 1.+clamp(marks*aging,-.36,.21);
-      relief -= tooth*(.32*aging*detail);
+      relief -= tooth*(.36*aging*detail);
+      // Follow actual swept arcs, including the paired ski cuts.
+      // Compression interrupts the comb and polishes the floor.
+      float swept = smoothstep(.012,.104,aging*(abs(marks)+.28*dot(abs(tooth),vec2(1.))));
+      ice += swept*run*max(0.,.58-3.*marks);
 
       ${combRelief}
     }
@@ -258,10 +265,24 @@ const surface = /* glsl */ `
 
 const surroundings = /* glsl */ `
   float rock = 0., cornice = 0.;
-  col *= 1.-trees*vec3(.39,.36,.33)-canopy*district.r*smoothstep(90.,890.,camD);
-  // Keep the survey projection and spectral contrast shared with the
-  // vista. Skip the wall scans on pistes, in town and under dense trees.
-  float scarp = outside*(1.-smoothstep(.48,.89,trees));
+  // District R is a radial stamp at each actual trunk. Retain the snow
+  // between the wells. The splat defines stands, never floor pigment.
+  float well=trees*trees*(1.-smoothstep(80.,360.,camD));
+  col*=1.-vec3(.22,.183,.132)*trees-vec3(.17,.14,.10)*well;
+  // Project the gradient of each depression onto the ground. The
+  // derivatives stay outside divergent control flow, even at the rim.
+  vec2 depthSlope=vec2(dFdx(well),dFdy(well));
+  if(well>0.) {
+    float det=dx.x*dy.y-dx.y*dy.x;
+    vec2 tilt=(depthSlope.x*dy.yx-depthSlope.y*dx.yx)*vec2(1.,-1.);
+    relief+=clamp(tilt*(.21*det/max(1.e-12,det*det)),vec2(-.17),vec2(.17));
+  }
+  float beltFade=smoothstep(265.,1220.,camD);
+  float farStand=uTimber.z*beltFade;
+  // Dark winter reflectance under a closed canopy is wood, not an
+  // outcrop. Keep the snow floor between trunks and skip the wall scans.
+  float understory=max(trees,uTimber.z*land.b*(1.-slope));
+  float scarp=outside*(1.-smoothstep(.48,.89,understory)*(1.-farStand));
   if (scarp>.001) {
     vec3 ridge = surveySlope(xz,baseN);
     float farGrade = smoothstep(68.,245.,camD);
@@ -270,18 +291,25 @@ const surroundings = /* glsl */ `
     float incline = length(grade);
     float exposed = smoothstep(.061,.38,incline+.127*ridge.z);
     vec3 survey = winterMask(xz,channel*.35);
+    float wood=0., grove=.5;
+    if(farStand>0.){
+      // Match the horizon projection on both sides of the stitched DEM.
+      vec2 p=groveUV(xz,vTlWorldPos.y+uBaseElev);
+      grove=textureGrad(uNoiseTex,p,dx*.00058,dy*.00058).a;
+      wood=winterStand(vTlWorldPos,ridge,survey,land.b,grove)*beltFade*outside;
+    }
     float cut = ridge.z*(1.+.64*farGrade);
     float fracture = dot(channel,vec2(.61,.47))+.61*cut;
     vec3 wall = vec3(.5);
     vec3 talus = vec3(.5);
     float cliff = max(exposed,max(land.g,survey.x));
-    if (cliff>.012) {
+    if (cliff>.012 && wood<.92) {
       vec2 warp = vec2(.054*roll.a,.118*drift.a);
       vec2 uv = xz*.0044 + vec2(.00062,.003)*vTlWorldPos.y;
       talus = textureGrad(uRockRelief,uv+warp,dx*.0044,dy*.0044).rgb;
       wall = talus;
       #ifndef SNOW_MOBILE
-        if (cliff>.22 && camD<4300.) {
+        if (cliff>.22 && wood<.38 && camD<4300.) {
           vec3 vertical = wallSample(uRockRelief,vTlWorldPos,baseN,vec2(.011,.019),warp*.52);
           wall = mix(talus,vertical,smoothstep(.22,.65,cliff)*(1.-smoothstep(3200.,4300.,camD)));
         }
@@ -302,7 +330,15 @@ const surroundings = /* glsl */ `
     cornice = scarp*facets.w;
     vec3 granite = mix(vec3(.09,.089,.087),vec3(.315,.284,.257),clamp(.61*wall.b+.45*talus.b,0.,1.));
     col *= 1.+scarp*(.12*cut*exposed-.22*survey.x*survey.y-.31*survey.z*farGrade);
+    rock*=1.-max(wood,understory*(1.-beltFade));
     col = mix(col,granite,rock);
+    // The lee face and the bed of a drainage see less sky, even
+    // when the neighbouring shoulder has already blocked the sun.
+    col*=1.-.255*fillGully*scarp-.33*cornice*farGrade;
+    if(wood>0.){
+      col=canopySnow(col,wood,grove,.32*talus.b+.68*drift.a);
+      trees=max(trees,wood);
+    }
     relief += scarp*(grade-baseN.xz+channel*(.38-.38*farGrade)+facets.xy);
   }
 
@@ -408,6 +444,9 @@ const lighting = /* glsl */ `
     #endif
     float mirror = saturate(2.*lightCos*mu-dot(geometryViewDir,directLight.direction));
     float reflection = pow(mirror,16.)*(.012+.152*ice)*(.19+.81*rim)*(1.-.72*uAlpineSun.w);
+    // Broad grazing reflection on compressed ice only. The same
+    // shadowed sun term as the snow keeps this out of unlit troughs.
+    reflection+=ice*ice*phase*phase*rim*mirror*.064*(1.-uAlpineSun.w)*groomed;
     float glint = sparkle*(.36+.64*mirror)*smoothstep(.01,.23,lightCos);
     // Round the diffuse shoulder in linear light, preserving hue. Let
     // a few crystals reach the camera's full highlight range.
@@ -438,6 +477,8 @@ export function terrainMaterial(t: TerrainField, mobile: boolean, kind: 'ground'
       uWear: {value:t.traffic},
       uDoors: {value:t.doors.entries},
       uErosion: {value:t.scree},
+      uTimber: {value:t.timber},
+      uBaseElev: {value:t.meta?.baseElev ?? 0},
       uRockRelief: {value:t.rockRelief},
       uTracked: {value:t.ruttedSnow},
       uPowder: {value:t.powderRelief},

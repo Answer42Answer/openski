@@ -51,7 +51,7 @@ export function corduroyStrength(t:TerrainField,x:number,z:number){
     (bearing>.71?z:x)/42+.034*h,1)-128/255)*smooth(Math.abs(bearing-.71),0,.11):0;
   const marks=Math.abs(dents*run)*(.21+.69*Math.min(1.25,rate));
   const intact=1-.46*worn*worn;
-  return (1-smooth(t.cover?.apron?.at(x,z)??0,.55,1))*smooth(run,.29,.84)*intact*(1-smooth(marks,.033,.19))
+  return (1-smooth(t.cover?.apron?.at(x,z)??0,.55,1))*smooth(run,.29,.84)*intact*(1-.81*smooth(marks,.012,.104))
     *(1-smooth(Math.abs(imprintAt(t,x,z)),.01,.39));
 }
 
@@ -189,7 +189,7 @@ export const groomerFlow=/* glsl */`
 export const combRelief=/* glsl */`
   float comb=(1.-smoothstep(.55,1.,apron))*(1.-.74*joinLip)*smoothstep(.29,.84,run)*(1.-crushed)
     *(1.-.46*worn*worn)
-    *(1.-smoothstep(.033,.19,abs(marks)*aging));
+    *passDepth*(1.-.81*swept);
   #ifdef SNOW_MOBILE
     comb*=1.-smoothstep(26.,38.,camD);
   #else

@@ -133,6 +133,17 @@ export function pisteWearMap() {
           const h=alpha*(.08+Math.max(0,cut)*.87);
           lip.addColorStop(t,'rgba(255,255,255,'+h+')');
         }
+        // The board sweeps a broader, shallow polished bed before
+        // the loaded edge forms the narrow lip. Reuse the same arc
+        // and pressure gradient, including its periodic boundary.
+        if (!double) {
+          ctx.save();
+          ctx.lineWidth=w*2.6;
+          ctx.globalAlpha=.29;
+          ctx.strokeStyle=grad;
+          ctx.stroke(path);
+          ctx.restore();
+        }
         ctx.save();
         ctx.translate(bank*w*.43,0);
         ctx.lineWidth=w*(double?1.89:1.74);
@@ -175,6 +186,18 @@ export function pisteWearMap() {
   }
   const boots=ctx.getImageData(0,0,n,n).data;
   for(let i=0;i<boots.length;i+=4)wear.data[i]=boots[i];
+  // Loose clusters just beyond the churned lips. Wrap the 4 cm
+  // grains in the same height tile so the normal and mips agree.
+  for(let y=0;y<n;y+=2)for(let x=0;x<n;x+=2){
+    const lip=wear.data[(y*n+x)*4+1]-128;
+    if(lip<9 || random()>.064)continue;
+    const side=random()<.5?-1:1;
+    for(let i=0;i<5;i++){
+      const u=(x+side*(2+Math.floor(5*random())))&(n-1);
+      const v=(y+Math.floor(8*random())-4)&(n-1);
+      wear.data[(v*n+u)*4+1]+=Math.min(45,lip)*(.29+.64*random());
+    }
+  }
   cutSlopes(wear.data,n);
   const texture = new THREE.DataTexture(new Uint8Array(wear.data.buffer),n,n);
   texture.flipY = texture.generateMipmaps = true;

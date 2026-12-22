@@ -29,6 +29,18 @@ vec3 forestNeedles(vec3 base, float part, float catchment, float up) {
   return base * pigment + vec3(.008, .022, .024) * (1. - pigment);
 }
 
+// Filtered twig cards otherwise accumulate into an opaque black crown.
+// Only the woody strokes and their upper frost survive minification.
+// Use the same transfer for the live tree and its octahedral bake.
+float twigCoverage(float alpha) {
+  return clamp((alpha-.249)*1.06,0.,1.);
+}
+vec4 winterTwigs(vec3 bark,vec3 n,float frost,float height) {
+  float rime=smoothstep(.156,.389,frost+.18*n.y)*(.38+.46*height);
+  vec3 wood=vec3(.112,.098,.09)+bark*.73;
+  return vec4(mix(wood,vec3(.59,.66,.74),rime),rime);
+}
+
 vec4 applyForestSnowClumps(
   vec3 baseRgb,
   vec3 wN,

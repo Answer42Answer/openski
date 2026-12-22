@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { TerrainField } from './TerrainField';
+import { cellKey32, type ForestPlacementResult } from './ForestPlacement';
 import {
   AIRBORNE_SNOW_FRAG_SHADER,
   AIRBORNE_SNOW_VERT_PARS,
@@ -12,18 +13,20 @@ import {
 
 /**
  * Single-draw loose canopy snow shedding (`CanopySnowfall`):
- *   - Sheds cascading bough clumps (6–12 cm) & airy powder veils (20–48 cm) from nearby
- *     snow-laden trees when a wind gust bends a bough or the rider sweeps past a crown.
- *   - Costs effectively 0 ms when no trees are near the camera or no canopy snow is airborne:
- *     fast AABB rejection skips >99% of forest instances before any hypot/segment math,
- *     compact `highWater` limits GPU instances to active sheds only, and `mesh.visible = false`
- *     elides the draw call completely when idle.
+ *   - Sheds cascading bough clumps (6–12 cm) & soft powder veils (20–44 cm) from nearby
+ *     snow-laden trees when a brisk wind gust bends a bough or the rider sweeps close past a crown.
+ *   - Near-zero idle cost even in dense forests (e.g., Songhua Lake):
+ *       * Queries ForestPlacement's 32 m spatial cell hash (1–4 cells) instead of scanning
+ *         thousands of 64-byte InstancedMesh matrices every frame.
+ *       * Wind-gust shedding only activates in genuinely breezy wind (> 5.2 m/s / ~19 km/h),
+ *         so calm straight runs cost 0 draw calls, 0 GPU uploads, and < 0.005 ms CPU.
+ *       * Uses fast 3-tap base-DEM slopes instead of powderSupport getNormal calls.
  */
 
-const CANOPY_CAP_DESKTOP = 256;
-const CANOPY_CAP_MOBILE = 96;
+const CANOPY_CAP_DESKTOP = 144;
+const CANOPY_CAP_MOBILE = 56;
 const COOLDOWN_SLOTS = 256;
-const GUST_CAM_RANGE_SQ = 44 * 44;
+const GUST_CAM_RANGE_SQ = 38 * 38;
 
 export class CanopySnowfall {
   public readonly mesh: THREE.Mesh;
@@ -33,7 +36,7 @@ export class CanopySnowfall {
   public totalParticlesSpawned = 0;
 
   private readonly capacity: number;
-  private readonly buffer: THREE.InterleavedBuffer;
+  private readonly buffer: THREE.InstancedInterleavedBuffer;
   private readonly rangePool = createUpdateRangePool(4);
   private readonly geo: THREE.InstancedBufferGeometry;
   private readonly mat: THREE.ShaderMaterial;
@@ -48,14 +51,13 @@ export class CanopySnowfall {
   private readonly treeCooldownUntil = new Float64Array(COOLDOWN_SLOTS);
 
   private boundForestGroup: THREE.Object3D | null = null;
+  private forestPlacement: ForestPlacementResult | null = null;
   private readonly nearBatches: THREE.InstancedMesh[] = [];
-  private readonly midBatches: THREE.InstancedMesh[] = [];
 
   private explicitTrees: Float32Array | null = null;
 
   private hasPrevRider = false;
   private readonly prevRiderPos = new THREE.Vector3();
-  private readonly tmpNormal = new THREE.Vector3();
 
   private warmupSavedVisible = false;
   private warmupSavedCount = 0;
@@ -153,15 +155,26 @@ export class CanopySnowfall {
 
           vec3 eyeVec = centerPos - cameraPosition;
           float camDist = length(eyeVec);
-          if (camDist < 0.85 || camDist > 64.0) {
+          if (camDist < 0.85 || camDist > 60.0) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
           }
+
+          float form = smoothstep(0.0, 0.12, age);
+          float fade = 1.0 - smoothstep(0.35, 1.0, t);
+          float distFade = (1.0 - smoothstep(38.0, 58.0, camDist)) * smoothstep(0.85, 2.0, camDist);
+          float bedFade = smoothstep(0.0, 0.16, centerPos.y - bedY);
+          float alpha = form * fade * distFade * bedFade * mix(0.36, 0.78, isClump);
+          if (alpha <= 0.005) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+
           vec3 camFwd = eyeVec / camDist;
           vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
 
           float radius = baseSize * mix(0.78 + 0.55 * smoothstep(0.0, 0.85, t), 1.0, isClump);
-          radius = min(radius, max(0.035, camDist * 0.065));
+          radius = min(radius, max(0.035, camDist * 0.062));
 
           vec3 fallVel = vec3(
             iVelocity.x * att + uWindVec.x * (1.0 - att) * 0.65,
@@ -172,7 +185,7 @@ export class CanopySnowfall {
           float pLen = length(proj);
           vec3 axisU = pLen > 0.15 ? (proj / pLen) : camUp;
           vec3 axisV = normalize(cross(camFwd, axisU));
-          float stretchU = mix(1.45, 1.18, isClump);
+          float stretchU = mix(1.42, 1.18, isClump);
 
           vec3 wp = centerPos
             + axisU * (position.x * radius * 2.0 * stretchU)
@@ -185,12 +198,7 @@ export class CanopySnowfall {
           float flipY = fract(seed * 11.3) > 0.5 ? 1.0 : -1.0;
           vAtlasUv = snowAtlasUv(position.xy, tileIdx, flipX, flipY);
           vSunInQuad = vec2(dot(uSunDir, axisU) * flipX, dot(uSunDir, axisV) * flipY);
-
-          float form = smoothstep(0.0, 0.12, age);
-          float fade = 1.0 - smoothstep(0.35, 1.0, t);
-          float distFade = (1.0 - smoothstep(42.0, 62.0, camDist)) * smoothstep(0.85, 2.0, camDist);
-          float bedFade = smoothstep(0.0, 0.16, centerPos.y - bedY);
-          vAlpha = form * fade * distFade * bedFade * mix(0.40, 0.82, isClump);
+          vAlpha = alpha;
 
           computeSnowVertexLight(centerPos, camDist, mix(1.40, 0.95, isClump), vLitColor, vShadeColor, vBacklitGlow);
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
@@ -257,18 +265,23 @@ export class CanopySnowfall {
     if (this.boundForestGroup && this.boundForestGroup.parent) return;
 
     this.boundForestGroup = null;
+    this.forestPlacement = null;
     this.nearBatches.length = 0;
-    this.midBatches.length = 0;
 
     const forest = root.getObjectByName('WinterForestSystem');
     if (!forest) return;
 
     this.boundForestGroup = forest;
+    const placement = forest.userData?.forestPlacement as ForestPlacementResult | undefined;
+    if (placement && placement.count > 0 && placement.cells) {
+      this.forestPlacement = placement;
+      return;
+    }
+
     for (let i = 0; i < forest.children.length; i++) {
       const child = forest.children[i] as THREE.InstancedMesh;
       if (!child.isInstancedMesh) continue;
       if (child.name.startsWith('ForestNear_')) this.nearBatches.push(child);
-      else if (child.name.startsWith('ForestMid_')) this.midBatches.push(child);
     }
   }
 
@@ -292,9 +305,14 @@ export class CanopySnowfall {
     biasDirZ: number,
     snowTime: number
   ): void {
-    const nrm = this.terrain.getNormal(tx, tz, this.tmpNormal, 1.2);
-    const ny = Math.max(0.32, nrm.y);
-    const slopePack = packSlopeXZ(-nrm.x / ny, -nrm.z / ny);
+    // Fast 3-tap base-DEM slope instead of expensive powderSupport getNormal!
+    const getBase = this.terrain.getBaseHeight
+      ? (x: number, z: number) => this.terrain.getBaseHeight(x, z)
+      : (x: number, z: number) => this.terrain.getHeight(x, z);
+    const hC = getBase(tx, tz);
+    const slopeX = THREE.MathUtils.clamp((getBase(tx + 1.5, tz) - hC) / 1.5, -1.4, 1.4);
+    const slopeZ = THREE.MathUtils.clamp((getBase(tx, tz + 1.5) - hC) / 1.5, -1.4, 1.4);
+    const slopePack = packSlopeXZ(slopeX, slopeZ);
     const wind = this.uniforms.uWindVec.value;
     const arr = this.buffer.array as Float32Array;
 
@@ -311,12 +329,11 @@ export class CanopySnowfall {
       const dx = Math.cos(ang) * boughR * 0.7 + biasDirX * boughR * 0.42;
       const dz = Math.sin(ang) * boughR * 0.7 + biasDirZ * boughR * 0.42;
 
-      const isClump = r3 < 0.40;
-      // Clumps 6–12 cm diameter (radius 0.03..0.06 m); veils 24–44 cm diameter (radius 0.12..0.22 m)
+      const isClump = r3 < 0.36;
       const radius = isClump
-        ? THREE.MathUtils.clamp((0.032 + 0.028 * r1) * (0.8 + 0.3 * snowLoad), 0.028, 0.060)
+        ? THREE.MathUtils.clamp((0.030 + 0.026 * r1) * (0.8 + 0.3 * snowLoad), 0.028, 0.060)
         : THREE.MathUtils.clamp((0.12 + 0.10 * r1) * (0.8 + 0.3 * snowLoad), 0.10, 0.22);
-      const realLife = isClump ? 1.25 + 0.75 * r0 : 1.55 + 1.05 * r0;
+      const realLife = isClump ? 1.15 + 0.65 * r0 : 1.45 + 0.90 * r0;
       const dropMetersInt = Math.max(1, Math.min(24, Math.round(dropH)));
       const packedLife = dropMetersInt * 10 + Math.min(9.2, realLife);
 
@@ -374,7 +391,8 @@ export class CanopySnowfall {
     }
 
     const hasExplicit = !!this.explicitTrees && this.explicitTrees.length >= 6;
-    const hasSceneForest = this.nearBatches.length > 0 || this.midBatches.length > 0;
+    const placement = this.forestPlacement;
+    const hasSceneForest = placement !== null || this.nearBatches.length > 0;
 
     if (!hasExplicit && !hasSceneForest) {
       const active = snowTime < this.lastExpiry;
@@ -389,15 +407,16 @@ export class CanopySnowfall {
       this.hasPrevRider = true;
     }
 
-    // 1. Rider-pass tree shedding (fast AABB rejection skips >99% of trees in 2 float checks!)
-    if (skiModeActive && speed > 2.1) {
+    // 1. Rider-pass tree shedding: O(1) 32 m spatial-cell lookup (touches 1–4 cells, ZERO full-batch scans!)
+    if (skiModeActive && speed > 2.2) {
       const ax = this.prevRiderPos.x;
       const az = this.prevRiderPos.z;
       const bx = riderPos.x;
       const bz = riderPos.z;
       const midX = 0.5 * (ax + bx);
       const midZ = 0.5 * (az + bz);
-      const maxTrigPad = 6.5 + Math.min(1.6, speed * 0.075);
+      const speedPad = Math.min(1.2, speed * 0.06);
+      const maxTrigPad = 5.4 + speedPad;
       const halfSpanX = 0.5 * Math.abs(bx - ax) + maxTrigPad;
       const halfSpanZ = 0.5 * Math.abs(bz - az) + maxTrigPad;
       const mobileScale = this.mobilePerf ? 0.42 : 1.0;
@@ -417,22 +436,65 @@ export class CanopySnowfall {
           const crownR = tArr[o + 3];
           const treeH = tArr[o + 4];
 
-          const trigR = crownR + 1.85 + Math.min(1.6, speed * 0.075);
+          const trigR = crownR + 1.35 + speedPad;
           const d2 = CanopySnowfall.segmentDistSqXZ(ax, az, bx, bz, tx, tz);
           if (d2 > trigR * trigR) continue;
 
           const slot = this.treeHashSlot(tx, tz);
           if (snowTime < this.treeCooldownUntil[slot]) continue;
-          this.treeCooldownUntil[slot] = snowTime + 3.4;
+          this.treeCooldownUntil[slot] = snowTime + 4.2;
 
           const prox = 1 - Math.sqrt(d2) / trigR;
-          const count = Math.max(4, Math.round((10 + 12 * snowLoad * (0.5 + 0.5 * prox)) * mobileScale));
+          const count = Math.max(4, Math.round((10 + 10 * snowLoad * (0.5 + 0.5 * prox)) * mobileScale));
           const toRiderLen = Math.max(0.1, Math.hypot(bx - tx, bz - tz));
           this.spawnBoughBurst(
             tx, ty, tz, crownR, treeH, snowLoad, count, 0.20, 0.66,
             (bx - tx) / toRiderLen, (bz - tz) / toRiderLen, snowTime
           );
           this.totalRiderBursts++;
+        }
+      } else if (placement) {
+        const invCell = 1 / placement.cellSize;
+        const minCx = Math.floor((midX - halfSpanX) * invCell);
+        const maxCx = Math.floor((midX + halfSpanX) * invCell);
+        const minCz = Math.floor((midZ - halfSpanZ) * invCell);
+        const maxCz = Math.floor((midZ + halfSpanZ) * invCell);
+        const { tx: arrX, ty: arrY, tz: arrZ, scaleXZ, scaleY, snowLoad: arrSnow, cells } = placement;
+
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            const cell = cells.get(cellKey32(cx, cz));
+            if (!cell) continue;
+            const end = cell.start + cell.count;
+            for (let idx = cell.start; idx < end; idx++) {
+              const snowByte = arrSnow[idx];
+              if (snowByte < 41) continue; // < 0.16
+              const tx = arrX[idx];
+              if (Math.abs(tx - midX) > halfSpanX) continue;
+              const tz = arrZ[idx];
+              if (Math.abs(tz - midZ) > halfSpanZ) continue;
+
+              const crownR = Math.max(1.1, 1.95 * scaleXZ[idx]);
+              const trigR = crownR + 1.35 + speedPad;
+              const d2 = CanopySnowfall.segmentDistSqXZ(ax, az, bx, bz, tx, tz);
+              if (d2 > trigR * trigR) continue;
+
+              const slot = this.treeHashSlot(tx, tz);
+              if (snowTime < this.treeCooldownUntil[slot]) continue;
+              this.treeCooldownUntil[slot] = snowTime + 4.2;
+
+              const snowLoad = snowByte * (1 / 255);
+              const treeH = Math.max(4.5, 11.2 * scaleY[idx]);
+              const prox = 1 - Math.sqrt(d2) / trigR;
+              const burstN = Math.max(4, Math.round((8 + 10 * snowLoad * (0.5 + 0.5 * prox)) * mobileScale));
+              const toRiderLen = Math.max(0.1, Math.hypot(bx - tx, bz - tz));
+              this.spawnBoughBurst(
+                tx, arrY[idx], tz, crownR, treeH, snowLoad, burstN, 0.20, 0.66,
+                (bx - tx) / toRiderLen, (bz - tz) / toRiderLen, snowTime
+              );
+              this.totalRiderBursts++;
+            }
+          }
         }
       } else {
         for (let b = 0; b < this.nearBatches.length; b++) {
@@ -458,16 +520,16 @@ export class CanopySnowfall {
             const crownR = Math.max(1.1, 1.95 * scaleXZ);
             const treeH = Math.max(4.5, 11.2 * scaleY);
 
-            const trigR = crownR + 1.85 + Math.min(1.6, speed * 0.075);
+            const trigR = crownR + 1.35 + speedPad;
             const d2 = CanopySnowfall.segmentDistSqXZ(ax, az, bx, bz, tx, tz);
             if (d2 > trigR * trigR) continue;
 
             const slot = this.treeHashSlot(tx, tz);
             if (snowTime < this.treeCooldownUntil[slot]) continue;
-            this.treeCooldownUntil[slot] = snowTime + 3.4;
+            this.treeCooldownUntil[slot] = snowTime + 4.2;
 
             const prox = 1 - Math.sqrt(d2) / trigR;
-            const burstN = Math.max(4, Math.round((10 + 12 * snowLoad * (0.5 + 0.5 * prox)) * mobileScale));
+            const burstN = Math.max(4, Math.round((8 + 10 * snowLoad * (0.5 + 0.5 * prox)) * mobileScale));
             const toRiderLen = Math.max(0.1, Math.hypot(bx - tx, bz - tz));
             this.spawnBoughBurst(
               tx, ty, tz, crownR, treeH, snowLoad, burstN, 0.20, 0.66,
@@ -480,14 +542,14 @@ export class CanopySnowfall {
     }
     this.prevRiderPos.copy(riderPos);
 
-    // 2. Throttled wind-gust canopy shedding strictly within 44 m of camera
+    // 2. Throttled wind-gust canopy shedding: ONLY in genuinely breezy wind (> 5.2 m/s / ~19 km/h)
     const wind = this.uniforms.uWindVec.value;
     const windSpeed = Math.hypot(wind.x, wind.z);
-    const gustDrive = THREE.MathUtils.smoothstep(windSpeed, 2.6, 12.5);
+    const gustDrive = THREE.MathUtils.smoothstep(windSpeed, 5.2, 13.0);
     if (gustDrive > 0.02) {
-      const probesPerSec = (8 + 26 * gustDrive) * (this.mobilePerf ? 0.45 : 1.0);
+      const probesPerSec = (3 + 14 * gustDrive) * (this.mobilePerf ? 0.45 : 1.0);
       this.gustBudgetAcc += safeDt * probesPerSec;
-      const probeTicks = Math.min(this.mobilePerf ? 2 : 4, Math.floor(this.gustBudgetAcc));
+      const probeTicks = Math.min(this.mobilePerf ? 1 : 2, Math.floor(this.gustBudgetAcc));
       this.gustBudgetAcc -= probeTicks;
 
       const windDirX = windSpeed > 0.1 ? wind.x / windSpeed : -1;
@@ -521,6 +583,30 @@ export class CanopySnowfall {
             snowLoad = tArr[o + 5];
             phase = (idx * 0.6180339887) % 1;
             found = true;
+          }
+        } else if (placement) {
+          // O(1) probe in the 3×3 spatial cells around the camera
+          const invCell = 1 / placement.cellSize;
+          const camCx = Math.floor(cameraPos.x * invCell);
+          const camCz = Math.floor(cameraPos.z * invCell);
+          const cellPick = cursor % 9;
+          const dcx = (cellPick % 3) - 1;
+          const dcz = Math.floor(cellPick / 3) - 1;
+          const cell = placement.cells.get(cellKey32(camCx + dcx, camCz + dcz));
+          if (cell && cell.count > 0) {
+            const idx = cell.start + (Math.floor(cursor / 9) % cell.count);
+            tx = placement.tx[idx];
+            tz = placement.tz[idx];
+            const dx = tx - cameraPos.x;
+            const dz = tz - cameraPos.z;
+            if (dx * dx + dz * dz <= GUST_CAM_RANGE_SQ) {
+              ty = placement.ty[idx];
+              crownR = Math.max(1.1, 1.95 * placement.scaleXZ[idx]);
+              treeH = Math.max(4.5, 11.2 * placement.scaleY[idx]);
+              snowLoad = placement.snowLoad[idx] * (1 / 255);
+              phase = (idx * 0.6180339887) % 1;
+              found = true;
+            }
           }
         } else {
           const totalBatches = this.nearBatches.length;
@@ -559,14 +645,14 @@ export class CanopySnowfall {
         if (!found || snowLoad < 0.20) continue;
 
         const gustWave = Math.sin(snowTime * 0.92 + tx * 0.044 + tz * 0.036 + phase * 6.2831853);
-        const threshold = THREE.MathUtils.lerp(0.84, 0.56, gustDrive);
+        const threshold = THREE.MathUtils.lerp(0.86, 0.60, gustDrive);
         if (gustWave < threshold) continue;
 
         const slot = this.treeHashSlot(tx, tz);
         if (snowTime < this.treeCooldownUntil[slot]) continue;
-        this.treeCooldownUntil[slot] = snowTime + THREE.MathUtils.lerp(5.2, 2.6, gustDrive);
+        this.treeCooldownUntil[slot] = snowTime + THREE.MathUtils.lerp(11.0, 5.5, gustDrive);
 
-        const burstN = Math.max(3, Math.round((6 + 10 * snowLoad * gustDrive) * mobileScale));
+        const burstN = Math.max(3, Math.round((5 + 7 * snowLoad * gustDrive) * mobileScale));
         this.spawnBoughBurst(
           tx, ty, tz, crownR, treeH, snowLoad, burstN, 0.42, 0.88, windDirX, windDirZ, snowTime
         );

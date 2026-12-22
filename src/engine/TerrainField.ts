@@ -334,7 +334,11 @@ export class TerrainField {
     return corduroyStrength(this,x,z);
   }
 
-  public sampleSplat(x: number, z: number): [number, number, number, number] {
+  public sampleSplat(
+    x: number,
+    z: number,
+    out?: [number, number, number, number]
+  ): [number, number, number, number] {
     const half = this.meta.worldSize * 0.5;
     const px = Math.floor(
       THREE.MathUtils.clamp(((x + half) / this.meta.worldSize) * (this.splatSize - 1), 0, this.splatSize - 1)
@@ -343,12 +347,18 @@ export class TerrainField {
       THREE.MathUtils.clamp(((z + half) / this.meta.worldSize) * (this.splatSize - 1), 0, this.splatSize - 1)
     );
     const idx = (py * this.splatSize + px) * 4;
-    return [
-      this.splatData[idx] / 255,
-      this.splatData[idx + 1] / 255,
-      this.splatData[idx + 2] / 255,
-      this.splatData[idx + 3] / 255,
-    ];
+    const r = this.splatData[idx] / 255;
+    const g = this.splatData[idx + 1] / 255;
+    const b = this.splatData[idx + 2] / 255;
+    const a = this.splatData[idx + 3] / 255;
+    if (out) {
+      out[0] = r;
+      out[1] = g;
+      out[2] = b;
+      out[3] = a;
+      return out;
+    }
+    return [r, g, b, a];
   }
 
   public sampleWinterCover(x: number, z: number): number | null {

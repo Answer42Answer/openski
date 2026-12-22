@@ -124,7 +124,7 @@ export class SnowVFX {
   }
 
   /** Backwards-compatible accessors used by flatland butter verification harness. */
-  public get spray(): THREE.InterleavedBuffer {
+  public get spray(): THREE.InstancedInterleavedBuffer {
     return this.volume.particles;
   }
 
@@ -186,7 +186,9 @@ export class SnowVFX {
     camera: THREE.PerspectiveCamera,
     height: number,
     _time: number,
-    sunShadowMatrix?: THREE.Matrix4
+    sunShadowMatrix?: THREE.Matrix4,
+    sunLight?: THREE.DirectionalLight,
+    hemiLight?: THREE.HemisphereLight
   ): void {
     this.uniforms.uBufferHeight.value = height;
     if (sunShadowMatrix && this.terrain.snowDepth) {
@@ -194,6 +196,16 @@ export class SnowVFX {
       this.uniforms.uHasSunShadow.value = this.uniforms.uNightFactor.value < 0.88 ? 1 : 0;
     } else {
       this.uniforms.uHasSunShadow.value = 0;
+    }
+
+    if (sunLight) {
+      this.uniforms.uSunColor.value.copy(sunLight.color);
+      this.uniforms.uSunIntensity.value = sunLight.intensity;
+    }
+    if (hemiLight) {
+      this.uniforms.uHemiSky.value.copy(hemiLight.color);
+      this.uniforms.uHemiGround.value.copy(hemiLight.groundColor);
+      this.uniforms.uHemiIntensity.value = hemiLight.intensity;
     }
 
     const sceneFog = this.group.parent && (this.group.parent as THREE.Scene).fog;
@@ -233,6 +245,27 @@ export class SnowVFX {
     if (sunDir) this.uniforms.uSunDir.value.copy(sunDir).normalize();
     if (sunColor) this.uniforms.uSunColor.value.copy(sunColor);
     if (nightFactor !== undefined) this.uniforms.uNightFactor.value = nightFactor;
+    if (tod === 'morning') {
+      this.uniforms.uSunIntensity.value = 8.4;
+      this.uniforms.uHemiSky.value.setHex(0x9aafcd);
+      this.uniforms.uHemiGround.value.setHex(0xd2c4b5);
+      this.uniforms.uHemiIntensity.value = 1.47;
+    } else if (tod === 'noon') {
+      this.uniforms.uSunIntensity.value = 9.6;
+      this.uniforms.uHemiSky.value.setHex(0x90adda);
+      this.uniforms.uHemiGround.value.setHex(0xd6e1ee);
+      this.uniforms.uHemiIntensity.value = 1.69;
+    } else if (tod === 'sunset') {
+      this.uniforms.uSunIntensity.value = 6.6;
+      this.uniforms.uHemiSky.value.setHex(0x8ca4ca);
+      this.uniforms.uHemiGround.value.setHex(0xdda37e);
+      this.uniforms.uHemiIntensity.value = 1.69;
+    } else if (tod === 'night') {
+      this.uniforms.uSunIntensity.value = 0.62;
+      this.uniforms.uHemiSky.value.setHex(0x1a3158);
+      this.uniforms.uHemiGround.value.setHex(0x0d172a);
+      this.uniforms.uHemiIntensity.value = 0.42;
+    }
     this.blowing.setTimeOfDay(tod);
   }
 

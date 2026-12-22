@@ -1661,7 +1661,7 @@ export class SkiEngine {
     this.character.visor?.capture(this.renderer,this.camera,this.character,this.elapsed,
       this.mode==='ski' && !!this.postFX.gtaoPass?.enabled);
     const frustum = this.resortBuilder.prepareView(this.camera,lightView,sceneHeight,sun.shadow.matrix);
-    this.vfx.expose(this.camera,sceneHeight,this.elapsed,sun.shadow.matrix);
+    this.vfx.expose(this.camera,sceneHeight,this.elapsed,sun.shadow.matrix,sun,this.atmosphere.hemiLight);
     this.atmosphere.horizonVisibility?.update(frustum,this.camera.position);
     this.crowd.prepareView(this.camera.position, frustum, this.resortBuilder.detailRange,lightView,
       this.mobilePerf?undefined:this.character.container.position,

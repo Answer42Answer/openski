@@ -8,29 +8,34 @@ import { packSlopeXZ } from './SprayLighting';
 
 /**
  * Discrete snow sprite families packed into `iSizeKind = kind * 16.0 + radiusM`:
- *   0 = Powdery multi-grain cluster (2–7 cm diameter, atlas row 0)
- *   1 = Jagged fractured snow clump (5–12 cm diameter, atlas row 1, arcs & settles briefly)
- *   2 = Sparkling fine snow grain (2–5 cm diameter, atlas row 0, crisp backlit glint)
- *   3 = Dense ragged sheet-body puff (20–38 cm diameter, atlas row 2, opaque white near edge)
- *   4 = Pale trailing mist / torn rim wisp (26–60 cm diameter, atlas rows 2–3, drifts downwind)
+ *   0 = Fine powdery snow grain cluster (2–7 cm diameter, atlas row 0)
+ *   1 = Jagged fractured snow clump (5.5–12 cm diameter, atlas row 1, sparse — arcs & settles briefly)
+ *   2 = Crisp sparkling fine grain / crystal (1.8–4.2 cm diameter, atlas row 0, bright backlit glint)
+ *   3 = Cohesive soft-edged sheet-body puff (20–48 cm base, atlas row 2, overlaps into one breaking sheet)
+ *   4 = Ultra-soft trailing cloud / pale mist (32–125 cm expanded, atlas row 3, lingers downwind)
+ *   5 = Thick fluffy powder bow-wave & hanging turn wave (36–115 cm expanded, rows 2–3, hangs 0.6–1.2 s)
  */
 export const SPRAY_KIND_GRAIN = 0;
 export const SPRAY_KIND_CLUMP = 1;
 export const SPRAY_KIND_CHIP = 2;
 export const SPRAY_KIND_SHEET_PUFF = 3;
 export const SPRAY_KIND_MIST = 4;
+export const SPRAY_KIND_POWDER_WAVE = 5;
 
 // Backwards-compatible alias for PressSnow
 export const SPRAY_KIND_FILAMENT = SPRAY_KIND_GRAIN;
 
 export const GRAVITY_GRAIN = 9.81;
 export const GRAVITY_CLUMP = 9.81;
-export const GRAVITY_SHEET_PUFF = 7.2;
-export const GRAVITY_MIST = 1.25;
+export const GRAVITY_SHEET_PUFF = 6.4;
+export const GRAVITY_MIST = 0.85;
+export const GRAVITY_POWDER_WAVE = 2.15;
+
 export const DRAG_GRAIN = 2.05;
 export const DRAG_CLUMP = 1.32;
-export const DRAG_SHEET_PUFF = 2.15;
-export const DRAG_MIST = 2.95;
+export const DRAG_SHEET_PUFF = 2.05;
+export const DRAG_MIST = 2.65;
+export const DRAG_POWDER_WAVE = 3.20;
 
 /** Exact analytic ballistic peak height above slope with linear drag `k` and gravity `g`. */
 export function ballisticPeakHeight(vyRel: number, g: number, k: number): number {
@@ -57,6 +62,8 @@ export interface SprayDiagnostics {
   skidRatio: number;
   carveSharpness: number;
   hardCarveFactor: number;
+  realSinkDepthM: number;
+  powderDrive: number;
   peakHeightM: number;
   plumeWidthM: number;
   lastPlayerGrains: number;
@@ -65,6 +72,7 @@ export interface SprayDiagnostics {
   emittedGrains: number;
   emittedClumps: number;
   emittedMist: number;
+  emittedPowderWaves: number;
   emittedChips: number;
 }
 
@@ -92,13 +100,17 @@ export interface SpraySpawnSink {
 /**
  * Contact-edge snow spray emitter (`SprayEmitter`).
  *
- * Uses slope-relative ballistic launch (`vy = v_horiz · slope + vUp`) so heights match
- * real physical body landmarks regardless of slope steepness:
- *   - Clean carve: ankle to knee (~0.15–0.50 m), crisp on BOTH skis and snowboard
- *   - Hard carve:  knee to waist (~0.45–1.05 m), cohesive curved wave breaking into clumps
- *   - Hockey stop: waist to head (~0.95–1.75 m) and 2–4 m wide, dense opaque wall with torn crest
- *   - Powder turn: tall billowing cloud (1.15–2.1 m) briefly covering the rider + lingering pale mist
- *   - Landing:     low 360° radial ring burst (~0.20–0.62 m) around skis/board
+ * Uses slope-relative ballistic launch (`vy = v_horiz · slope + vUp`) and measures real
+ * sink depth against the visible `SnowCover` surface (`terrain.getHeight` vs smooth `RidingSurface`
+ * height in `riderPos.y`) so deep powder waves emerge cleanly at the snow collar rather than
+ * getting buried beneath displaced pillows:
+ *   - Clean piste carve: ankle to knee (~0.16–0.50 m), overlapping sheet breaking into fine grains
+ *   - Hard piste carve:  knee to waist (~0.48–1.05 m), dense cohesive wave + sparse clumps
+ *   - Hockey stop:       waist to head (~0.98–1.75 m) and 2–4 m wide broadside wall
+ *   - Deep powder straight (40+ km/h): symmetrical knee-high bow wave on both sides + soft trailing cloud
+ *   - Hard powder turn:  dense white waist-to-chest wave hanging 0.6–1.2 s before thinning out
+ *   - Landing:           irregular directional splash forward & to the sides along travel,
+ *                        stronger under tail & nose, scaled by impact (small puff on soft landings)
  */
 export class SprayEmitter {
   private rngState = 0x9e3779b9;
@@ -118,11 +130,18 @@ export class SprayEmitter {
   private readonly tmpDeckAxis = new THREE.Vector3();
   private readonly tmpDeckRight = new THREE.Vector3();
 
+  // Pre-allocated landing jet lobe parameters (zero per-frame heap allocation)
+  private readonly jetAng = new Float32Array(5);
+  private readonly jetSpeed = new Float32Array(5);
+  private readonly jetUp = new Float32Array(5);
+
   public readonly diagnostics: SprayDiagnostics = {
     shearFlux: 0,
     skidRatio: 0,
     carveSharpness: 0,
     hardCarveFactor: 0,
+    realSinkDepthM: 0,
+    powderDrive: 0,
     peakHeightM: 0,
     plumeWidthM: 0,
     lastPlayerGrains: 0,
@@ -131,6 +150,7 @@ export class SprayEmitter {
     emittedGrains: 0,
     emittedClumps: 0,
     emittedMist: 0,
+    emittedPowderWaves: 0,
     emittedChips: 0,
   };
 
@@ -155,6 +175,8 @@ export class SprayEmitter {
     d.skidRatio = 0;
     d.carveSharpness = 0;
     d.hardCarveFactor = 0;
+    d.realSinkDepthM = 0;
+    d.powderDrive = 0;
     d.peakHeightM = 0;
     d.plumeWidthM = 0;
     d.lastPlayerGrains = 0;
@@ -163,9 +185,14 @@ export class SprayEmitter {
     d.emittedGrains = 0;
     d.emittedClumps = 0;
     d.emittedMist = 0;
+    d.emittedPowderWaves = 0;
     d.emittedChips = 0;
   }
 
+  /**
+   * Compute contact-edge world spawn position using the pre-sampled local snow surface tangent plane
+   * (zero per-particle terrain.getHeight calls -> eliminates 60–80 powderSupport calls/frame!).
+   */
   private sampleContactEdgePoint(
     deck: DeckFlex | null,
     stationZ: number,
@@ -173,6 +200,7 @@ export class SprayEmitter {
     railTrackX: number,
     board: boolean,
     riderPos: THREE.Vector3,
+    emergeY: number,
     right: THREE.Vector3,
     aft: THREE.Vector3,
     slopeX: number,
@@ -198,8 +226,8 @@ export class SprayEmitter {
           if (this.tmpDeckRight.dot(right) < 0) this.tmpDeckRight.negate();
           deck.world(sampleZ, this.tmpDeckPt);
           out.copy(this.tmpDeckPt).addScaledVector(this.tmpDeckRight, edgeSide * halfW);
-          const bed = this.terrain.getHeight(out.x, out.z);
-          out.y = Math.max(bed, Math.min(bed + 0.08, out.y));
+          const localSurfaceY = emergeY + (out.x - riderPos.x) * slopeX + (out.z - riderPos.z) * slopeZ;
+          out.y = Math.max(localSurfaceY, Math.min(localSurfaceY + 0.09, out.y));
           return;
         }
       }
@@ -208,18 +236,21 @@ export class SprayEmitter {
     const latOffset = railTrackX + edgeSide * halfW;
     const wx = riderPos.x + right.x * latOffset + aft.x * stationZ;
     const wz = riderPos.z + right.z * latOffset + aft.z * stationZ;
-    const bedY =
-      Math.abs(this.terrain.getHeight(riderPos.x, riderPos.z) - riderPos.y) < 0.30
-        ? this.terrain.getHeight(wx, wz)
-        : riderPos.y + (wx - riderPos.x) * slopeX + (wz - riderPos.z) * slopeZ;
-    out.set(wx, bedY, wz);
+    const wy = emergeY + (wx - riderPos.x) * slopeX + (wz - riderPos.z) * slopeZ;
+    out.set(wx, wy, wz);
   }
 
-  /** Emit a low 360° radial ring burst around the skis or snowboard on touchdown. */
-  private emitLandingRingBurst(
+  /**
+   * Emit an irregular, broken directional landing splash along the travel vector:
+   *   - Throws snow forward and diagonally to the sides (never a circular doughnut ring)
+   *   - Concentrated strongly under tail (44%) and nose (36%), lighter underfoot (20%)
+   *   - Steeply scaled by impact energy so a soft landing produces a small puff only
+   */
+  private emitLandingSplash(
     sink: SpraySpawnSink,
     snowTime: number,
     riderPos: THREE.Vector3,
+    emergeY: number,
     riderVel: THREE.Vector3,
     right: THREE.Vector3,
     aft: THREE.Vector3,
@@ -230,101 +261,197 @@ export class SprayEmitter {
     leftSki: number,
     rightSki: number,
     pow: number,
-    impact: number
+    impact: number,
+    edgeAngle: number
   ): number {
-    const strength = THREE.MathUtils.clamp(impact, 0.16, 1.0);
+    const s = THREE.MathUtils.clamp((impact - 0.03) / 0.97, 0, 1);
+    if (s <= 0.005) return 0;
+    // Convex impact scaling: soft landing (impact ~0.14) -> energy ~0.045 (small puff only);
+    // hard stomp (impact ~0.88) -> energy ~0.80 (full broken splash).
+    const energy = s * (0.30 + 0.70 * s);
+    const powBoost = 1 + 0.38 * Math.min(1.2, pow);
     const mobileScale = this.mobilePerf ? 0.42 : 1.0;
-    const grainCount = Math.max(28, Math.round((105 + 145 * strength * (1 + 0.28 * pow)) * mobileScale));
-    const puffCount = Math.max(10, Math.round((24 + 28 * strength * (1 + 0.35 * pow)) * mobileScale));
 
-    const rxFoot = isSki ? Math.max(0.24, Math.abs(rightSki - leftSki) * 0.5 + 0.12) : 0.22;
-    const rzFoot = 0.70;
-    const baseY = this.terrain.getHeight(riderPos.x, riderPos.z);
+    const grainCount = Math.max(8, Math.round((14 + 195 * energy * powBoost) * mobileScale));
+    const puffCount = Math.max(3, Math.round((4 + 34 * energy * powBoost) * mobileScale));
+
+    // Horizontal travel direction (forward = direction of motion; fallback = board/ski forward)
+    const hSpeed = Math.hypot(riderVel.x, riderVel.z);
+    const fwdX = hSpeed > 1.2 ? riderVel.x / hSpeed : -aft.x;
+    const fwdZ = hSpeed > 1.2 ? riderVel.z / hSpeed : -aft.z;
+    const travRX = -fwdZ;
+    const travRZ = fwdX;
+
+    // 5 irregular directional jet pockets strictly forward & to the sides (breaks any circular symmetry!)
+    // Base pockets: forward-left, forward-right, side-left, side-right, off-center nose jet
+    const edgeBias = THREE.MathUtils.clamp(-edgeAngle * 0.32, -0.25, 0.25);
+    this.jetAng[0] = -0.58 + (this.nextRand() - 0.5) * 0.34 + edgeBias; // forward-left
+    this.jetAng[1] = 0.58 + (this.nextRand() - 0.5) * 0.34 + edgeBias;  // forward-right
+    this.jetAng[2] = -1.24 + (this.nextRand() - 0.5) * 0.32;            // lateral-left
+    this.jetAng[3] = 1.24 + (this.nextRand() - 0.5) * 0.32;             // lateral-right
+    this.jetAng[4] = (this.nextRand() - 0.5) * 0.50 + edgeBias;         // irregular nose plow jet
+    for (let j = 0; j < 5; j++) {
+      this.jetSpeed[j] = 0.68 + 0.74 * this.nextRand();
+      this.jetUp[j] = 0.72 + 0.62 * this.nextRand();
+    }
+
+    const halfFootX = isSki ? Math.max(0.16, Math.abs(rightSki - leftSki) * 0.5 + 0.06) : 0.15;
     const diag = this.diagnostics;
 
+    // 1. Directional broken grains & sparse clumps (stronger under tail & nose)
     for (let i = 0; i < grainCount; i++) {
       const r0 = this.nextRand();
       const r1 = this.nextRand();
       const r2 = this.nextRand();
       const r3 = this.nextRand();
 
-      const theta = ((i + 0.5 + (r0 - 0.5) * 0.6) / grainCount) * Math.PI * 2;
-      const cT = Math.cos(theta);
-      const sT = Math.sin(theta);
-      const wave = 0.80 + 0.36 * Math.sin(theta * 6.0 + 0.5) * Math.cos(theta * 3.0 - 0.4);
+      // 44% under tail, 36% under nose, 20% mid-edge
+      let stationZ: number;
+      let zoneGain: number;
+      let lobeIdx: number;
+      if (r0 < 0.44) {
+        // Tail stomp: strong outward-and-forward side shear under tail
+        stationZ = 0.34 + 0.46 * r1;
+        zoneGain = 1.08;
+        lobeIdx = r2 < 0.5 ? (r3 < 0.55 ? 2 : 0) : (r3 < 0.55 ? 3 : 1);
+      } else if (r0 < 0.80) {
+        // Nose slap: strong forward & forward-diagonal plow along travel
+        stationZ = -0.80 + 0.48 * r1;
+        zoneGain = 1.04;
+        lobeIdx = r2 < 0.38 ? 0 : r2 < 0.76 ? 1 : 4;
+      } else {
+        // Mid-edge squeeze
+        stationZ = -0.32 + 0.66 * r1;
+        zoneGain = 0.74;
+        lobeIdx = r2 < 0.5 ? 2 : 3;
+      }
 
-      const shell = 0.70 + 0.36 * r1;
-      const localX = cT * rxFoot * shell;
-      const localZ = sT * rzFoot * shell;
-      const wx = riderPos.x + right.x * localX + aft.x * localZ;
-      const wz = riderPos.z + right.z * localX + aft.z * localZ;
-      const wy = baseY + (wx - riderPos.x) * slopeX + (wz - riderPos.z) * slopeZ + 0.022 + 0.024 * r2;
+      const sideSign = this.jetAng[lobeIdx] >= 0 ? 1 : -1;
+      const railX = isSki ? (sideSign > 0 ? rightSki : leftSki) : sideSign * halfFootX * (0.55 + 0.45 * r3);
+      const wx = riderPos.x + right.x * (railX + (r2 - 0.5) * 0.08) + aft.x * stationZ;
+      const wz = riderPos.z + right.z * (railX + (r2 - 0.5) * 0.08) + aft.z * stationZ;
+      const wy = emergeY + (wx - riderPos.x) * slopeX + (wz - riderPos.z) * slopeZ + 0.018 + 0.024 * r3;
       this.tmpPos.set(wx, wy, wz);
 
-      const dirBias = 0.78 + 0.30 * Math.abs(cT);
-      const radialSpeed = (2.0 + 3.0 * strength) * dirBias * wave * (0.72 + 0.48 * r2);
-      const dirX = right.x * cT + aft.x * sT;
-      const dirZ = right.z * cT + aft.z * sT;
-      const carry = 0.24 + 0.12 * r3;
+      // Irregular scatter within each directional jet lobe (creates broken gaps between jets)
+      const ang = this.jetAng[lobeIdx] + (r3 - 0.5) * 0.38;
+      const dirX = fwdX * Math.cos(ang) + travRX * Math.sin(ang);
+      const dirZ = fwdZ * Math.cos(ang) + travRZ * Math.sin(ang);
 
-      const isClump = r3 < 0.24;
-      const kind = isClump ? SPRAY_KIND_CLUMP : r3 < 0.78 ? SPRAY_KIND_GRAIN : SPRAY_KIND_CHIP;
+      const throwSpeed = (1.15 + 3.85 * energy * powBoost) * zoneGain * this.jetSpeed[lobeIdx] * (0.62 + 0.58 * r2);
+      const carry = 0.42 + 0.28 * r1;
+
+      // Many fine grains (85%+), very few clumps (~7% on hard stomp, 0% on soft landing)
+      const isClump = energy > 0.20 && r3 < 0.075 * energy;
+      const kind = isClump ? SPRAY_KIND_CLUMP : r3 < 0.58 ? SPRAY_KIND_GRAIN : SPRAY_KIND_CHIP;
       if (kind === SPRAY_KIND_CLUMP) diag.emittedClumps++;
       else if (kind === SPRAY_KIND_GRAIN) diag.emittedGrains++;
       else diag.emittedChips++;
 
-      const vx = riderVel.x * carry + dirX * radialSpeed;
-      const vz = riderVel.z * carry + dirZ * radialSpeed;
+      const vx = riderVel.x * carry + dirX * throwSpeed;
+      const vz = riderVel.z * carry + dirZ * throwSpeed;
       const vSlope = vx * slopeX + vz * slopeZ;
-      // Slope-relative upward speed -> low ring burst 0.20..0.58 m above slope!
-      const vUp = (1.85 + 1.80 * strength * (1 + 0.22 * pow)) * (0.64 + 0.52 * r1) * wave;
+      const vUp =
+        (0.95 + 3.25 * energy * (1 + 0.32 * Math.min(1.2, pow))) *
+        zoneGain *
+        this.jetUp[lobeIdx] *
+        (0.55 + 0.55 * r1);
       this.tmpVel.set(vx, vSlope + vUp, vz);
 
-      // Strictly 2–11 cm diameter (radius 0.010..0.055 m)
+      // Wide size variation: many fine grains, sparse clumps
       const radius = isClump
-        ? 0.026 + 0.026 * r0 * (1 + 0.12 * pow)
-        : 0.014 + 0.020 * r0;
-      const life = isClump ? 0.62 + 0.38 * r2 : 0.30 + 0.24 * r2;
+        ? 0.026 + Math.pow(r0, 1.3) * 0.026
+        : kind === SPRAY_KIND_CHIP
+          ? 0.009 + Math.pow(r0, 1.5) * 0.011
+          : 0.011 + Math.pow(r0, 1.8) * 0.022;
+      const life = isClump
+        ? 0.42 + (0.45 * energy + 0.22 * r2)
+        : 0.20 + (0.26 * energy + 0.16 * r2);
 
-      sink.spawnPlayerGrain(this.tmpPos, this.tmpVel, kind * 16 + Math.min(0.058, radius), life, 0, slopePack, snowTime);
+      sink.spawnPlayerGrain(
+        this.tmpPos,
+        this.tmpVel,
+        kind * 16 + Math.min(0.058, Math.max(0.009, radius)),
+        life,
+        0,
+        slopePack,
+        snowTime
+      );
     }
 
+    // 2. Soft broken puffs anchored under tail & nose, sweeping forward & sideways along travel
+    const usePowWave = pow > 0.28;
     for (let m = 0; m < puffCount; m++) {
       const r0 = this.nextRand();
       const r1 = this.nextRand();
       const r2 = this.nextRand();
-      const theta = ((m + 0.5 + (r0 - 0.5) * 0.5) / puffCount) * Math.PI * 2;
-      const cT = Math.cos(theta);
-      const sT = Math.sin(theta);
-      const isCorePuff = m % 2 === 0;
 
-      const wx = riderPos.x + right.x * (cT * rxFoot * 0.92) + aft.x * (sT * rzFoot * 0.85);
-      const wz = riderPos.z + right.z * (cT * rxFoot * 0.92) + aft.z * (sT * rzFoot * 0.85);
-      const wy = baseY + (wx - riderPos.x) * slopeX + (wz - riderPos.z) * slopeZ + 0.05;
+      const underTail = m % 5 < 2; // 40% tail, 40% nose, 20% mid
+      const underNose = !underTail && m % 5 < 4;
+      const stationZ = underTail
+        ? 0.36 + 0.42 * r0
+        : underNose
+          ? -0.76 + 0.44 * r0
+          : -0.25 + 0.50 * r0;
+      const lobeIdx = underTail ? (r1 < 0.5 ? 2 : 3) : underNose ? (r1 < 0.4 ? 0 : r1 < 0.8 ? 1 : 4) : (r1 < 0.5 ? 2 : 3);
+      const sideSign = this.jetAng[lobeIdx] >= 0 ? 1 : -1;
+
+      const railX = isSki ? (sideSign > 0 ? rightSki : leftSki) : sideSign * halfFootX * 0.9;
+      const wx = riderPos.x + right.x * railX + aft.x * stationZ;
+      const wz = riderPos.z + right.z * railX + aft.z * stationZ;
+      const wy = emergeY + (wx - riderPos.x) * slopeX + (wz - riderPos.z) * slopeZ + 0.045 + 0.04 * r2;
       this.tmpPos.set(wx, wy, wz);
 
-      const radialSpeed = (1.7 + 2.3 * strength) * (0.74 + 0.42 * r1);
-      const dirX = right.x * cT + aft.x * sT;
-      const dirZ = right.z * cT + aft.z * sT;
-      const carry = 0.22 + 0.10 * r2;
-      const vx = riderVel.x * carry + dirX * radialSpeed;
-      const vz = riderVel.z * carry + dirZ * radialSpeed;
+      const ang = this.jetAng[lobeIdx] + (r2 - 0.5) * 0.32;
+      const dirX = fwdX * Math.cos(ang) + travRX * Math.sin(ang);
+      const dirZ = fwdZ * Math.cos(ang) + travRZ * Math.sin(ang);
+      const throwSpeed = (0.95 + 2.75 * energy * powBoost) * this.jetSpeed[lobeIdx] * (0.68 + 0.42 * r1);
+      const carry = 0.40 + 0.24 * r0;
+
+      const vx = riderVel.x * carry + dirX * throwSpeed;
+      const vz = riderVel.z * carry + dirZ * throwSpeed;
       const vSlope = vx * slopeX + vz * slopeZ;
-      const vUp = isCorePuff
-        ? (1.75 + 1.55 * strength) * (0.70 + 0.45 * r0)
-        : (1.05 + 1.15 * strength * (1 + 0.25 * pow)) * (0.68 + 0.48 * r0);
+
+      let kind: number;
+      let vUp: number;
+      let baseRadius: number;
+      let life: number;
+
+      if (usePowWave && m % 2 === 0) {
+        kind = SPRAY_KIND_POWDER_WAVE;
+        vUp = (1.15 + 3.15 * energy * Math.min(1.25, pow)) * (0.68 + 0.42 * r0);
+        baseRadius = 0.16 + (0.08 + 0.10 * energy) * r1;
+        life = 0.55 + (0.45 * energy + 0.35 * r2);
+        diag.emittedPowderWaves++;
+      } else if (m % 2 === 0) {
+        kind = SPRAY_KIND_SHEET_PUFF;
+        vUp = (0.95 + 2.40 * energy) * (0.66 + 0.44 * r0);
+        baseRadius = 0.10 + (0.06 + 0.06 * energy) * r1;
+        life = 0.24 + 0.22 * energy + 0.12 * r2;
+        diag.emittedMist++;
+      } else {
+        kind = SPRAY_KIND_MIST;
+        vUp = (0.65 + 1.55 * energy * powBoost) * (0.68 + 0.42 * r0);
+        baseRadius = 0.13 + (0.08 + 0.09 * energy) * r1;
+        life = 0.42 + (0.55 * energy + 0.35 * r2) * powBoost;
+        diag.emittedMist++;
+      }
 
       this.tmpVel.set(vx, vSlope + vUp, vz);
-
-      const kind = isCorePuff ? SPRAY_KIND_SHEET_PUFF : SPRAY_KIND_MIST;
-      const radius = isCorePuff ? 0.10 + 0.055 * r1 : 0.12 + (0.08 + 0.05 * pow) * r1;
-      const life = isCorePuff ? 0.34 + 0.18 * r2 : 0.72 + 0.48 * r2 * (1 + 0.35 * pow);
-      sink.spawnPlayerMist(this.tmpPos, this.tmpVel, kind * 16 + Math.min(0.24, radius), life, 0, slopePack, snowTime);
-      diag.emittedMist++;
+      sink.spawnPlayerMist(
+        this.tmpPos,
+        this.tmpVel,
+        kind * 16 + Math.min(0.38, Math.max(0.09, baseRadius)),
+        life,
+        0,
+        slopePack,
+        snowTime
+      );
     }
 
-    diag.peakHeightM = Math.max(diag.peakHeightM, ballisticPeakHeight(1.85 + 1.80 * strength, GRAVITY_CLUMP, DRAG_CLUMP));
-    diag.plumeWidthM = Math.max(diag.plumeWidthM, 2.0 * (rxFoot + (2.0 + 3.0 * strength) / DRAG_GRAIN));
+    const peakEst = ballisticPeakHeight(0.95 + 3.25 * energy * (1 + 0.32 * Math.min(1.2, pow)), GRAVITY_CLUMP, DRAG_CLUMP);
+    diag.peakHeightM = Math.max(diag.peakHeightM, peakEst);
+    diag.plumeWidthM = Math.max(diag.plumeWidthM, 2.0 * (halfFootX + (1.15 + 3.85 * energy) / DRAG_GRAIN));
     return grainCount + puffCount;
   }
 
@@ -359,6 +486,8 @@ export class SprayEmitter {
       this.prevLandingImpact = landingImpact;
       this.wake += (0 - this.wake) * (1 - Math.exp(-safeDt * 6.5));
       diag.shearFlux = 0;
+      diag.realSinkDepthM = 0;
+      diag.powderDrive = 0;
       diag.peakHeightM = 0;
       diag.plumeWidthM = 0;
       return;
@@ -367,15 +496,66 @@ export class SprayEmitter {
     const isSki = style === 'ski';
     const board = !isSki;
     const speed = Math.hypot(riderVel.x, riderVel.z);
-    const pow = THREE.MathUtils.clamp(powderDepth, 0, 1);
+    const powMask = THREE.MathUtils.clamp(powderDepth, 0, 1);
 
     const right = this.tmpRight.set(Math.cos(headingRad), 0, -Math.sin(headingRad));
     const aft = this.tmpAft.set(Math.sin(headingRad), 0, Math.cos(headingRad));
-    const normal = this.terrain.getNormal(riderPos.x, riderPos.z, this.tmpNormal, 0.72);
+
+    // Fast single-frame slope + visible snow height sample (NEVER per-particle!)
+    const getBase = this.terrain.getBaseHeight
+      ? (x: number, z: number) => this.terrain.getBaseHeight(x, z)
+      : (x: number, z: number) => this.terrain.getHeight(x, z);
+    const eps = 0.85;
+    const hL = getBase(riderPos.x - eps, riderPos.z);
+    const hR = getBase(riderPos.x + eps, riderPos.z);
+    const hU = getBase(riderPos.x, riderPos.z - eps);
+    const hD = getBase(riderPos.x, riderPos.z + eps);
+    const normal = this.tmpNormal.set(hL - hR, 2 * eps, hU - hD).normalize();
     const ny = Math.max(0.32, normal.y);
     const slopeX = -normal.x / ny;
     const slopeZ = -normal.z / ny;
     const slopePack = packSlopeXZ(slopeX, slopeZ);
+
+    // Measure REAL snowpack depth & REAL sink depth against the visible snow surface
+    // (physics height riderPos.y is the smooth RidingSurface level, which sits below visible pillows!)
+    const hasCover = Boolean(this.terrain.cover);
+    const centerVisY = this.terrain.getHeight(riderPos.x, riderPos.z);
+    let realPackM = powMask * 0.34;
+    let realSinkM = powMask * 0.22;
+    let emergeY = riderPos.y;
+    let pow = powMask;
+
+    if (hasCover) {
+      const noseX = riderPos.x - aft.x * 0.68;
+      const noseZ = riderPos.z - aft.z * 0.68;
+      const baseHere = getBase(riderPos.x, riderPos.z);
+      const visNose = this.terrain.getHeight(noseX, noseZ);
+      const baseNose = getBase(noseX, noseZ);
+      const packHere = Math.max(0, centerVisY - baseHere);
+      const packNose = Math.max(0, visNose - baseNose);
+      realPackM = Math.max(packHere, packNose);
+      const rideNoseY = riderPos.y + (noseX - riderPos.x) * slopeX + (noseZ - riderPos.z) * slopeZ;
+      const sinkHere = Math.max(0, centerVisY - riderPos.y);
+      const sinkNose = Math.max(0, visNose - rideNoseY);
+      realSinkM = Math.max(sinkHere, sinkNose);
+
+      // Emerge cleanly at the visible snow collar (prevents depth-buffer burial under tall powder pillows!)
+      const visCollar = Math.max(centerVisY, visNose);
+      emergeY = Math.max(riderPos.y, Math.min(visCollar, riderPos.y + 0.48));
+
+      const packNorm = THREE.MathUtils.clamp(realPackM / 0.26, 0, 1.30);
+      const sinkNorm = THREE.MathUtils.clamp(realSinkM / 0.22, 0, 1.35);
+      // Strength strictly follows real sink depth & real loose pack (0 on groomed piste, minimal on bare rock)
+      const looseBase = Math.max(packNorm, powMask * (realPackM > 0.02 ? 0.85 : 0.12));
+      const sinkMod = 0.45 + 0.72 * sinkNorm + 0.20 * packNorm;
+      pow = THREE.MathUtils.clamp(looseBase * sinkMod, 0, 1.35);
+    } else if (Math.abs(centerVisY - riderPos.y) < 0.35) {
+      emergeY = centerVisY;
+    }
+
+    const pow01 = Math.min(1, pow);
+    diag.realSinkDepthM = realSinkM;
+    diag.powderDrive = pow;
 
     const vRight = riderVel.x * right.x + riderVel.z * right.z;
     const vAft = riderVel.x * aft.x + riderVel.z * aft.z;
@@ -392,19 +572,17 @@ export class SprayEmitter {
       2.4
     );
 
-    // Calibrated equally well for skis & snowboards (board sidecut reaches strong carve at slightly lower edgeAngle)
     const absEdge = Math.abs(edgeAngle);
     const edgeHigh = board ? 0.56 : 0.68;
     const edgeLow = board ? 0.08 : 0.10;
     const edgeNorm = THREE.MathUtils.smoothstep(absEdge, edgeLow, edgeHigh);
     const speedGate = THREE.MathUtils.smoothstep(speed, 2.0, 10.5);
+    // Powder bow-wave speed ramp: reaches full 1.0 by 40 km/h (11.1 m/s) and surges further at 60+ km/h!
+    const powSpeedGate =
+      THREE.MathUtils.smoothstep(speed, 2.6, 11.1) *
+      (1 + 0.26 * THREE.MathUtils.smoothstep(speed, 11.1, 19.5));
     const edgeBite = edgeNorm * THREE.MathUtils.smoothstep(loadG, 0.35, 1.18);
 
-    // Regime factors:
-    //   Clean carve: edgeNorm ~ 0.45..0.75, hardCarve ~ 0..0.25 -> ankle to knee (0.18..0.48 m)
-    //   Hard carve:  edgeNorm > 0.75 & loadG > 1.25 or light brush -> knee to waist (0.48..1.00 m)
-    //   Hockey stop: skidShear > 0.48 -> waist to head (1.00..1.70 m) & 2..4 m wide!
-    //   Powder turn: pow > 0.35 -> towering enveloping cloud (1.20..2.10 m)!
     const skidRatio = THREE.MathUtils.clamp(skidShear / Math.max(0.08, edgeBite * 0.65 + skidShear), 0, 1);
     const hockeyFactor = THREE.MathUtils.smoothstep(skidShear, 0.42, 0.86) * THREE.MathUtils.smoothstep(speed, 2.0, 9.0);
     const hardCarveFactor = THREE.MathUtils.clamp(
@@ -415,14 +593,15 @@ export class SprayEmitter {
       0,
       1
     );
-    const carveSharpness = THREE.MathUtils.clamp(edgeBite * (1 - 0.78 * skidRatio) * (1 - 0.52 * pow), 0, 1);
-    const shearFlux = (0.28 * edgeBite + 0.96 * skidShear + 0.36 * pow) * loadG * speed;
+    const carveSharpness = THREE.MathUtils.clamp(edgeBite * (1 - 0.78 * skidRatio) * (1 - 0.55 * pow01), 0, 1);
+    const powTurnDrive = THREE.MathUtils.clamp(edgeNorm * 0.92 + skidShear * 1.15, 0, 1);
+    const shearFlux = (0.28 * edgeBite + 0.96 * skidShear + 0.48 * pow) * loadG * speed;
 
     const loose = looseSnow(riderPos.x, riderPos.z);
-    const bedYield = (0.78 + 0.38 * loose) * (1 + 0.42 * pow);
+    const bedYield = (0.78 + 0.34 * loose) * (1 + 0.35 * pow);
 
     const targetWake = THREE.MathUtils.clamp(
-      0.16 * shearFlux + 0.52 * pow * speedGate + 0.85 * landingImpact,
+      0.16 * shearFlux + 0.62 * pow01 * powSpeedGate + 0.85 * landingImpact,
       0,
       1
     );
@@ -440,15 +619,16 @@ export class SprayEmitter {
     diag.carveSharpness = carveSharpness;
     diag.hardCarveFactor = hardCarveFactor;
 
-    // 1. Landing onset trigger -> low 360° ring burst
+    // 1. Landing onset trigger -> irregular directional splash forward & sideways along travel
     const justLanded =
-      (this.prevAirborne && landingImpact > 0.08) ||
-      (landingImpact > 0.14 && landingImpact > this.prevLandingImpact + 0.08);
+      (this.prevAirborne && landingImpact > 0.03) ||
+      (landingImpact > 0.10 && landingImpact > this.prevLandingImpact + 0.07);
     if (justLanded) {
-      diag.lastLandingBurst = this.emitLandingRingBurst(
+      diag.lastLandingBurst = this.emitLandingSplash(
         sink,
         snowTime,
         riderPos,
+        emergeY,
         riderVel,
         right,
         aft,
@@ -459,7 +639,8 @@ export class SprayEmitter {
         leftSki,
         rightSki,
         pow,
-        landingImpact
+        landingImpact,
+        edgeAngle
       );
     }
     this.prevAirborne = airborne;
@@ -475,59 +656,82 @@ export class SprayEmitter {
             : -1;
     const engagedEdgeSide = -outSide;
 
-    // 2. Continuous edge emission rates (grains/clumps + cohesive sheet-body puffs + pale trailing mist)
+    // 2. Continuous emission rates:
+    //    - Straight piste glide (pow == 0, edge == 0, slip == 0): 0 grains, 0 puffs (0 draw calls!)
+    //    - Deep powder straight (40+ km/h): rich continuous bow wave on both sides + soft trailing cloud!
+    //    - Hard powder turn: dense waist-to-chest wave + abundant grains + lingering cloud!
     const carveDrive = edgeBite * (0.68 + 0.32 * hardCarveFactor);
-    const activeDrive = Math.max(carveDrive, skidShear * 1.15, pow * 0.90 * speedGate);
+    const powContinuousDrive = pow * powSpeedGate * (0.72 + 0.45 * powTurnDrive);
+    const activeDrive = Math.max(carveDrive, skidShear * 1.15, powContinuousDrive);
 
     const grainRate =
       speed > 1.6 && activeDrive > 0.05
-        ? (580 + 1040 * THREE.MathUtils.clamp(activeDrive * 0.92 + 0.32 * hockeyFactor + 0.30 * pow, 0, 1)) *
-          speedGate *
+        ? (540 + 960 * THREE.MathUtils.clamp(activeDrive * 0.90 + 0.30 * hockeyFactor + 0.25 * pow, 0, 1.15)) *
+          Math.max(speedGate, pow01 * powSpeedGate) *
           bedYield *
-          (board ? 1.12 : 1.0)
+          (board ? 1.10 : 1.0)
         : 0;
     const grainCount = budget.take(safeDt, grainRate, this.mobilePerf);
     diag.lastPlayerGrains = grainCount;
 
-    // Sheet-body puffs (bind grains into an opaque curved ragged sheet near the edge) + pale mist puffs behind!
-    const mistRate =
-      speed > 2.0 && activeDrive > 0.06
-        ? (115 + 145 * hardCarveFactor + 260 * hockeyFactor + 290 * pow) *
-          speedGate *
-          (0.82 + 0.25 * loose) *
-          (this.mobilePerf ? 0.36 : 1.0)
+    // Cohesive sheet puffs on piste + fluffy bow-wave/turn-wave & trailing cloud puffs in powder
+    const pistePuffRate =
+      carveDrive > 0.05 || skidShear > 0.06
+        ? (135 + 140 * hardCarveFactor + 225 * hockeyFactor) * speedGate
         : 0;
+    const powderPuffRate =
+      pow > 0.14 && speed > 2.4
+        ? (205 + 135 * powTurnDrive) * Math.min(1.25, pow) * powSpeedGate
+        : 0;
+    const mistRate =
+      Math.max(pistePuffRate, powderPuffRate) *
+      (0.84 + 0.22 * loose) *
+      (this.mobilePerf ? 0.36 : 1.0);
     const mistWant = this.mistCarry + safeDt * mistRate;
     const mistCount = Math.floor(mistWant);
     this.mistCarry = mistWant - mistCount;
     diag.lastPlayerMist = mistCount;
 
-    // Slope-relative vertical launch speeds calibrated to exact human height landmarks:
-    //   Clean carve:  vUp ~ 2.1..3.2 -> peak 0.16..0.46 m (ankle to knee!)
-    //   Hard carve:   vUp ~ 3.4..5.4 -> peak 0.45..1.00 m (knee to waist!)
-    //   Hockey stop:  vUp ~ 5.2..7.6 -> peak 0.98..1.72 m (waist to head!)
-    //   Powder turn:  vUp ~ 5.6..8.2 -> peak 1.20..2.08 m (covers rider for a moment!)
-    const carveUpMax = THREE.MathUtils.lerp(3.15, 5.45, hardCarveFactor);
+    // Slope-relative vertical launch speeds calibrated to real physical landmarks:
+    //   Clean piste carve:  vUp ~ 2.0..3.1  -> peak 0.16..0.46 m (ankle to knee)
+    //   Hard piste carve:   vUp ~ 3.4..5.4  -> peak 0.46..1.00 m (knee to waist)
+    //   Hockey stop:        vUp ~ 5.2..7.5  -> peak 0.98..1.72 m (waist to head)
+    //   Powder straight:    grains vUp ~ 3.8..4.8 -> peak 0.45..0.68 m (knee height bow wave!)
+    //   Powder hard turn:   grains vUp ~ 6.4..8.4 -> peak 1.15..1.75 m (waist to chest/shoulder!)
+    const carveUpMax = THREE.MathUtils.lerp(3.10, 5.40, hardCarveFactor);
+    const powGrainUpMax =
+      THREE.MathUtils.lerp(4.25, 8.20, THREE.MathUtils.smoothstep(powTurnDrive, 0.08, 0.78)) *
+      Math.min(1.25, pow) *
+      powSpeedGate;
     const regimeUpMax = Math.max(
-      carveUpMax * (0.48 + 0.52 * edgeNorm),
-      7.45 * hockeyFactor,
-      8.15 * pow * THREE.MathUtils.smoothstep(edgeNorm + skidShear * 0.8 + 0.30, 0.15, 0.85)
-    ) * speedGate * THREE.MathUtils.clamp(0.82 + 0.18 * loadG, 0.78, 1.12);
+      carveUpMax * (0.48 + 0.52 * edgeNorm) * speedGate,
+      7.40 * hockeyFactor * speedGate,
+      powGrainUpMax
+    ) * THREE.MathUtils.clamp(0.84 + 0.16 * loadG, 0.80, 1.14);
 
-    // Cohesive outward throw speed: crisp lateral rooster-tail on carve; compact 2–4 m wall on hockey stop;
-    // tighter, taller enveloping plume in deep powder!
+    // Powder wave puff vertical launch (g = 2.15, drag = 3.20):
+    //   Straight (40–60 km/h): vUp ~ 2.6..3.6 -> peak 0.45..0.74 m (knee height bow wave!)
+    //   Hard turn:             vUp ~ 5.4..7.2 -> peak 1.18..1.65 m (waist to chest hanging wave!)
+    const powWaveUpMax =
+      THREE.MathUtils.lerp(2.75, 6.75, THREE.MathUtils.smoothstep(powTurnDrive, 0.08, 0.75)) *
+      Math.min(1.28, pow) *
+      powSpeedGate *
+      THREE.MathUtils.clamp(0.86 + 0.14 * loadG, 0.82, 1.15);
+
     const baseOutSpeed =
       (2.25 + 1.35 * hardCarveFactor + 1.85 * hockeyFactor + 0.09 * speed * (0.5 + 0.5 * edgeNorm)) *
-      (1 - 0.34 * pow) *
       speedGate;
+    const powOutSpeed =
+      (2.15 + 1.45 * powTurnDrive + 0.095 * speed) * Math.min(1.22, pow) * powSpeedGate;
 
-    const estPeakH = ballisticPeakHeight(regimeUpMax * 0.94, GRAVITY_CLUMP, DRAG_CLUMP);
-    // Physical width across the broadside snow wall (edge length + nose/tail fan spread) vs outward throw reach
+    const estGrainPeak = ballisticPeakHeight(regimeUpMax * 0.94, GRAVITY_CLUMP, DRAG_CLUMP);
+    const estWavePeak = pow > 0.2 ? ballisticPeakHeight(powWaveUpMax * 0.94, GRAVITY_POWDER_WAVE, DRAG_POWDER_WAVE) : 0;
+    const estPeakH = Math.max(estGrainPeak, estWavePeak);
     const edgeSpan = hockeyFactor > 0.35 ? 1.44 : 0.85;
     const fanSpread = hockeyFactor * (2 * (0.72 * 1.15 + 0.28) / DRAG_GRAIN);
-    const outReach = (baseOutSpeed * 0.95) / DRAG_GRAIN;
+    const outReach = (Math.max(baseOutSpeed, powOutSpeed) * 0.95) / DRAG_GRAIN;
     const estWidthM = Math.max(edgeSpan + fanSpread, outReach);
-    if (grainCount > 0) {
+    if (grainCount > 0 || mistCount > 0) {
       diag.peakHeightM = Math.max(diag.peakHeightM, estPeakH);
       diag.plumeWidthM = Math.max(diag.plumeWidthM, estWidthM);
     }
@@ -536,15 +740,20 @@ export class SprayEmitter {
     const deckL = isSki && dynamics.press ? dynamics.press.left : null;
     const deckR = isSki && dynamics.press ? dynamics.press.right : null;
 
-    // Clumps ~14–26% (jagged powdery chunks breaking off the ragged crest!)
+    // Few clumps (4.5–8.5%), many fine sparkling grains & micro-clusters!
     const clumpShare = THREE.MathUtils.clamp(
-      0.13 + 0.08 * hardCarveFactor + 0.10 * hockeyFactor + 0.08 * pow,
-      0.11,
-      0.28
+      0.045 + 0.022 * hardCarveFactor + 0.028 * hockeyFactor + 0.018 * pow01,
+      0.04,
+      0.09
     );
 
+    // Symmetrical bow-wave fraction: 100% symmetrical when riding straight in powder, shifting smoothly
+    // to predominantly outside-edge wave during a hard powder turn!
+    const powBowFrac = pow01 * THREE.MathUtils.lerp(0.92, 0.26, powTurnDrive);
+    const alongV = riderVel.x * slopeX + riderVel.z * slopeZ;
+
     // -------------------------------------------------------------------------
-    // Emit discrete 2–12 cm powdery multi-grain clusters & jagged clumps
+    // Emit discrete fine grains, sparkling chips & sparse jagged clumps
     // -------------------------------------------------------------------------
     for (let k = 0; k < grainCount; k++) {
       const subAge = (safeDt * (k + 0.5)) / grainCount;
@@ -554,12 +763,12 @@ export class SprayEmitter {
       const r3 = this.nextRand();
 
       const rawGrade = budget.grain(meanWake, clumpShare);
-      const isBowWave = pow > 0.28 && r0 < 0.24 * pow;
+      const isBowWave = pow > 0.16 && r0 < powBowFrac;
 
       let kind: number;
       if (rawGrade === 0) {
         kind = SPRAY_KIND_CLUMP;
-      } else if (rawGrade === 3 && pow < 0.35 && hockeyFactor < 0.45 && r1 < 0.55) {
+      } else if (rawGrade === 3 || (rawGrade === 2 && r1 < 0.42)) {
         kind = SPRAY_KIND_CHIP;
       } else {
         kind = SPRAY_KIND_GRAIN;
@@ -569,20 +778,22 @@ export class SprayEmitter {
       else if (kind === SPRAY_KIND_CLUMP) diag.emittedClumps++;
       else diag.emittedChips++;
 
-      const throwSide = isBowWave ? (r2 < 0.55 ? outSide : -outSide) : outSide;
+      // Straight powder bow wave pushes symmetrically to BOTH left (-1) and right (+1) sides!
+      const symRightBias = 0.5 + 0.36 * powTurnDrive * outSide;
+      const throwSide = isBowWave ? (k % 2 === 0 ? (r2 < symRightBias ? 1 : -1) : (r2 < symRightBias ? -1 : 1)) : outSide;
       const onPrimarySki = budget.choose(
         4 + rawGrade,
-        0.5 + 0.35 * (outSide < 0 ? -1 : 1) * THREE.MathUtils.clamp(edgeNorm + 0.35 * skidRatio, 0.2, 1),
+        0.5 + 0.35 * (throwSide < 0 ? -1 : 1) * THREE.MathUtils.clamp(edgeNorm + 0.35 * skidRatio, 0.2, 1),
         r2
       );
       const railX = isSki ? (onPrimarySki ? rightSki : leftSki) : 0;
       const edgeSide = isBowWave ? throwSide : engagedEdgeSide;
 
       const zMin = isBowWave
-        ? -0.74
-        : THREE.MathUtils.lerp(-0.18, -0.72, Math.max(hockeyFactor, hardCarveFactor * 0.48, pow * 0.55));
-      const zMax = isBowWave ? -0.14 : 0.72;
-      const zBias = carveSharpness > 0.45 && !isBowWave ? Math.pow(r1, 0.74) : r1;
+        ? -0.82
+        : THREE.MathUtils.lerp(-0.20, -0.74, Math.max(hockeyFactor, hardCarveFactor * 0.50, pow01 * 0.60));
+      const zMax = isBowWave ? 0.36 : 0.72;
+      const zBias = carveSharpness > 0.45 && !isBowWave ? Math.pow(r1, 0.76) : r1;
       const stationZ = THREE.MathUtils.lerp(zMin, zMax, zBias);
 
       const deck = board ? deckBoard : railX < 0 ? deckL : deckR;
@@ -593,6 +804,7 @@ export class SprayEmitter {
         railX,
         board,
         riderPos,
+        emergeY,
         right,
         aft,
         slopeX,
@@ -600,37 +812,29 @@ export class SprayEmitter {
         this.tmpPos
       );
 
-      const alongV = riderVel.x * slopeX + riderVel.z * slopeZ;
       this.tmpPos.x -= riderVel.x * subAge;
       this.tmpPos.z -= riderVel.z * subAge;
-      this.tmpPos.y += 0.018 + 0.022 * r3 - alongV * subAge;
+      this.tmpPos.y += (isBowWave ? 0.04 : 0.018) + 0.025 * r3 - alongV * subAge;
 
-      // Coherent wave fingers along edge + time -> genuine ragged curved sheet with uneven crests & holes!
       const crestPhase = (snowTime - subAge) * 10.5 + stationZ * 5.2;
-      const crestWave = 0.76 + 0.30 * Math.sin(crestPhase) * Math.cos(crestPhase * 0.61 + 0.9);
-      // Cohesive core (72% tightly grouped in curved sheet) vs outer ragged spray fingers (28%)
-      const isOuterSpray = r0 > 0.72;
-      const outScale = isOuterSpray ? 0.92 + 0.36 * r2 : 0.66 + 0.34 * r0;
-      const upScale = isOuterSpray ? 0.82 + 0.28 * r3 : 0.62 + 0.38 * Math.pow(r3, 0.70);
+      const crestWave = 0.78 + 0.28 * Math.sin(crestPhase) * Math.cos(crestPhase * 0.61 + 0.9);
+      // Cohesive inner grains (65%) + faster outer spray breaking past the sheet crest (35%)
+      const isOuterSpray = r0 > 0.65;
+      const outScale = isOuterSpray ? 1.02 + 0.38 * r2 : 0.68 + 0.30 * r0;
+      const upScale = isOuterSpray ? 0.84 + 0.26 * r3 : 0.62 + 0.38 * Math.pow(r3, 0.72);
 
       const fanAlong =
         isBowWave
-          ? -0.18 * speed
+          ? -0.08 * speed + (r0 - 0.35) * 0.95
           : hockeyFactor * (stationZ * 1.15 + (r0 - 0.5) * 0.55) +
             carveSharpness * (0.24 + 0.04 * speed) * (0.4 + 0.6 * r0);
 
-      // In deep powder, billowing spray wraps up & momentarily covers the rider's torso/shoulders!
-      const powderWrap = pow > 0.32 && !isBowWave && r0 > 0.52 ? -0.35 * pow : 1.0;
-      const latSpeed =
-        baseOutSpeed *
-        outScale *
-        crestWave *
-        powderWrap *
-        (kind === SPRAY_KIND_CLUMP ? 0.92 : 1.02);
+      const useOut = isBowWave ? powOutSpeed : Math.max(baseOutSpeed, powOutSpeed * 0.85);
+      const latSpeed = useOut * outScale * crestWave * (kind === SPRAY_KIND_CLUMP ? 0.90 : 1.06);
 
-      // Lower velocity carry so carve rooster-tail arcs outward cleanly and hockey-stop wall rises tightly in front!
-      const carry =
-        THREE.MathUtils.lerp(0.32, 0.14, hockeyFactor) * (1 - 0.32 * pow) + 0.06 * r2;
+      const carry = isBowWave
+        ? 0.54 + 0.16 * r2
+        : THREE.MathUtils.lerp(0.34, 0.14, hockeyFactor) * (1 - 0.18 * pow01) + 0.06 * r2;
 
       const vx = riderVel.x * carry + right.x * (throwSide * latSpeed) + aft.x * fanAlong;
       const vz = riderVel.z * carry + right.z * (throwSide * latSpeed) + aft.z * fanAlong;
@@ -640,32 +844,28 @@ export class SprayEmitter {
         regimeUpMax *
           upScale *
           crestWave *
-          (kind === SPRAY_KIND_CLUMP ? 1.02 : kind === SPRAY_KIND_CHIP ? 1.00 : 0.96);
+          (kind === SPRAY_KIND_CLUMP ? 1.02 : kind === SPRAY_KIND_CHIP ? 1.04 : 0.96);
 
       this.tmpVel.set(vx, vSlope + vUp, vz);
 
-      // Strictly 2–12 cm diameter (radius 0.010 .. 0.060 m)
+      // Wide power-law size variation: mostly fine 1.8–4.5 cm spray grains, sparse 5.5–11.5 cm clumps!
       let radius: number;
       let life: number;
       if (kind === SPRAY_KIND_CLUMP) {
-        // 5–11 cm jagged powdery snow clumps (radius 0.025 .. 0.056 m)
-        radius = 0.025 + Math.pow(r0, 1.35) * (0.022 + 0.005 * hockeyFactor + 0.004 * pow);
-        // Clean parabolic arc + short rest on snow (keeps focus on the live sheet, not far-behind confetti)
-        life = 0.52 + 0.42 * r1 + 0.22 * hockeyFactor + 0.20 * pow;
+        radius = 0.028 + Math.pow(r0, 1.45) * (0.024 + 0.004 * hockeyFactor + 0.004 * pow01);
+        life = 0.50 + 0.40 * r1 + 0.20 * hockeyFactor + 0.24 * pow01;
       } else if (kind === SPRAY_KIND_CHIP) {
-        // 2–5 cm crisp sparkling snow grains
-        radius = 0.011 + Math.pow(r0, 1.2) * 0.014;
-        life = 0.26 + 0.20 * r1;
+        radius = 0.009 + Math.pow(r0, 1.55) * 0.011; // 1.8..4.0 cm sparkling fine crystals!
+        life = 0.24 + 0.20 * r1 + 0.10 * pow01;
       } else {
-        // 3–7.5 cm powdery multi-grain clusters (radius 0.015 .. 0.038 m)
-        radius = 0.015 + Math.pow(r0, 1.1) * (0.016 + 0.004 * hockeyFactor + 0.003 * pow);
-        life = 0.26 + 0.24 * r1 + 0.14 * hockeyFactor + 0.18 * pow;
+        radius = 0.011 + Math.pow(r0, 1.95) * (0.024 + 0.004 * hockeyFactor + 0.004 * pow01);
+        life = 0.26 + 0.24 * r1 + 0.14 * hockeyFactor + 0.22 * pow01;
       }
 
       sink.spawnPlayerGrain(
         this.tmpPos,
         this.tmpVel,
-        kind * 16 + Math.min(0.060, Math.max(0.010, radius)),
+        kind * 16 + Math.min(0.060, Math.max(0.009, radius)),
         life,
         subAge,
         slopePack,
@@ -674,8 +874,10 @@ export class SprayEmitter {
     }
 
     // -------------------------------------------------------------------------
-    // Emit cohesive sheet-body puffs (20–36 cm, opaque near edge) + pale trailing mist (26–58 cm)
+    // Emit cohesive overlapping sheet puffs (piste) OR thick fluffy powder bow-waves,
+    // hanging waist/chest turn waves, and soft trailing clouds (deep powder)
     // -------------------------------------------------------------------------
+    const isPowderRegime = pow > 0.22;
     for (let m = 0; m < mistCount; m++) {
       const subAge = (safeDt * (m + 0.5)) / mistCount;
       const r0 = this.nextRand();
@@ -683,93 +885,178 @@ export class SprayEmitter {
       const r2 = this.nextRand();
       const r3 = this.nextRand();
 
-      // 65% cohesive opaque-at-root sheet-body puffs (20–38 cm); 35% pale lingering mist (28–58 cm)
-      const isSheetPuff = r2 < THREE.MathUtils.lerp(0.68, 0.54, pow);
-      const isBowMist = pow > 0.30 && r0 < 0.28 * pow;
-      const throwSide = isBowMist ? (r1 < 0.55 ? outSide : -outSide) : outSide;
-      const railX = isSki ? (outSide < 0 ? leftSki : rightSki) : 0;
-      const zMin = isBowMist
-        ? -0.68
-        : THREE.MathUtils.lerp(-0.18, -0.70, Math.max(hockeyFactor, hardCarveFactor * 0.48, pow * 0.55));
-      const stationZ = THREE.MathUtils.lerp(zMin, 0.70, r1);
-      const deck = board ? deckBoard : railX < 0 ? deckL : deckR;
+      // Stratified stationZ along the contact edge ensures tight overlap with zero random holes near the edge!
+      const strat = (m + 0.25 + 0.50 * r1) / Math.max(1, mistCount);
 
-      this.sampleContactEdgePoint(
-        deck,
-        stationZ,
-        isBowMist ? throwSide : engagedEdgeSide,
-        railX,
-        board,
-        riderPos,
-        right,
-        aft,
-        slopeX,
-        slopeZ,
-        this.tmpPos
-      );
+      if (isPowderRegime) {
+        // Deep powder: 62% dense fluffy powder wave (bow wave & hanging waist/chest turn wave),
+        //              38% soft expanding trailing cloud lingering behind the rider!
+        const isTrailingCloud = r2 > THREE.MathUtils.lerp(0.60, 0.66, powTurnDrive);
+        const isBowPuff = !isTrailingCloud && r0 < powBowFrac;
 
-      const alongV = riderVel.x * slopeX + riderVel.z * slopeZ;
-      this.tmpPos.x -= riderVel.x * subAge;
-      this.tmpPos.z -= riderVel.z * subAge;
-      this.tmpPos.y += (isSheetPuff ? 0.055 : 0.11) + 0.05 * r2 - alongV * subAge;
+        // Symmetrical left/right bow wave when going straight; shifts to outside wave in hard powder turns!
+        let throwSide: number;
+        if (isTrailingCloud) {
+          throwSide = m % 2 === 0 ? 1 : -1;
+        } else if (isBowPuff) {
+          throwSide = m % 2 === 0 ? 1 : -1;
+        } else {
+          throwSide = outSide;
+        }
 
-      const crestPhase = (snowTime - subAge) * 10.5 + stationZ * 5.2;
-      const crestWave = 0.78 + 0.28 * Math.sin(crestPhase) * Math.cos(crestPhase * 0.61 + 0.9);
-      const powderWrap = pow > 0.32 && !isBowMist && r0 > 0.46 ? -0.32 * pow : 1.0;
+        const railX = isSki ? (throwSide < 0 ? leftSki : rightSki) : 0;
+        const stationZ = isTrailingCloud
+          ? THREE.MathUtils.lerp(-0.10, 0.85, strat)
+          : isBowPuff
+            ? THREE.MathUtils.lerp(-0.82, 0.38, strat)
+            : THREE.MathUtils.lerp(-0.68, 0.74, strat);
 
-      const latSpeed =
-        baseOutSpeed *
-        (isSheetPuff ? 0.68 + 0.34 * r0 : 0.42 + 0.44 * r0) *
-        crestWave *
-        powderWrap;
-      const fanAlong = hockeyFactor * (stationZ * 1.10 + (r3 - 0.5) * 0.50);
-      const carry =
-        (isSheetPuff
-          ? THREE.MathUtils.lerp(0.30, 0.12, hockeyFactor)
-          : THREE.MathUtils.lerp(0.20, 0.10, hockeyFactor)) *
-          (1 - 0.30 * pow) +
-        0.05 * r3;
+        const deck = board ? deckBoard : railX < 0 ? deckL : deckR;
+        this.sampleContactEdgePoint(
+          deck,
+          stationZ,
+          isTrailingCloud ? throwSide * 0.7 : isBowPuff ? throwSide : engagedEdgeSide,
+          railX,
+          board,
+          riderPos,
+          emergeY,
+          right,
+          aft,
+          slopeX,
+          slopeZ,
+          this.tmpPos
+        );
 
-      const vx = riderVel.x * carry + right.x * (throwSide * latSpeed) + aft.x * fanAlong;
-      const vz = riderVel.z * carry + right.z * (throwSide * latSpeed) + aft.z * fanAlong;
-      const vSlope = vx * slopeX + vz * slopeZ;
+        this.tmpPos.x -= riderVel.x * subAge;
+        this.tmpPos.z -= riderVel.z * subAge;
+        this.tmpPos.y += (isTrailingCloud ? 0.14 : 0.08) + 0.07 * r3 - alongV * subAge;
 
-      let vUp: number;
-      let baseRadius: number;
-      let life: number;
-      let kind: number;
+        const crestPhase = (snowTime - subAge) * 8.5 + stationZ * 4.4;
+        const crestWave = 0.82 + 0.24 * Math.sin(crestPhase) * Math.cos(crestPhase * 0.58 + 0.7);
 
-      if (isSheetPuff) {
-        // Sheet-body puffs match the curved ballistic sheet arc (g=7.2, k=2.15) -> solid white near edge!
-        vUp = 0.30 + regimeUpMax * 0.92 * (0.56 + 0.44 * r3) * crestWave;
-        baseRadius = 0.105 + r0 * (0.048 + 0.036 * hockeyFactor + 0.052 * pow); // 21..40 cm diameter!
-        life = 0.26 + r1 * (0.16 + 0.14 * hockeyFactor + 0.20 * pow);
-        kind = SPRAY_KIND_SHEET_PUFF;
+        let kind: number;
+        let latSpeed: number;
+        let fanAlong: number;
+        let carry: number;
+        let vUp: number;
+        let baseRadius: number;
+        let life: number;
+
+        if (isTrailingCloud) {
+          // Soft trailing snow cloud billowing behind the board/skis (expands softly & hangs 0.9–1.9 s)
+          kind = SPRAY_KIND_MIST;
+          latSpeed = (0.65 + 1.45 * powSpeedGate) * (0.45 + 0.75 * r0) * Math.min(1.25, pow);
+          fanAlong = 0.35 + 0.85 * r1;
+          carry = 0.18 + 0.14 * r2;
+          const cloudUp = THREE.MathUtils.lerp(1.55, 3.65, powTurnDrive) * Math.min(1.25, pow) * powSpeedGate;
+          vUp = 0.35 + cloudUp * (0.55 + 0.50 * r3);
+          baseRadius = 0.20 + r0 * (0.12 + 0.05 * powTurnDrive); // 0.20..0.37 m base -> soft 0.55..0.64 m radius cloud!
+          life = 0.95 + r1 * (0.55 + 0.55 * powTurnDrive) * Math.min(1.25, 0.75 + 0.35 * pow);
+          diag.emittedMist++;
+        } else {
+          // Dense fluffy bow wave (knee height straight) or waist-to-chest hanging wave (hard powder turn!)
+          kind = SPRAY_KIND_POWDER_WAVE;
+          latSpeed = powOutSpeed * (0.72 + 0.38 * r0) * crestWave;
+          fanAlong = isBowPuff ? -0.04 * speed + (r3 - 0.4) * 0.55 : hockeyFactor * stationZ * 0.95;
+          carry = isBowPuff ? 0.56 + 0.16 * r2 : THREE.MathUtils.lerp(0.30, 0.14, powTurnDrive) + 0.06 * r2;
+          vUp = 0.34 + powWaveUpMax * (0.62 + 0.42 * r3) * crestWave;
+          baseRadius = 0.20 + r0 * (0.12 + 0.06 * powTurnDrive) * Math.min(1.18, 0.85 + 0.25 * pow);
+          // Straight bow wave hangs ~0.65..1.00 s; hard powder turn wave hangs ~0.90..1.42 s then thins out!
+          life = THREE.MathUtils.lerp(0.66, 0.92, powTurnDrive) + r1 * THREE.MathUtils.lerp(0.34, 0.52, powTurnDrive);
+          diag.emittedPowderWaves++;
+        }
+
+        const vx = riderVel.x * carry + right.x * (throwSide * latSpeed) + aft.x * fanAlong;
+        const vz = riderVel.z * carry + right.z * (throwSide * latSpeed) + aft.z * fanAlong;
+        const vSlope = vx * slopeX + vz * slopeZ;
+        this.tmpVel.set(vx, vSlope + vUp, vz);
+
+        sink.spawnPlayerMist(
+          this.tmpPos,
+          this.tmpVel,
+          kind * 16 + Math.min(0.38, Math.max(0.09, baseRadius)),
+          life,
+          subAge,
+          slopePack,
+          snowTime
+        );
       } else {
-        // Pale lingering mist puffs behind the falling grains (g=1.25, k=2.95)
-        const mistUpMax = Math.max(
-          THREE.MathUtils.lerp(1.75, 3.30, hardCarveFactor) * (0.48 + 0.52 * edgeNorm),
-          5.35 * hockeyFactor,
-          6.55 * pow * THREE.MathUtils.smoothstep(edgeNorm + skidShear * 0.8 + 0.30, 0.15, 0.85)
-        ) * speedGate;
-        vUp = 0.30 + mistUpMax * (0.50 + 0.50 * r3) * crestWave;
-        baseRadius = 0.12 + Math.pow(r0, 1.10) * (0.06 + 0.045 * hockeyFactor + 0.055 * pow); // max 60 cm at end!
-        life = 0.72 + r1 * (0.42 + 0.48 * hockeyFactor + 0.98 * pow);
-        kind = SPRAY_KIND_MIST;
+        // Groomed piste: 72% cohesive overlapping sheet-body puffs right at the edge + 28% pale lingering mist!
+        const isSheetPuff = r2 < 0.72;
+        const railX = isSki ? (outSide < 0 ? leftSki : rightSki) : 0;
+        const zMin = THREE.MathUtils.lerp(-0.20, -0.72, Math.max(hockeyFactor, hardCarveFactor * 0.50));
+        const stationZ = THREE.MathUtils.lerp(zMin, 0.70, strat);
+        const deck = board ? deckBoard : railX < 0 ? deckL : deckR;
+
+        this.sampleContactEdgePoint(
+          deck,
+          stationZ,
+          engagedEdgeSide,
+          railX,
+          board,
+          riderPos,
+          emergeY,
+          right,
+          aft,
+          slopeX,
+          slopeZ,
+          this.tmpPos
+        );
+
+        this.tmpPos.x -= riderVel.x * subAge;
+        this.tmpPos.z -= riderVel.z * subAge;
+        this.tmpPos.y += (isSheetPuff ? 0.048 : 0.10) + 0.04 * r2 - alongV * subAge;
+
+        const crestPhase = (snowTime - subAge) * 10.5 + stationZ * 5.2;
+        const crestWave = 0.80 + 0.24 * Math.sin(crestPhase) * Math.cos(crestPhase * 0.61 + 0.9);
+
+        // Tighter lateral speed coherence on sheet puffs so they overlap cleanly near the board edge into ONE sheet!
+        const latSpeed = baseOutSpeed * (isSheetPuff ? 0.72 + 0.24 * r0 : 0.44 + 0.40 * r0) * crestWave;
+        const fanAlong = hockeyFactor * (stationZ * 1.10 + (r3 - 0.5) * 0.45);
+        const carry =
+          (isSheetPuff
+            ? THREE.MathUtils.lerp(0.32, 0.12, hockeyFactor)
+            : THREE.MathUtils.lerp(0.20, 0.10, hockeyFactor)) +
+          0.04 * r3;
+
+        const vx = riderVel.x * carry + right.x * (outSide * latSpeed) + aft.x * fanAlong;
+        const vz = riderVel.z * carry + right.z * (outSide * latSpeed) + aft.z * fanAlong;
+        const vSlope = vx * slopeX + vz * slopeZ;
+
+        let vUp: number;
+        let baseRadius: number;
+        let life: number;
+        let kind: number;
+
+        if (isSheetPuff) {
+          vUp = 0.26 + regimeUpMax * 0.88 * (0.62 + 0.36 * r3) * crestWave;
+          // Wide natural size variation with soft feathery edges (0.11..0.24 m base)
+          baseRadius = 0.11 + Math.pow(r0, 1.15) * (0.065 + 0.048 * hockeyFactor + 0.025 * hardCarveFactor);
+          life = 0.26 + r1 * (0.16 + 0.16 * hockeyFactor);
+          kind = SPRAY_KIND_SHEET_PUFF;
+        } else {
+          const mistUpMax = Math.max(
+            THREE.MathUtils.lerp(1.55, 3.00, hardCarveFactor) * (0.48 + 0.52 * edgeNorm),
+            4.85 * hockeyFactor
+          ) * speedGate;
+          vUp = 0.28 + mistUpMax * (0.50 + 0.50 * r3) * crestWave;
+          baseRadius = 0.14 + Math.pow(r0, 1.1) * (0.08 + 0.06 * hockeyFactor);
+          life = 0.62 + r1 * (0.38 + 0.45 * hockeyFactor);
+          kind = SPRAY_KIND_MIST;
+        }
+
+        this.tmpVel.set(vx, vSlope + vUp, vz);
+        sink.spawnPlayerMist(
+          this.tmpPos,
+          this.tmpVel,
+          kind * 16 + Math.min(0.38, Math.max(0.09, baseRadius)),
+          life,
+          subAge,
+          slopePack,
+          snowTime
+        );
+        diag.emittedMist++;
       }
-
-      this.tmpVel.set(vx, vSlope + vUp, vz);
-
-      sink.spawnPlayerMist(
-        this.tmpPos,
-        this.tmpVel,
-        kind * 16 + Math.min(0.24, Math.max(0.10, baseRadius)),
-        life,
-        subAge,
-        slopePack,
-        snowTime
-      );
-      diag.emittedMist++;
     }
   }
 }

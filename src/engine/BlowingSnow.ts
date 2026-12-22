@@ -13,23 +13,24 @@ import {
 
 /**
  * Single-draw ambient snow atmosphere (`BlowingSnow`):
- *   - Band 0: Exposed DEM ridge spindrift streamers driven by live wind (`inferred` from DEM TPI & splat).
+ *   - Band 0: Exposed DEM ridge spindrift streamers driven by brisk wind (`inferred` from DEM TPI & splat).
  *   - Band 1: Cold clear morning diamond dust (`inferred` from clear sky, temp <= -5°C & morning sun).
  *   - Band 2: Lit weather snowfall & wind flurries during `light_snow`, `heavy_snow`, and `windy`.
  *
- * Costs effectively 0 ms when no ridges, diamond dust, or flurries are active near the camera:
- *   - Contiguous band layout lets `instanceCount` shrink to only active bands (0 when idle).
- *   - DEM ridge probing is throttled and pauses once the local 130 m area is swept until camera moves.
- *   - Uses the shared vertex-lit + 1-fetch `SnowSpriteAtlas` shader.
+ * Costs ~0 ms when calm and idle:
+ *   - Spindrift requires genuine ridge wind (> 4.2 m/s / ~15 km/h), so calm runs do 0 probes & 0 draws.
+ *   - Zero per-frame heap allocations (reusable splat & ridge structs, base-DEM slopes without powderSupport).
+ *   - Contiguous band layout shrinks `instanceCount` to only active bands (0 when idle).
  */
 
 const BAND_SPINDRIFT = 0;
 const BAND_DIAMOND_DUST = 1;
 const BAND_FLURRY = 2;
 
-const SPINDRIFT_RANGE_M = 130;
-const SPINDRIFT_EVICT_SQ = 136 * 136;
-const MAX_LOCAL_PROBES = 72;
+const SPINDRIFT_RANGE_M = 128;
+const SPINDRIFT_EVICT_SQ = 134 * 134;
+const RESCAN_MOVE_SQ = 28 * 28;
+const MAX_LOCAL_PROBES = 40;
 
 export class BlowingSnow {
   /** Provenance tag for DEM topographic ridge exposure & diamond-dust meteorological thresholds. */
@@ -44,7 +45,7 @@ export class BlowingSnow {
   private readonly flurryCount: number;
   private readonly totalCount: number;
 
-  private readonly instBuffer: THREE.InterleavedBuffer;
+  private readonly instBuffer: THREE.InstancedInterleavedBuffer;
   private readonly instRangePool = createUpdateRangePool(4);
   private readonly geo: THREE.InstancedBufferGeometry;
   private readonly mat: THREE.ShaderMaterial;
@@ -63,11 +64,16 @@ export class BlowingSnow {
   private windDirZ = 0.47;
   private snowfallCmHr = 0;
   private timeOfDay: TimeOfDay | null = null;
+  private gainDirty = true;
+  private lastGainNight = -1;
+  private lastGainSunY = -2;
+  private lastGainWindX = 1e9;
+  private lastGainWindZ = 1e9;
 
   private readonly uCameraAnchor = { value: new THREE.Vector3() };
   private readonly uFlurryTravel = { value: new THREE.Vector3() };
   private readonly uDiamondTravel = { value: new THREE.Vector3() };
-  private readonly uSpindriftGain = { value: 0.45 };
+  private readonly uSpindriftGain = { value: 0.0 };
   private readonly uDiamondGain = { value: 0.0 };
   private readonly uFlurryGain = { value: 0.0 };
   private readonly uFlurrySize = { value: 0.042 };
@@ -78,7 +84,8 @@ export class BlowingSnow {
   private flurryVelY = -2.2;
   private flurryVelZ = 0.8;
 
-  private readonly tmpNormal = new THREE.Vector3();
+  private readonly tmpSplat: [number, number, number, number] = [0, 0, 0, 0];
+  private readonly tmpRidge = { y: 0, strength: 0, slopePack: 0 };
 
   private warmupSavedVisible = false;
   private warmupSavedCount = 0;
@@ -88,11 +95,11 @@ export class BlowingSnow {
     private readonly sharedUniforms: AirborneSnowUniforms,
     private readonly mobilePerf = false
   ) {
-    this.ridgeAnchorCount = mobilePerf ? 6 : 12;
-    this.wispsPerAnchor = mobilePerf ? 8 : 10;
+    this.ridgeAnchorCount = mobilePerf ? 5 : 8;
+    this.wispsPerAnchor = mobilePerf ? 6 : 8;
     this.spindriftCount = this.ridgeAnchorCount * this.wispsPerAnchor;
-    this.diamondCount = mobilePerf ? 44 : 112;
-    this.flurryCount = mobilePerf ? 160 : 420;
+    this.diamondCount = mobilePerf ? 28 : 64;
+    this.flurryCount = mobilePerf ? 140 : 340;
     this.totalCount = this.spindriftCount + this.diamondCount + this.flurryCount;
 
     this.anchorData = new Float32Array(this.ridgeAnchorCount * 5);
@@ -103,7 +110,7 @@ export class BlowingSnow {
       return rng / 4294967296;
     };
 
-    // Band 0: Spindrift wisps (inactive until anchored on an exposed crest)
+    // Band 0: Spindrift wisps (inactive until anchored on an exposed crest in brisk wind)
     for (let i = 0; i < this.spindriftCount; i++) {
       const o = i * 8;
       arr[o + 1] = -1000;
@@ -260,12 +267,11 @@ export class BlowingSnow {
             axisU = pwLen > 0.05 ? (projWind / pwLen) : camRight;
             axisV = normalize(cross(camFwd, axisU));
 
-            // Compact spindrift wisps with strict screen-radius cap (no huge screen-filling ribbons!)
             radiusY = min((0.18 + 0.18 * seedA) * (0.72 + 0.48 * phase), camDist * 0.045);
             radiusX = min(radiusY * 1.95, camDist * 0.085);
 
             float env = smoothstep(0.0, 0.18, phase) * (1.0 - smoothstep(0.48, 1.0, phase));
-            float distFade = (1.0 - smoothstep(88.0, ${SPINDRIFT_RANGE_M.toFixed(1)}, camDist)) * smoothstep(2.2, 7.0, camDist);
+            float distFade = (1.0 - smoothstep(86.0, ${SPINDRIFT_RANGE_M.toFixed(1)}, camDist)) * smoothstep(2.2, 7.0, camDist);
             alpha = bandGain * gust * env * distFade * 0.36;
             tileIdx = 12.0 + floor(seedB * 3.999);
             backlitScale = 1.55;
@@ -398,6 +404,7 @@ export class BlowingSnow {
 
   public setTimeOfDay(tod?: TimeOfDay): void {
     if (tod) this.timeOfDay = tod;
+    this.gainDirty = true;
     this.recomputeGains();
   }
 
@@ -444,21 +451,37 @@ export class BlowingSnow {
       this.uFlurryStreak.value = 1.85;
     }
 
+    this.gainDirty = true;
     this.recomputeGains();
   }
 
   private recomputeGains(): void {
     const night = this.sharedUniforms.uNightFactor.value;
     const sunY = this.sharedUniforms.uSunDir.value.y;
-    const effWind = Math.hypot(
-      this.sharedUniforms.uWindVec.value.x,
-      this.sharedUniforms.uWindVec.value.z
-    );
+    const wx = this.sharedUniforms.uWindVec.value.x;
+    const wz = this.sharedUniforms.uWindVec.value.z;
+    if (
+      !this.gainDirty &&
+      night === this.lastGainNight &&
+      sunY === this.lastGainSunY &&
+      wx === this.lastGainWindX &&
+      wz === this.lastGainWindZ
+    ) {
+      return;
+    }
+    this.gainDirty = false;
+    this.lastGainNight = night;
+    this.lastGainSunY = sunY;
+    this.lastGainWindX = wx;
+    this.lastGainWindZ = wz;
 
-    const windDrive = THREE.MathUtils.smoothstep(effWind, 1.8, 11.5);
+    const effWind = Math.hypot(wx, wz);
+
+    // Require genuine alpine ridge wind (> 4.2 m/s / ~15 km/h) so calm days incur 0 probes & 0 draws!
+    const windDrive = THREE.MathUtils.smoothstep(effWind, 4.2, 12.0);
     const wxBoost =
-      this.condition === 'windy' ? 1.25 : this.condition === 'heavy_snow' ? 0.95 : 0.72;
-    this.uSpindriftGain.value = THREE.MathUtils.clamp((0.20 + 0.80 * windDrive) * wxBoost, 0, 1);
+      this.condition === 'windy' ? 1.25 : this.condition === 'heavy_snow' ? 0.95 : 0.80;
+    this.uSpindriftGain.value = THREE.MathUtils.clamp(windDrive * wxBoost, 0, 1);
 
     const isClear = this.condition === 'clear';
     const coldFactor = THREE.MathUtils.smoothstep(-5, -14, this.tempC);
@@ -500,36 +523,46 @@ export class BlowingSnow {
     this.geo.instanceCount = 0;
   }
 
-  /** Evaluate inferred DEM topographic ridge exposure at (x, z). */
-  private sampleRidgeStrength(x: number, z: number): { y: number; strength: number; slopePack: number } | null {
+  /** Evaluate inferred DEM topographic ridge exposure at (x, z) with zero heap allocations. */
+  private sampleRidgeStrength(x: number, z: number): boolean {
     const getH = this.terrain.getBaseHeight
       ? (px: number, pz: number) => this.terrain.getBaseHeight(px, pz)
       : (px: number, pz: number) => this.terrain.getHeight(px, pz);
 
     const half = (this.terrain.meta?.worldSize ?? 8400) * 0.48;
-    if (Math.abs(x) > half || Math.abs(z) > half) return null;
+    if (Math.abs(x) > half || Math.abs(z) > half) return false;
+
+    const h0 = getH(x, z);
+    const hE = getH(x + 22, z);
+    const hW = getH(x - 22, z);
+    const hS = getH(x, z + 22);
+    const hN = getH(x, z - 22);
+    const tpi = h0 - 0.25 * (hE + hW + hS + hN);
+    if (tpi < 0.65) return false;
 
     let openness = 1.0;
     if (this.terrain.sampleSplat) {
-      const [, , forestB, urbanA] = this.terrain.sampleSplat(x, z);
+      const sp = this.terrain.sampleSplat(x, z, this.tmpSplat);
+      const forestB = sp[2];
+      const urbanA = sp[3];
       openness = (1 - 0.82 * forestB) * (1 - 0.92 * urbanA);
-      if (openness < 0.25) return null;
+      if (openness < 0.25) return false;
     }
 
-    const h0 = getH(x, z);
-    const hN22 = 0.25 * (getH(x + 22, z) + getH(x - 22, z) + getH(x, z + 22) + getH(x, z - 22));
-    const tpi = h0 - hN22;
-    if (tpi < 0.42) return null;
+    // Reuse the 4 DEM neighbors directly for ridge gradient & windward normal (zero powderSupport calls!)
+    const slopeX = THREE.MathUtils.clamp((hE - hW) / 44, -1.5, 1.5);
+    const slopeZ = THREE.MathUtils.clamp((hS - hN) / 44, -1.5, 1.5);
+    const invN = 1 / Math.hypot(-slopeX, 1, -slopeZ);
+    const nx = -slopeX * invN;
+    const nz = -slopeZ * invN;
+    const windward = Math.max(0, -(nx * this.windDirX + nz * this.windDirZ));
+    const crestStrength = THREE.MathUtils.clamp((tpi - 0.55) * 0.40 + windward * 0.55, 0, 1) * openness;
+    if (crestStrength < 0.16) return false;
 
-    const nrm = this.terrain.getNormal(x, z, this.tmpNormal, 3.5);
-    const ny = Math.max(0.30, nrm.y);
-    const slopeX = -nrm.x / ny;
-    const slopeZ = -nrm.z / ny;
-    const windward = Math.max(0, -(nrm.x * this.windDirX + nrm.z * this.windDirZ));
-    const crestStrength = THREE.MathUtils.clamp((tpi - 0.36) * 0.40 + windward * 0.55, 0, 1) * openness;
-    if (crestStrength < 0.16) return null;
-
-    return { y: h0, strength: crestStrength, slopePack: packSlopeXZ(slopeX, slopeZ) };
+    this.tmpRidge.y = h0;
+    this.tmpRidge.strength = crestStrength;
+    this.tmpRidge.slopePack = packSlopeXZ(slopeX, slopeZ);
+    return true;
   }
 
   private writeAnchorToInstances(
@@ -562,98 +595,117 @@ export class BlowingSnow {
 
   public update(safeDt: number, cameraPos: THREE.Vector3, focusPos: THREE.Vector3): void {
     this.recomputeGains();
+
+    const wantSpindrift = this.uSpindriftGain.value > 0.004;
+    const wantDiamond = this.uDiamondGain.value > 0.004;
+    const wantFlurry = this.uFlurryGain.value > 0.004;
+
+    if (!wantSpindrift && !wantDiamond && !wantFlurry) {
+      this.geo.instanceCount = 0;
+      this.mesh.visible = false;
+      return;
+    }
+
     this.uCameraAnchor.value.copy(cameraPos);
     this.uGustPhase.value += safeDt * (0.85 + 0.12 * this.windSpeedMs);
 
-    if (this.uFlurryGain.value > 0.004) {
+    if (wantFlurry) {
       this.uFlurryTravel.value.x += this.flurryVelX * safeDt;
       this.uFlurryTravel.value.y += this.flurryVelY * safeDt;
       this.uFlurryTravel.value.z += this.flurryVelZ * safeDt;
     }
-    if (this.uDiamondGain.value > 0.004) {
+    if (wantDiamond) {
       const w = this.sharedUniforms.uWindVec.value;
       this.uDiamondTravel.value.x += w.x * 0.24 * safeDt;
       this.uDiamondTravel.value.y -= 0.22 * safeDt;
       this.uDiamondTravel.value.z += w.z * 0.24 * safeDt;
     }
 
-    // Evict anchors that moved beyond the local 136 m camera horizon
+    // Evict anchors that moved beyond the local camera horizon (only when spindrift is active)
     let highestSpindriftAnchor = -1;
-    for (let a = 0; a < this.ridgeAnchorCount; a++) {
-      const a5 = a * 5;
-      if (this.anchorData[a5 + 3] <= 0.01) continue;
-      const dx = this.anchorData[a5] - cameraPos.x;
-      const dz = this.anchorData[a5 + 2] - cameraPos.z;
-      if (dx * dx + dz * dz > SPINDRIFT_EVICT_SQ) {
-        this.writeAnchorToInstances(a, 0, -1000, 0, 0, 0);
-      } else {
-        highestSpindriftAnchor = a;
+    if (wantSpindrift) {
+      for (let a = 0; a < this.ridgeAnchorCount; a++) {
+        const a5 = a * 5;
+        if (this.anchorData[a5 + 3] <= 0.01) continue;
+        const dx = this.anchorData[a5] - cameraPos.x;
+        const dz = this.anchorData[a5 + 2] - cameraPos.z;
+        if (dx * dx + dz * dz > SPINDRIFT_EVICT_SQ) {
+          this.writeAnchorToInstances(a, 0, -1000, 0, 0, 0);
+        } else {
+          highestSpindriftAnchor = a;
+        }
       }
-    }
 
-    // Throttled local DEM crest scan: stops completely once the surrounding 125 m is scanned until rider moves > 8 m
-    const movedSq =
-      (focusPos.x - this.lastScanOrigin.x) * (focusPos.x - this.lastScanOrigin.x) +
-      (focusPos.z - this.lastScanOrigin.z) * (focusPos.z - this.lastScanOrigin.z);
-    if (movedSq > 64) {
-      this.lastScanOrigin.copy(focusPos);
-      this.localProbesDone = 0;
-    }
+      // Throttled local DEM crest scan: sweeps 40 points and rests until rider moves > 28 m
+      const movedSq =
+        (focusPos.x - this.lastScanOrigin.x) * (focusPos.x - this.lastScanOrigin.x) +
+        (focusPos.z - this.lastScanOrigin.z) * (focusPos.z - this.lastScanOrigin.z);
+      if (movedSq > RESCAN_MOVE_SQ) {
+        this.lastScanOrigin.copy(focusPos);
+        this.localProbesDone = 0;
+      }
 
-    if (this.uSpindriftGain.value > 0.004 && this.localProbesDone < MAX_LOCAL_PROBES) {
-      const probes = this.mobilePerf ? 2 : 3;
-      for (let p = 0; p < probes && this.localProbesDone < MAX_LOCAL_PROBES; p++) {
-        this.localProbesDone++;
-        const k = this.scanCursor++;
-        const radialFrac = (((k * 0.61803398875) % 1) + 1) % 1;
-        const radius = 14 + 112 * Math.sqrt(radialFrac);
-        const theta = k * 2.399963229728653;
-        const cx = focusPos.x + Math.cos(theta) * radius;
-        const cz = focusPos.z + Math.sin(theta) * radius;
+      if (this.localProbesDone < MAX_LOCAL_PROBES) {
+        const probes = this.mobilePerf ? 1 : 2;
+        for (let p = 0; p < probes && this.localProbesDone < MAX_LOCAL_PROBES; p++) {
+          this.localProbesDone++;
+          const k = this.scanCursor++;
+          const radialFrac = (((k * 0.61803398875) % 1) + 1) % 1;
+          const radius = 16 + 108 * Math.sqrt(radialFrac);
+          const theta = k * 2.399963229728653;
+          const cx = focusPos.x + Math.cos(theta) * radius;
+          const cz = focusPos.z + Math.sin(theta) * radius;
 
-        let tooClose = false;
-        for (let a = 0; a < this.ridgeAnchorCount; a++) {
-          const a5 = a * 5;
-          if (this.anchorData[a5 + 3] <= 0.01) continue;
-          const dx = this.anchorData[a5] - cx;
-          const dz = this.anchorData[a5 + 2] - cz;
-          if (dx * dx + dz * dz < 24 * 24) {
-            tooClose = true;
-            break;
+          let tooClose = false;
+          for (let a = 0; a < this.ridgeAnchorCount; a++) {
+            const a5 = a * 5;
+            if (this.anchorData[a5 + 3] <= 0.01) continue;
+            const dx = this.anchorData[a5] - cx;
+            const dz = this.anchorData[a5 + 2] - cz;
+            if (dx * dx + dz * dz < 26 * 26) {
+              tooClose = true;
+              break;
+            }
           }
-        }
-        if (tooClose) continue;
+          if (tooClose) continue;
 
-        const hit = this.sampleRidgeStrength(cx, cz);
-        if (!hit) continue;
+          if (!this.sampleRidgeStrength(cx, cz)) continue;
 
-        let targetSlot = -1;
-        for (let a = 0; a < this.ridgeAnchorCount; a++) {
-          if (this.anchorData[a * 5 + 3] <= 0.01) {
-            targetSlot = a;
-            break;
+          let targetSlot = -1;
+          for (let a = 0; a < this.ridgeAnchorCount; a++) {
+            if (this.anchorData[a * 5 + 3] <= 0.01) {
+              targetSlot = a;
+              break;
+            }
           }
-        }
-        if (targetSlot < 0) {
-          const cand = this.anchorReplaceCursor;
-          this.anchorReplaceCursor = (this.anchorReplaceCursor + 1) % this.ridgeAnchorCount;
-          if (hit.strength > this.anchorData[cand * 5 + 3] * 0.92) targetSlot = cand;
-        }
-        if (targetSlot >= 0) {
-          this.writeAnchorToInstances(targetSlot, cx, hit.y, cz, hit.strength, hit.slopePack);
-          if (targetSlot > highestSpindriftAnchor) highestSpindriftAnchor = targetSlot;
+          if (targetSlot < 0) {
+            const cand = this.anchorReplaceCursor;
+            this.anchorReplaceCursor = (this.anchorReplaceCursor + 1) % this.ridgeAnchorCount;
+            if (this.tmpRidge.strength > this.anchorData[cand * 5 + 3] * 0.92) targetSlot = cand;
+          }
+          if (targetSlot >= 0) {
+            this.writeAnchorToInstances(
+              targetSlot,
+              cx,
+              this.tmpRidge.y,
+              cz,
+              this.tmpRidge.strength,
+              this.tmpRidge.slopePack
+            );
+            if (targetSlot > highestSpindriftAnchor) highestSpindriftAnchor = targetSlot;
+          }
         }
       }
     }
 
     // Dynamic compact instanceCount: 0 draw calls when no band is active near the camera!
-    if (this.uFlurryGain.value > 0.004) {
+    if (wantFlurry) {
       this.geo.instanceCount = this.totalCount;
       this.mesh.visible = true;
-    } else if (this.uDiamondGain.value > 0.004) {
+    } else if (wantDiamond) {
       this.geo.instanceCount = this.spindriftCount + this.diamondCount;
       this.mesh.visible = true;
-    } else if (this.uSpindriftGain.value > 0.004 && highestSpindriftAnchor >= 0) {
+    } else if (wantSpindrift && highestSpindriftAnchor >= 0) {
       this.geo.instanceCount = (highestSpindriftAnchor + 1) * this.wispsPerAnchor;
       this.mesh.visible = true;
     } else {

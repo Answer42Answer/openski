@@ -268,6 +268,7 @@ export class ForestSystem {
 
     // 1. Deterministic clustered placement from real splat, winter cover, DEM, PisteEdges & exclusions
     this.placement = generateForestPlacement(input);
+    this.group.userData.forestPlacement = this.placement;
 
     // 2. Coordinate Very-Far canopy density tint & macro canopy height into existing terrain `uDistrict`
     const half = input.terrain.meta.worldSize * 0.5;

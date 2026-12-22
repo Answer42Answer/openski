@@ -9,6 +9,9 @@ export class NetContact {
   private nx = 0;
   private nz = 0;
   private elapsed = 0;
+  private reach = 0;
+  private sideX = 0;
+  private sideZ = 0;
   private entry = 0;
   private direct = 0;
   private readonly bow = { value: new Vector4(0,0,0,0) };
@@ -43,12 +46,20 @@ export class NetContact {
   }
 
   resolve(pos: Vector3, v: Vector3, dt: number) {
-    const depth=this.radius-this.gap;
+    // Keep the original side while the stretched mesh is behind the
+    // unloaded plane. Only a loaded web is allowed to cross that plane.
+    if(dt && this.elapsed && this.gap<this.radius &&
+       this.nx*this.sideX+this.nz*this.sideZ<-.6 && this.gap<.55) {
+      this.nx=-this.nx;
+      this.nz=-this.nz;
+      this.gap=-this.gap;
+    }
     const {nx,nz}=this;
     const incoming=-(v.x*nx+v.z*nz);
     if(!dt) {
       // Static clearance queries (guests and crowd separation) must not
       // integrate the player's spring or reset its impact history.
+      const depth=this.radius-this.gap;
       if(depth<=0)return false;
       pos.x+=nx*depth;
       pos.z+=nz*depth;
@@ -59,6 +70,16 @@ export class NetContact {
       return incoming>0;
     }
     const bow=this.bow.value;
+    // A direct hit loads the chest and forearms. Keep the longer
+    // equipment envelope for a glancing brush along the fence.
+    const strength=Math.max(0,incoming);
+    const speed=Math.hypot(v.x,v.z);
+    if(!this.elapsed) {
+      const incidence=strength/Math.max(.1,speed);
+      this.direct=MathUtils.smoothstep(incidence,.35,.9);
+      this.reach=this.radius-.58*MathUtils.smoothstep(incidence,.73,.9);
+    }
+    const depth=this.reach-this.gap;
     if(depth<=0) {
       this.elapsed=this.entry=this.direct=this.load=0;
       const decay=Math.exp(-dt*13);
@@ -67,17 +88,14 @@ export class NetContact {
       return false;
     }
 
-    // Store normal momentum as the mesh loads. Limit the actual excursion
-    // so the rider cannot tunnel through the rest plane while it stretches.
-    const strength=Math.max(0,incoming);
-    const speed=Math.hypot(v.x,v.z);
-    if(this.elapsed===0) {
-      this.direct=MathUtils.smoothstep(strength/Math.max(.1,speed),.35,.9);
-    }
+    this.sideX=nx;
+    this.sideZ=nz;
     this.entry=Math.max(this.entry,strength);
     const before=this.elapsed;
     this.elapsed+=dt;
-    const travel=Math.min(.52,this.radius*.58);
+    // In an oblique catch, the outside arm folds as the chest turns
+    // into the mesh. The cloth itself has the same travel either way.
+    const travel=.52+MathUtils.smoothstep(this.direct,.4,.9)*Math.max(0,this.reach-.34);
     const previous=Math.max(0,depth-strength*dt);
     // Near rest the heading is independent of velocity. Relax the
     // remaining deflection even if the skis still point into the net.
@@ -90,8 +108,9 @@ export class NetContact {
     const push=depth-compression;
     pos.x+=nx*push;
     pos.z+=nz*push;
-    bow.set(pos.x-nx*(this.radius-compression),pos.z-nz*(this.radius-compression),
-      -nx*compression,-nz*compression);
+    const stretch=compression*.52/travel;
+    bow.set(pos.x-nx*(this.reach-compression),pos.z-nz*(this.reach-compression),
+      -nx*stretch,-nz*stretch);
 
     // A shallow brush only needs to shed the cross-net component. Under
     // a direct hit the catch lasts longer, with tension building as the
@@ -112,17 +131,27 @@ export class NetContact {
 
   /** Fence vertices are authored directly in resort metres. Share the
    * displacement between the terrain-lit mesh and its shadow caster. */
-  patch(material: Material) {
+  patch(material: Material, pole=false) {
     const prev=material.onBeforeCompile, key=material.customProgramCacheKey();
-    material.customProgramCacheKey=()=>key+'-net-contact';
+    material.customProgramCacheKey=()=>key+(pole?'-net-pole':'-net-contact');
     material.onBeforeCompile=(shader,renderer)=>{
       prev.call(material,shader,renderer);
       shader.uniforms.uNetBow=this.bow;
-      shader.vertexShader='uniform vec4 uNetBow;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
-        #include <begin_vertex>
-        vec2 offsetNet = position.xz - uNetBow.xy;
-        transformed.xz += uNetBow.zw * mix(0.38, 1.2, uv.y) * (1.0 - smoothstep(0.0, 2.56, dot(offsetNet,offsetNet)));
-      `);
+      // Move the pole in its instance frame. The base stays buried.
+      const displacement=pole ? `
+        vec2 offsetNet=instanceMatrix[3].xz-uNetBow.xy;
+        float reach=1.-smoothstep(.25,7.84,dot(offsetNet,offsetNet));
+        vec3 shove=vec3(uNetBow.z,0.,uNetBow.w)*(.165*reach*max(position.y,0.));
+        mat3 basis=mat3(instanceMatrix);
+        transformed += (shove*basis)/vec3(dot(basis[0],basis[0]),dot(basis[1],basis[1]),dot(basis[2],basis[2]));
+      ` : `
+        vec2 offsetNet=position.xz-uNetBow.xy;
+        float span=1.-smoothstep(.42,5.76,dot(offsetNet,offsetNet));
+        float give=uv.y < .01 ? .09 : (uv.y > .99 ? .34 : 1.12);
+        transformed.xz+=uNetBow.zw*(span*give);
+      `;
+      shader.vertexShader='uniform vec4 uNetBow;\n'+shader.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\n'+displacement);
     };
   }
 }

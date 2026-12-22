@@ -1762,6 +1762,8 @@ export class SkiEngine {
       this.lastTelemetry = telemetry;
 
       const frame = this.physics.render;
+      frame.corduroy = telemetry.airborne || telemetry.grinding || telemetry.wipedOut ? 0 :
+        this.terrain.corduroyAt(frame.pos.x,frame.pos.z);
       this.character.container.position.copy(frame.pos);
       this.character.update(frame.pose(this.physics,this.terrain,this.keys,telemetry,dt,this.elapsed,
         this.crowd.glance(frame.pos,frame.heading)));
@@ -1818,7 +1820,7 @@ export class SkiEngine {
       if (this.prevAirborneAudio && !telemetry.airborne) {
         this.audio.playLandingThump(this.physics.landingImpact);
       }
-      this.prevAirborneAudio = telemetry.airborne;
+      this.prevAirborneAudio = telemetry.airborne && !this.physics.coastingAir;
 
       this.audio.update(
         telemetry.speedKmh,
@@ -1827,7 +1829,7 @@ export class SkiEngine {
         telemetry.airborne,
         true,
         telemetry.inBackcountry,
-        telemetry.grinding
+        telemetry.grinding,frame.corduroy,frame.edgeRad
       );
 
       const landedJumpDistM = this.physics.consumeLastJumpDistance();

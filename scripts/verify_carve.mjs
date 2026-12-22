@@ -1,3 +1,4 @@
+import {verifyLips} from './verify_lips.mjs';
 import {verifyFloat} from './verify_float.mjs';
 import assert from 'node:assert/strict';
 import {verifyNet} from './verify_net.mjs';
@@ -59,6 +60,50 @@ export async function verifyCarve(load,rider,checkBoots) {
 
   verifyNet(field,ChaseCamera);
 
+  for(const hz of [30,60,120]){
+    const p=field(0,'snowboard');
+    p.terrain.getHeight=(_x,z)=>-.12*THREE.MathUtils.smoothstep(-z,4,5);
+    p.vel.z=-14;
+    let lift=0,impact=0;
+    for(let j=0;j<hz;j++){
+      const t=p.step(1/hz,{});
+      if(p.airborne)assert.ok(p.coastingAir && !t.liveTrickPoints);
+      lift=Math.max(lift,p.airHeight);
+      impact=Math.max(impact,p.landingImpact);
+    }
+    assert.ok(lift>.05 && lift<=.12 && !p.airborne && impact<.08);
+    assert.equal(p.getTotalScore(),0);
+  }
+
+  // Hold the rider's framing as the lens eases open. Sample the whole
+  // transition as well as the final values at rest, 60 and 90 km/h.
+  {
+    const p=field(),scene={physics:p,terrain:p.terrain,collisions:p.collisions,
+      crowd:{cameraRise:()=>0},skiJumps:{hills:[]}};
+    const camera=new THREE.PerspectiveCamera(55,1.78,.25,36000),chase=new ChaseCamera();
+    let scale=0,last=54;
+    const fov=[];
+    for(const kmh of [0,60,90]){
+      p.vel.z=-kmh/3.6;
+      for(let i=0;i<180;i++){
+        p.pos.z+=p.vel.z/60;
+        p.render.sample(p);
+        chase.update(scene,camera,'third',1/60,i/60,0,0,0,.35);
+        assert.ok(Math.abs(camera.fov-last)<.25 && chase.roll===0);
+        last=camera.fov;
+        const d=camera.position.distanceTo(p.pos);
+        assert.ok(d>=5 && d<=6.1);
+      }
+      camera.updateMatrixWorld();
+      fov.push(camera.fov.toFixed(1));
+      const extent=p.pos.clone().add(new THREE.Vector3(0,1.65,0)).project(camera).y-p.pos.clone().project(camera).y;
+      scale ||= extent;
+      assert.ok(Math.abs(extent/scale-1)<.15,'rider scale '+extent/scale);
+      if(kmh===90)console.log('Chase FOV at 0/60/90 km/h',fov,'relative rider size',(extent/scale).toFixed(3));
+    }
+    assert.deepEqual(fov,['54.0','62.9','66.0']);
+  }
+
   // Use the same input sample at common 30 Hz boundaries and measure the
   // actual rendered camera, including the intermediate 120 Hz states.
   function run(style,hz,motion) {
@@ -81,8 +126,9 @@ export async function verifyCarve(load,rider,checkBoots) {
       unweighted ||= p.carve.load<.65;
     }
     assert.ok(unweighted);
-    if(motion)assert.ok(peak>.4 && peak<=2.7*motion && wide>55+6*motion && wide<=62);
-    else assert.ok(peak===0 && wide===55);
+    assert.equal(peak,0,'level horizon through a turn');
+    if(motion)assert.ok(wide>65 && wide<=66);
+    else assert.equal(wide,54);
     return p.pos.clone();
   }
 
@@ -339,6 +385,7 @@ export async function verifyCarve(load,rider,checkBoots) {
     ride.spawnOnTrail(gold,start);
     return ride;
   }
+  await verifyLips(load,gradeRun(TerrainField,g,trails),gold,rider,ChaseCamera,checkBoots);
   await verifyFloat(load,spawn,gold,rider,ChaseCamera);
   verifyDescent(spawn,rider,ChaseCamera,checkBoots);
   verifyFeel(field,spawn,rider,ChaseCamera);

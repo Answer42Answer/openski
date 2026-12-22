@@ -1,3 +1,4 @@
+import { VerticalTravel } from './VerticalTravel';
 import * as THREE from 'three';
 import { chaseBoom, constrainBoom } from './ChaseBoom';
 import type { SkiEngine } from './SkiEngine';
@@ -67,7 +68,8 @@ export class ChaseCamera {
   private readonly eye = new FollowPoint();
   private readonly focus = new FollowPoint();
   private readonly fov = new Damper();
-  private readonly bank = new Damper();
+  private readonly suspension = new VerticalTravel();
+  private readonly sightline = new VerticalTravel();
   private readonly yaw = new Damper();
   private readonly grade = new Damper();
   private readonly anchor = new THREE.Vector3();
@@ -78,7 +80,7 @@ export class ChaseCamera {
   private readonly previous = new THREE.Vector3();
   private clearance = 0;
   private snap = true;
-  get roll() { return this.bank.value; }
+  readonly roll = 0;
 
   reset() {
     this.snap = true;
@@ -95,7 +97,7 @@ export class ChaseCamera {
     const chute = p.isOnJumpInrun();
     const snap = this.snap || this.previous.distanceToSquared(pos)>64;
     const n = p.getJumpInrunNormal(this.normal) ?? p.surface.getNormal(pos.x,pos.z,this.normal,compact ? 2 : 3);
-    const flying = p.airborne || p.butter.hop>0;
+    const flying = (p.airborne && !p.coastingAir) || p.butter.hop>0;
     const turn = flying || chute ? 0 : Math.tanh(inclination*1.55);
     // Follow the travel direction through a skid. Three poles at 7.5/s
     // give 0.4 s of yaw follow without a step in acceleration.
@@ -108,16 +110,17 @@ export class ChaseCamera {
     // The terrain guard still wins on a sudden steep pitch behind us.
     const grade = this.grade.step(mode==='third' ? .76*incline : incline,8,dt,snap);
     const dip = p.landingImpact*.09*motion;
-    const shake = compact || flying ? 0 : smoothstep(motion,.5,1)*.012*Math.tanh(p.lastSlopeChangeRate*.1)*fast;
     const eye = this.target, aim = this.aim;
     const first = mode==='first', cinema = mode==='cinema', filmer = mode==='filmer';
-    let baseFov = 55;
+    const drive = smoothstep(speed,0,25)*Math.min(1,motion/.35)*(1-show);
+    const width = this.fov.step(drive,5.5,dt,snap || motion===0);
+    let baseFov = 54;
     if (first) {
       if (dt===0) {
         eye.copy(pos);
         eye.y += 1.6;
       } else scene.character.getHeadWorldPosition(eye);
-      eye.y += .06-dip+shake;
+      eye.y += .06-dip;
       aim.copy(eye);
       aim.x += fx*20-fz*turn*2.4;
       aim.z += fz*20+fx*turn*2.4;
@@ -128,10 +131,10 @@ export class ChaseCamera {
         const azimuth = pan+lerp(orbit,2.32,show);
         // The rendered feet trail the fixed state by one tick. Leave
         // room for that travel, including its vertical part on steeps.
-        const radius = lerp(5.34+(.34-.13*smoothstep(1-n.y,.13,.44))*fast,3.56,show);
-        const height = lerp(2.06+.06*fast+pitch*1.9,1.22,show)-dip+shake-p.ollieCharge*.09;
-        chaseBoom(p.surface.camera,pos,eye,aim,azimuth,radius,height,grade,show,p.fall.down,flying || chute);
-        baseFov = lerp(55,50,show);
+        const radius = lerp(5.88-.74*width,3.56,show);
+        const height = lerp(2.10+.06*fast+pitch*1.9,1.22,show)-dip-p.ollieCharge*.09;
+        chaseBoom(p.surface.camera,pos,eye,aim,azimuth,radius,height,grade,show,p.fall.down,flying || chute,width);
+        baseFov = lerp(54,50,show);
       } else {
         const azimuth = cinema ? Math.sin(time*.28)*.72+.78 : 2.54+orbit;
         const distance = cinema ? 10 : 3.25;
@@ -139,7 +142,7 @@ export class ChaseCamera {
         const behind = distance*Math.cos(azimuth), across = distance*Math.sin(azimuth);
         eye.x = pos.x-fx*behind-fz*across;
         eye.z = pos.z-fz*behind+fx*across;
-        eye.y = pos.y+height-behind*grade-dip+shake-p.ollieCharge*.09;
+        eye.y = pos.y+height-behind*grade-dip-p.ollieCharge*.09;
         const look = cinema ? 2.2 : 0;
         const inside = turn*(filmer ? .28 : .74);
         aim.x = pos.x+fx*look-fz*inside;
@@ -165,8 +168,32 @@ export class ChaseCamera {
     const rate = cinema ? 13 : first ? 53 : 24;
     camera.position.copy(this.eye.step(eye,vel,rate,dt,snap));
     const look = this.focus.step(aim,vel,first ? 40 : rate,dt,snap);
-    if(mode==='third' && !show && !flying && !chute && Math.abs(pitch)<.001) {
+    if(mode==='third' && !show && !flying && !chute && Math.abs(pitch)<.001 && !p.coastingAir) {
       constrainBoom(p.surface.camera,p.pos,camera.position,look);
+    }
+    const follow = mode==='third' && !show && !chute && !flying;
+    const blend=smoothstep(p.absorption,0,.42);
+    // Reserve clearance while forward travel is arrested by a collision.
+    // Track less of the ballistic lift than the rider. On a fast descent
+    // start rounding out the camera path before the boots make contact.
+    const approach=p.coastingAir ? smoothstep(-p.vel.y,8,12) : 0;
+    const reserve=blend*(p.terrainContact ? .075-.14*p.airHeight+.21*approach : .155);
+    const height = this.suspension.follow(camera.position.y+reserve,dt,p.terrainContact?7:5.6,blend,snap || !follow);
+    if (follow) {
+      // Keep the eye's inertia through the change of support at a landing.
+      // Correct boom length horizontally, without putting the kick back in Y.
+      const dy = height-camera.position.y;
+      camera.position.y=height;
+      look.y-=.28*dy;
+      const offset=this.target.subVectors(camera.position,p.pos);
+      const radius=clamp(offset.length(),5.01,6.09);
+      const run=Math.hypot(offset.x,offset.z);
+      if(run>.01){
+        offset.y=0;
+        offset.multiplyScalar(Math.sqrt(Math.max(.01,radius*radius-(height-p.pos.y)**2))/run-1);
+        camera.position.add(offset);
+        look.add(offset);
+      }
     }
     if (!first) {
       // Guard the actual damped camera against a sudden building or ridge.
@@ -176,11 +203,14 @@ export class ChaseCamera {
     // Only the final near-plane safety guard sees individual pillows.
     const safety=terrain.getHeight(camera.position.x,camera.position.z)+Math.min(camera.near,.85)+.12;
     camera.position.y = Math.max(camera.position.y,safety);
+    // Re-engaging the grounded boom must not kick the horizon either.
+    // Filter the elevation of the ray, leaving yaw and clearance alone.
+    const span=Math.hypot(look.x-camera.position.x,look.z-camera.position.z);
+    const slope=Math.atan2(look.y-camera.position.y,span);
+    const elevation=this.sightline.follow(slope,dt,10,blend,snap || !follow);
+    if(follow && blend>0 && span>.01)look.y=camera.position.y+span*Math.tan(elevation);
     camera.lookAt(look);
-    const roll = -turn*motion*THREE.MathUtils.degToRad(2.7)*(1-show)*(filmer || cinema ? .42 : 1);
-    camera.rotateZ(this.bank.step(roll,10,dt,snap || motion===0));
-    const widen = 7*fast*(1-show);
-    camera.fov = this.fov.step(baseFov + motion*widen,9,dt,snap || motion===0);
+    camera.fov = baseFov + (mode==='third' ? 12 : 7*motion)*width;
     camera.updateProjectionMatrix();
   }
 

@@ -23,7 +23,7 @@ export function verifyNet(field,ChaseCamera) {
       p.pos.z=-4+.9/nz+initial*.15;
       p.pos.y=p.terrain.getHeight(0,p.pos.z);
       p.render.sample(p);
-      let start=-1,stop=-1,closest=Infinity,retained=0,prevSpeed=initial,fall=false;
+      let start=-1,stop=-1,closest=Infinity,bulge=0,webGap=Infinity,retained=0,prevSpeed=initial,fall=false;
       let yaw=0,rate=0;
       for(let i=0;i<3*hz;i++){
         p.step(dt,{});
@@ -39,6 +39,9 @@ export function verifyNet(field,ChaseCamera) {
         const speed=Math.hypot(p.vel.x,p.vel.z);
         const gap=nx*p.pos.x+nz*(p.pos.z+4);
         closest=Math.min(closest,gap);
+        const bow=w.net.bow.value;
+        bulge=Math.max(bulge,Math.hypot(bow.z,bow.w));
+        webGap=Math.min(webGap,gap-bow.z*nx-bow.w*nz);
         if(start<0 && gap<.9)start=i;
         if(speed<2 && stop<0)stop=i;
         if(start>=0 && i-start===hz/2)retained=speed/initial;
@@ -46,12 +49,13 @@ export function verifyNet(field,ChaseCamera) {
         prevSpeed=speed;
         fall ||= p.wipedOut;
       }
-      assert.ok(start>=0 && closest>0 && closest<.8,'give without tunnelling');
+      assert.ok(start>=0 && webGap>.15 && closest<.8,'no tunnelling through the displaced net '+webGap);
       if(Math.abs(angle)===12){
         assert.ok(!fall && retained>.88,'slide along the net');
         slowest=Math.min(slowest,retained);
       }
       if(angle===90){
+        assert.ok(closest<0 && bulge>=.4 && bulge<=.6 && webGap<.4,'load the web '+[closest,bulge,webGap]);
         const duration=(stop-start)/hz;
         assert.ok(fall && !p.wipedOut && duration>=.3 && duration<=.6,'head-on catch '+duration);
         shortest=Math.min(shortest,duration);

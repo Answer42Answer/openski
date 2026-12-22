@@ -172,6 +172,7 @@ export class SkiCharacterRig {
 
   // Fluid second-order biomechanical springs (eliminates robotic stiffness!)
   private edgeSpring = new Spring1D(95, 13.5);
+  private railLift = 0;
   private kneeSpring = new Spring1D(135, 15.5);
   private torsoSpring = new Spring1D(85, 12.0);
   private spineLoad = new Spring1D(144,16.2);
@@ -1049,7 +1050,8 @@ export class SkiCharacterRig {
     const edgeVel = this.edgeSpring.velocity; // rate of edge transition -> drives Up-Unweighting & Arm Swing!
     const tuck = this.tuckSpring.step(inp.tucking ? 1 : 0, dt);
     const brake = this.brakeSpring.step(inp.braking, dt);
-    const air = this.airSpring.step(inp.airborne ? 1 : 0, dt);
+    const coasting = inp.frame?.coastingAir;
+    const air = this.airSpring.step(inp.airborne && !coasting ? 1 : 0, dt);
     const grab = this.grabSpring.step(inp.grabbing ? 1 : 0, dt);
     const grind = this.grindSpring.step(inp.grinding ? 1 : 0, dt);
     const butter = this.press.update(inp, this.style === 'snowboard', edge);
@@ -1086,7 +1088,7 @@ export class SkiCharacterRig {
       Math.abs(edge) * .26 + this.balance.flex +
       brake * 0.26 -
       unweight -
-      popExtend * 0.45;
+      popExtend * 0.45 - (coasting ? .135 : 0);
     // The slope load is sustained acceleration, not a velocity kick on
     // every rendered frame. Only jumps and impacts produce impulses.
     const supported=!inp.airborne&&!inp.grinding&&!inp.wipedOut;
@@ -1139,7 +1141,9 @@ export class SkiCharacterRig {
     this.tmpSlopeFwdNeg.copy(this.tmpSlopeFwd).negate();
     this.tmpBasis.makeBasis(this.tmpRight, this.smoothNormal, this.tmpSlopeFwdNeg);
     this.container.quaternion.setFromRotationMatrix(this.tmpBasis);
-    this.balance.terrain(this.container,this.smoothNormal,dt,!grounded || !this.stanceInitialized);
+    // Keep the pelvis' support plane continuous across a passive release.
+    // Resetting it to the board normal here jerks the hips at the crest.
+    this.balance.terrain(this.container,this.smoothNormal,dt,(!grounded && !coasting) || !this.stanceInitialized);
 
     // Ground Contact AO Shadow disc fades cleanly with air height!
     const shadowAlpha = Math.max(0, 1.0 - inp.airHeight / 5.5) * (inp.grinding ? 0.25 : 1.0);
@@ -1169,11 +1173,16 @@ export class SkiCharacterRig {
         const immersion=pow*(1-THREE.MathUtils.smoothstep(butter,0,.76));
         delta=contact.settle(inp.ground,this.container,ski,inp.speedMs,immersion,delta);
       }
-      this.container.position.y+=delta;
-      this.contactShadow.position.y-=delta;
-    }
+      this.railLift=delta;
+    } else if(!coasting) this.railLift=0;
+    // The centre can clear a crest while the trailing edge is still
+    // supported. Unload the remaining rail lift over one running length.
+    const railLift=this.railLift*(coasting ? 1-THREE.MathUtils.smoothstep(inp.airTime*inp.speedMs,0,1.5) : 1);
+    this.container.position.y+=railLift;
+    this.contactShadow.position.y-=railLift;
     const activeRig = this.style === 'ski' ? this.skierRig : this.boarderRig;
     if(activeRig) {
+      this.press.cushion(activeRig,inp,dt,!this.stanceInitialized);
       const {bones,restQuats}=activeRig;
       this.poseLoad.value.set(kneeFlex,this.style==='snowboard'?1:0,
         bones.LeftForeArm?.quaternion.angleTo(restQuats.LeftForeArm)??0,

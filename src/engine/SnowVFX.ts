@@ -523,6 +523,10 @@ export class SnowVFX {
       const fanSpeed=((.84+.48*speed)*(.32+.70*chips)+.66*slip)*(1.0 - 0.14*pow);
       const shearHeight=(.26+1.46*scuff+.92*braking+1.52*landingImpact)*(1.0 + 0.36*pow);
       const pulse=.86+.22*Math.sin(5.21*riderPos.x+2.17*riderPos.z)+.37*loose;
+      // Fast, loose grains skim the piste just outside the runners.
+      // Spend part of the existing spray budget here. Low world-space
+      // velocity carries them rapidly through the foreground in chase.
+      const stream=grinding ? 0 : THREE.MathUtils.smoothstep(speed,10,26)*(1-.75*scuff)*(1-pow);
       for (let k = 0; k < emitCount; k++) {
         let grade=this.budget.grain(this.wake,fracture);
         // Surface-driven particle personality:
@@ -581,6 +585,14 @@ export class SnowVFX {
           .18 + (.16+Math.random()**1.72)*(.58+shearHeight)*(.65+.50*speedFraction)*bed*vertBoost,
           riderVel.z*momentum + right.z*side*outSpeed
         );
+        if(chip && stream>0 && this.gust()<stream*.39) {
+          const outward=side*(1.8+this.gust()*3.4);
+          const drift=.04+.085*this.gust();
+          pVel.set(right.x*outward+riderVel.x*drift,.55+this.gust()*.91,right.z*outward+riderVel.z*drift);
+          this.spawnParticle(pPos,pVel,.014+.023*this.gust(),.31+.12*this.gust(),age,
+            along*drift+crossSlope*outward);
+          continue;
+        }
         const diameter = clump
           ? (.052 + Math.random()**2.2 * (.032 + .026*pow))
           : chip

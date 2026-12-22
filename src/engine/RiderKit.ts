@@ -600,6 +600,12 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       vec3 clothAxis=mix(normal,normalize(vec3(position.x,.00001,position.z-.023)),hem);
       transformed += clothAxis*((hem*.006+arm*.0017)*fold*breeze+stress*.0015*opening+
         .0027*air*(arm+hem)*breeze);
+      // Short travelling waves lift the skirt and loose sleeve panels
+      // downstream of the slower, load-driven coat motion.
+      float stream=smoothstep(.34,1.,uParka.y);
+      float ripple=sin(39.*position.y+17.*position.z-35.*uParka.x)
+                  +.44*sin(63.*position.x+22.*uParka.x+air);
+      transformed+=clothAxis*stream*ripple*(.006*arm+.011*hem);
       transformed.x += hem*clamp(uParka.z,-2.,2.)*.007;
       transformed.y += hem*(.012*uParka.w+.006*breeze*sin(uParka.x*9.+position.x*5.));
       // Creases fan from the inside elbow, while the free hem alternately

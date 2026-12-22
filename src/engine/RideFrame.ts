@@ -14,6 +14,10 @@ export class RideFrame {
   transfer = 0;
   load = 1;
   netLoad = 0;
+  corduroy = 0;
+  coastingAir = false;
+  absorption = 0;
+  terrainContact = false;
   slip = 0;
   private hop = 0;
 
@@ -35,11 +39,32 @@ export class RideFrame {
 
   private readonly normal = new Vector3();
   private readonly input = {} as AnimInput;
+  private direction = 0;
+  private yaw = 0;
+  private yawSpeed = 0;
+
+  // A padded mast can redirect travel in one tick. Let the deck skid
+  // into that direction instead of snapping the body across the slope.
+  private impactYaw(dt:number) {
+    if(!this.absorption || this.terrainContact || !dt) {
+      this.yawSpeed=0;
+      return this.yaw=this.direction=this.heading;
+    }
+    const turn=this.heading-this.direction;
+    this.direction+=Math.atan2(Math.sin(turn),Math.cos(turn));
+    const k=16,lag=this.yaw-this.direction,b=this.yawSpeed+k*lag,e=Math.exp(-k*dt);
+    this.yawSpeed=(this.yawSpeed-k*b*dt)*e;
+    this.yaw=this.direction+(lag+b*dt)*e;
+    return MathUtils.lerp(this.direction,this.yaw,MathUtils.smoothstep(this.absorption,0,.4));
+  }
 
   pose(p: SkiPhysics, ground: TerrainField, keys: ControlInput, t: SkiTelemetry, dt: number,
        elapsed: number, trafficYaw: number) {
     const a = this.input;
     this.surface = p.surface;
+    this.coastingAir = p.coastingAir;
+    this.absorption = p.absorption;
+    this.terrainContact = p.terrainContact;
     a.frame = this;
     a.fall = p.fall;
     a.dt = dt;
@@ -76,7 +101,7 @@ export class RideFrame {
     const chute = p.getJumpInrunNormal(this.normal);
     a.slopeNormal = chute ?? p.surface.getNormal(this.pos.x,this.pos.z,this.normal,1.4);
     a.ground = chute ? undefined : ground;
-    a.headingRad = this.heading;
+    a.headingRad = this.impactYaw(dt);
     a.preferredStance = p.preferredStance;
     a.ridingSwitch = p.ridingSwitch;
     return a;

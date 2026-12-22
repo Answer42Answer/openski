@@ -289,11 +289,15 @@ export class TerrainField {
     return h11 + (1.0 - tx) * (h01 - h11) + (1.0 - tz) * (h10 - h11);
   }
 
+  getPreparedHeight(x:number,z:number,base:number) {
+    return this.heightOverride?this.heightOverride(x,z,base):
+      this.heightModifier ? base + this.heightModifier(x, z) : base;
+  }
+
   /** Combined Exact Terrain + Analytic Terrain Park Kicker Height (0.0mm clipping!) */
   public getHeight(x: number, z: number): number {
     const base = this.getBaseHeight(x, z);
-    const surface=this.heightOverride?this.heightOverride(x,z,base):
-      this.heightModifier ? base + this.heightModifier(x, z) : base;
+    const surface=this.getPreparedHeight(x,z,base);
     const snow=this.cover && surface===base ? powderSupport(this,x,z,base) : surface;
     return this.aprons?this.aprons.height(x,z,snow):snow;
   }

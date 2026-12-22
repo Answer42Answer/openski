@@ -90,6 +90,7 @@ export function verifyDescent(spawn,rider,ChaseCamera,checkBoots) {
       const at=name=>rider.exposureRig.bones[name].getWorldPosition(new THREE.Vector3());
       const series=names.map(()=>[]);
       let steep=false;
+      const heights=[];
       for(let i=-2*hz;i<7.8*hz;i++){
         const left=(Math.floor(i/(1.3*hz))%2===0)===startLeft;
         const keys={left:i>=0&&left,right:i>=0&&!left};
@@ -107,6 +108,7 @@ export function verifyDescent(spawn,rider,ChaseCamera,checkBoots) {
           series[k].push(radToDeg(Math.atan2((h.x*v.z-h.z*v.x)/speed,h.y)));
         });
         const eye=camera.position;
+        heights.push(eye.y);
         camera.updateMatrixWorld();
         const distance=eye.distanceTo(p.pos), clearance=eye.y-p.terrain.getHeight(eye.x,eye.z);
         near=Math.min(near,distance);
@@ -115,6 +117,8 @@ export function verifyDescent(spawn,rider,ChaseCamera,checkBoots) {
         high=Math.max(high,clearance);
         assert.ok(Math.abs(p.render.pos.clone().project(camera).y+.4)<.07,'feet framing');
       }
+      const vertical=heights.slice(1,-1).map((v,j)=>Math.abs((heights[j]+heights[j+2]-2*v)*hz*hz));
+      assert.ok(Math.max(...vertical)<=40,'steep camera acceleration '+Math.max(...vertical));
       if(startLeft)assert.ok(steep,'replay must reach steep section at speed');
       for(const angles of series){
         const accel=angles.slice(1,-1).map((a,i)=>Math.abs(angles[i]+angles[i+2]-2*a)*hz*hz);

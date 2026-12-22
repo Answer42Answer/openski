@@ -166,7 +166,7 @@ export class CarveModel {
 
     // A light brushed turn needs only a few degrees of drift. Large skid
     // angles require an intentional pivot, lost grip or a hockey stop.
-    const skid = Math.min(.72, (1-engagement)*.13*hold + (.5-.18*planing)*excess/grip + pivot + .046*commit*bite);
+    const skid = Math.min(.72, (1-engagement)*.13*hold + (.5-.21*planing)*excess/grip + pivot + .046*commit*bite);
     const slipGoal = this.stopSide*brake*1.28 + side*skid*tracking*(1-brake);
     this.slip = this.drift.step(dt,this.slip,slipGoal,20,5.4);
     const sideways = Math.abs(Math.sin(this.slip));

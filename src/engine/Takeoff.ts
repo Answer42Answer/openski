@@ -8,7 +8,7 @@ const { clamp } = MathUtils;
 
 /** Infer an achievable V-style lift at nominal speed from the hill profile.
  * A late push, braking in the chute and wind still affect flight distance. */
-export function hillLift(terrain: TerrainField, h: SkiJumpHill) {
+export function hillLift(terrain: Pick<TerrainField,'getHeight'>, h: SkiJumpHill) {
   const run = h.kPoint*.85;
   const drop = h.lipY-terrain.getHeight(h.lipX+run*h.fx,h.lipZ+run*h.fz);
   const t = run/h.targetSpeedMs;
@@ -40,7 +40,7 @@ export function approachDrag(features: KickerFeature[], p: Vector3, v: Vector3, 
 /** Shape the push at the lip using the real knuckle and landing grade.
  * Solve the ballistic equation once at takeoff. Bound the leg impulse,
  * then let the flight integrator determine the actual landing. */
-export function kickerPop(ground: TerrainField, k: KickerFeature, p: Vector3, v: Vector3,
+export function kickerPop(ground: Pick<TerrainField,'getHeight'>, k: KickerFeature, p: Vector3, v: Vector3,
                           slopeVy: number, impulse: number, dt: number) {
   const forward = v.x*k.fx+v.z*k.fz;
   if (forward<6 || k.kind==='roller') return slopeVy + .65*impulse;

@@ -78,9 +78,14 @@ const vertex=/* glsl */`
     vec2 rel=xz-uCutOrigin.xy;
     float edge=max(abs(rel.x),abs(rel.y))*uCutOrigin.z;
     if(edge>=.49 || depth<=0.)return 0.;
-    float cut=(128./255.-textureLod(uCutMap,xz*uCutOrigin.z,0.).r)*2.;
+    vec4 field=textureLod(uCutMap,xz*uCutOrigin.z,0.);
+    float cut=128.-255.*field.r;
     float lag=smoothstep(.38,1.42,dot(rel,rel))*(1.-smoothstep(.35,.49,edge));
-    return min(.206,.83*depth)*cut*lag;
+    // Floor is stored premultiplied. Let drifted snow fill a hollow
+    // as well as pressing down high spots without cutting below grade.
+    float floorWeight=clamp(cut/112.,0.,1.);
+    return lag*(cut>0. ? depth*floorWeight-min(field.a,floorWeight)
+                       : min(.206,.83*depth)*cut*(2./255.));
   }
   uniform sampler2D uPackGrid;
   uniform vec2 uPackCentre;
@@ -111,13 +116,13 @@ const displace=/* glsl */`
   float shape;
   vec4 bed=snowNode(position.xz,shape);
   vec2 xz=position.xz+uPackCentre.xy*.5;
-  settleBoots(xz,bed,shape);
   float fade=packFade(xz);
   float compression=snowOffset(xz,bed.g);
   // Suppress sub-grid wind detail as the ring spacing doubles.
   float range2=dot(position.xz,position.xz);
   float coarse=smoothstep(196.,484.,range2)+smoothstep(900.,1444.,range2);
   bed.r-=compression+(bed.g+.14)*fade+shape*.081*coarse*smoothstep(.08,.25,bed.g);
+  settleBoots(xz,bed,shape);
   shape*=1.-.29*coarse;
   vDeposit=vec3(1.-smoothstep(0.,.55,fade),shape,bed.g);
   vec3 objectNormal=normalize(vec3(bed.b,1.,bed.a));
@@ -152,7 +157,7 @@ export class PowderLayer {
     mat.onBeforeCompile=(shader,renderer)=>{
       compile.call(mat,shader,renderer);
       shader.uniforms.uFoot={value:t.cover!.contact.foot};
-      shader.uniforms.uPressure={value:t.cover!.contact.pressure};
+      shader.uniforms.uRidePlane={value:t.cover!.contact.plane};
       shader.uniforms.uPackGrid={value:texture};
       shader.uniforms.uPackCentre={value:this.centre};
       shader.uniforms.uPackWindow={value:t.cover!.window};

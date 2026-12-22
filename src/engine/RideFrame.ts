@@ -6,6 +6,7 @@ import type { SkiPhysics, ControlInput } from './SkiPhysics';
 
 /** Previous fixed state, then the interpolated frame consumed by rig and camera. */
 export class RideFrame {
+  surface?: SkiPhysics['surface'];
   readonly pos = new Vector3();
   heading = 0;
   edgeRad = 0;
@@ -38,6 +39,7 @@ export class RideFrame {
   pose(p: SkiPhysics, ground: TerrainField, keys: ControlInput, t: SkiTelemetry, dt: number,
        elapsed: number, trafficYaw: number) {
     const a = this.input;
+    this.surface = p.surface;
     a.frame = this;
     a.fall = p.fall;
     a.dt = dt;
@@ -72,7 +74,7 @@ export class RideFrame {
     a.landingImpact = p.landingImpact;
     a.powderDepth = p.powderDepth;
     const chute = p.getJumpInrunNormal(this.normal);
-    a.slopeNormal = chute ?? ground.getNormal(this.pos.x,this.pos.z,this.normal,1.4);
+    a.slopeNormal = chute ?? p.surface.getNormal(this.pos.x,this.pos.z,this.normal,1.4);
     a.ground = chute ? undefined : ground;
     a.headingRad = this.heading;
     a.preferredStance = p.preferredStance;

@@ -21,6 +21,7 @@ export class SnowImprint{
   private ends=new Float64Array(4);
   private previousPressure=new Float32Array(2);
   private previousRadius=0;
+  private previousHeight=0;
   private pitch:number;
   private size:number;
   constructor(mobile=false){
@@ -39,7 +40,7 @@ export class SnowImprint{
     this.field.needsUpdate=true;
   }
   stamp(x:number,z:number,rx:number,rz:number,ski:boolean,left:number,right:number,
-      edge:number,slip:number,load:number,join:boolean,powderDepth=0){
+      edge:number,slip:number,load:number,join:boolean,powderDepth=0,rideHeight=0){
     const n=this.size,mask=n-1,a=this.pixels,S=1/this.pitch;
     const X=Math.floor(x*S)-n/2,Z=Math.floor(z*S)-n/2;
     const dx=X-this.x0,dz=Z-this.z0;
@@ -75,7 +76,9 @@ export class SnowImprint{
         const wx=this.ends[i*2],wz=this.ends[i*2+1];
         const ax=u-wx,az=v-wz;
         const last=this.previousPressure[i],base=this.previousRadius;
-        const soft=pow>.32;
+        // A freshly engaged bank can precede the delayed spray signal.
+        const soft=pow>.32 || rideHeight>.025;
+        const dy=rideHeight-this.previousHeight;
         const r=soft ? .77*S : Math.max(radius,base)*(1.62+.45*pow)+2.2+3.4*Math.abs(bite);
         const lengthSq=Math.max(.00001,ax*ax+az*az);
         const x1=Math.ceil(Math.min(wx,u)-r),x2=Math.max(wx,u)+r;
@@ -92,7 +95,7 @@ export class SnowImprint{
           const outer=Math.max(0,-(ex*rx+ez*rz)*bite/Math.max(.1,distance));
           if(soft){
             slumpedCut(a,(j&mask)*n+(k&mask),this.pitch,distance,ex,ez,
-              (base+(radius-base)*t)*this.pitch,last+(weight-last)*t,outer,ski,t===0||t===1);
+              (base+(radius-base)*t)*this.pitch,last+(weight-last)*t,outer,ski,t===0||t===1,this.previousHeight+t*dy);
             continue;
           }
           const pack=.47*Math.sin(k*.87+j*.47)+.53*Math.sin(k*.12-j*.17);
@@ -132,6 +135,7 @@ export class SnowImprint{
       this.ends[2*i]=u;this.ends[2*i+1]=v;
       this.previousPressure[i]=weight;
     }
+    this.previousHeight=rideHeight;
     this.previousRadius=radius;
     this.field.needsUpdate=true;
   }

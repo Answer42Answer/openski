@@ -1,3 +1,4 @@
+import {verifyFloat} from './verify_float.mjs';
 import assert from 'node:assert/strict';
 import {verifyNet} from './verify_net.mjs';
 import {verifyFeel,verifyDescent} from './verify_feel.mjs';
@@ -338,6 +339,7 @@ export async function verifyCarve(load,rider,checkBoots) {
     ride.spawnOnTrail(gold,start);
     return ride;
   }
+  await verifyFloat(load,spawn,gold,rider,ChaseCamera);
   verifyDescent(spawn,rider,ChaseCamera,checkBoots);
   verifyFeel(field,spawn,rider,ChaseCamera);
   for(const tuck of [false,true]){
@@ -362,10 +364,6 @@ export async function verifyCarve(load,rider,checkBoots) {
       assert.ok(p.pos.distanceTo(reference)<.01*t.distanceM);
     }
   }
-  graded.mesh.geometry.dispose();
-  graded.mesh.material.dispose();
-  graded.shaderUniforms.uTrailFlowMap.value.dispose();
-
   const park=new TerrainParkSystem(g), jump=new SkiJumpSystem(g);
   jump.build(trails);
   const p=new SkiPhysics(g,park,new CollisionWorld());
@@ -389,6 +387,9 @@ export async function verifyCarve(load,rider,checkBoots) {
   for(let i=0;i<600;i++)p.step(1/30,{});
   assert.ok(p.cruiseIndex>12 && p.autoCruise && !p.wipedOut);
   g.heightOverride=(x,z,h)=>park.getWorldHeight(x,z,h);
+  // Repeat the original park trajectories over the graded DEM and
+  // real bank masks. A broad support filter must preserve the lip.
+  graded.setHeightOverride(g.heightOverride);
   for(const tr of trails.filter(t=>t.name.includes('PARK')||t.name.includes('公园'))){
     const curve=new THREE.CatmullRomCurve3(tr.points.map(v=>new THREE.Vector3(...v)));
     for(const u of [.2,.54]){
@@ -398,21 +399,32 @@ export async function verifyCarve(load,rider,checkBoots) {
       const k={cx:pt.x,cz:pt.z,fx:tan.x,fz:tan.z,rx:-tan.z,rz:tan.x,peakHeight:u===.2?3.5:3.9,
         approachLen:15.5,tableLen:9,landingLen:16,width:11,skirtW:5.5,lipAngleRad:.42,kind:'park_kicker'};
       park.kickers=[k];
-      for(const speed of [14,17,20,24,28,30]){
-        p.spawnAtWorldPoint(pt.x-17*k.fx,pt.z-17*k.fz);
-        p.headingRad=Math.atan2(-k.fx,-k.fz);
-        p.vel.copy(tan).multiplyScalar(speed);
+      graded.cover.banks.build([],[],[],undefined,park);
+      const overSnow=new SkiPhysics(graded,park,new CollisionWorld());
+      overSnow.style='ski';
+      for(const s of [-12,-.1,0,.1,9,18]){
+        const x=k.cx+s*k.fx,z=k.cz+s*k.fz;
+        assert.ok(Math.abs(overSnow.surface.getHeight(x,z)-graded.getHeight(x,z))<.001);
+      }
+      for(const ride of [p,overSnow])for(const speed of [14,17,20,24,28,30]){
+        ride.spawnAtWorldPoint(pt.x-17*k.fx,pt.z-17*k.fz);
+        ride.headingRad=Math.atan2(-k.fx,-k.fz);
+        ride.vel.copy(tan).multiplyScalar(speed);
         let air=false;
         for(let i=0;i<600;i++){
-          p.step(1/120,{tuck:speed>=20});
-          if(air&&!p.airborne)break;
-          air ||= p.airborne;
+          ride.step(1/120,{tuck:speed>=20});
+          if(air&&!ride.airborne)break;
+          air ||= ride.airborne;
         }
-        const run=(p.pos.x-k.cx)*k.fx+(p.pos.z-k.cz)*k.fz;
-        assert.ok(air && !p.airborne && run>=k.tableLen && run<k.tableLen+k.landingLen,tr.name+' landing '+run);
+        const run=(ride.pos.x-k.cx)*k.fx+(ride.pos.z-k.cz)*k.fz;
+        assert.ok(air && !ride.airborne && run>=k.tableLen && run<k.tableLen+k.landingLen,tr.name+' landing '+run);
       }
     }
   }
+  graded.mesh.geometry.dispose();
+  graded.mesh.material.dispose();
+  graded.shaderUniforms.uTrailFlowMap.value.dispose();
+
   // The same analytic cross-section used by TerrainParkSystem. Enter
   // the right transition, clear the coping and come down on the wall.
   park.kickers=[];

@@ -72,13 +72,13 @@ export class SkiStance {
     // As the outside leg lengthens, open both cuffs together. Keeping
     // the neutral forward pitch at high bank forces excessive tip lead.
     const apex = THREE.MathUtils.smoothstep(Math.abs(roll),.06,.67);
-    const pitch = .49+.11*flex-.15*apex;
+    const pitch = .51+.11*flex-.14*apex;
     this.shin.set(0,Math.cos(pitch),-Math.sin(pitch));
     this.inverse.copy(stance.matrixWorld).invert();
     this.left.measure(this.inverse,b.LeftUpLeg,b.LeftLeg,b.LeftFoot,l,-1,roll,mid,this.shin);
     this.right.measure(this.inverse,b.RightUpLeg,b.RightLeg,b.RightFoot,r,1,roll,mid,this.shin);
     move.setFromMatrixPosition(b.Hips.matrixWorld).applyMatrix4(this.inverse);
-    const height = .88 - .17*flex + .13*Math.abs(Math.sin(roll)) + .014*apex;
+    const height = .912 - .159*flex + .104*(Math.hypot(Math.sin(roll),.08)-.08);
     const x = height*Math.tan(angle)-move.x;
     // Ease off the last 3 cm of extension. A hard stop changes the
     // pelvis velocity in one frame as the outside knee reaches its limit.

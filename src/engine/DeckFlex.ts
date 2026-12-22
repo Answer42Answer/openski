@@ -52,8 +52,8 @@ export class DeckFlex {
   set(load: number, tailPress: boolean, carve: number, pressure = 1, press = true, vibration = 0) {
     const direction = tailPress ? -1 : 1;
     const free = pressure < 1;
-    const centre = this.board ? .115 : free ? .29 : .145;
-    const length = this.board ? .44 : free ? .32 : .46;
+    const centre = this.board ? .15 : free ? .29 : .16;
+    const length = this.board ? .60 : free ? .51 : .64;
     const angle = load * (press
       ? this.board ? .535 : (tailPress ? .45 : .50)*(free ? .98 : 1.04)
       : (this.board ? .29 : .245)*pressure);

@@ -30,6 +30,10 @@ export class BodyPose {
   private readonly swing = new THREE.Quaternion();
   private readonly identity = new THREE.Quaternion();
   private pressure = 0;
+  private terrainLoad = 0;
+  private wristLoad = 0;
+  private unloading = 0;
+  extension = 0;
   private readonly undo = new THREE.Quaternion();
   bank = 0;
   inclination = 0;
@@ -44,8 +48,17 @@ export class BodyPose {
     const transfer = frame?.transfer ?? 0;
     this.pressure += (THREE.MathUtils.clamp(pressure*2.2,-1,1)-this.pressure)
       *(1-Math.exp(-11*Math.min(.045,inp.dt)));
-    // Retract under a quick loaded crossover, rise on a gentle edge release.
-    this.flex = .33 * Math.min(1.1,pressure) + transfer * (-.18+.71*THREE.MathUtils.smoothstep(inp.speedMs,9,15))
+    // The boot releases first. Keep the rise independent of the slower
+    // shock absorption spring, which is still unloading at crossover.
+    const release = 1-Math.exp(-24*Math.min(.045,inp.dt));
+    this.unloading += (transfer-this.unloading)*release;
+    this.extension += (this.unloading-this.extension)*release;
+    // Correct for an uneven patch, then settle on a sustained grade.
+    const blend = 1-Math.exp(-10*Math.min(.045,inp.dt));
+    const load = Math.tanh(inp.slopeChangeRate*.43);
+    this.terrainLoad += (load-this.terrainLoad)*blend*.45;
+    this.wristLoad += (load-this.terrainLoad-this.wristLoad)*blend;
+    this.flex = .34 * Math.min(1.1,pressure) - .095*transfer
       + .46*(frame?.netLoad ?? 0) + .31*inp.landingImpact + (inp.wipedOut ? .5*(inp.fall?.down ?? 0) : 0);
   }
 
@@ -77,11 +90,30 @@ export class BodyPose {
     swing.multiply(this.undo.setFromAxisAngle(this.z,(this.bank-this.inclination)*facing*weight));
     support.copy(this.up).applyQuaternion(swing);
     this.hipAngle = Math.atan2(support.x,support.y);
+    // At low speed the deck can bank well past the line of support.
+    // Take some of that difference in the ankles instead of moving
+    // the pelvis all the way across to the unloaded edge.
+    if (board) {
+      const trim = this.bank*(this.bank-this.inclination);
+      const cuff = this.bank*facing;
+      this.hipAngle += weight*cuff*(.14-.055*cuff)*THREE.MathUtils.smoothstep(trim,0,.111);
+    }
     const body=rig.bodyYawGroup.quaternion.copy(swing);
     if(board)body.multiply(this.boardYaw);
     // Counter-rotate the soles before measuring them for the leg IK.
     this.undo.copy(body).invert();
     if(board)this.undo.multiply(this.boardYaw);
+  }
+
+  // The gaze already leads in azimuth. Pitch it towards the snow ahead
+  // using the filtered slope, even when looking across a banked shoulder.
+  sightLine(head: THREE.Bone, riding: number) {
+    if (!head || riding<=0) return;
+    head.updateWorldMatrix(true,false);
+    const up=this.joint.copy(this.bodyNormal).transformDirection(this.inverse.copy(head.matrixWorld).invert());
+    const axis=this.hand.set(up.y,-up.x,0);
+    const pitch=.49*Math.tanh((up.z+.13)*2.2);
+    head.quaternion.multiply(this.swing.setFromAxisAngle(axis.normalize(),pitch*riding));
   }
 
   sole(q: THREE.Quaternion) {
@@ -103,7 +135,7 @@ export class BodyPose {
     const ride = riding*(1-weight);
     if (weight<=0 && ride<=0) return;
     const turn = THREE.MathUtils.clamp(this.inclination*facing*1.32,-1,1);
-    const reach = Math.abs(turn);
+    const reach = Math.hypot(turn,.05)-.05;
     this.inverse.copy(rig.stanceGroup.matrixWorld).invert();
     for (let i=0;i<2;i++) {
       if (!i && plant) continue;
@@ -124,19 +156,20 @@ export class BodyPose {
       ).clampLength(0,board ? .423 : .41);
       if (ride>0 && board) {
         // Lead hand follows the next arc, trailing arm counters the
-        // shoulders. On the toe edge reach down past the front knee.
-        const lead = side*facing;
+        // shoulders and stays clear of the thigh.
+        const front = (1-side*facing)*.5;
         const lag = THREE.MathUtils.clamp(momentum,-1,1);
-        const open = reach*.64+.36*this.pressure;
-        hand.set(.165-.045*lead+.065*turn-.114*lead*turn-.134*lead*lag,
-          -.397+.187*open+lead*(.172*turn-.023)+.162*side*lag,
-          side*(.122+.214*open)+.135*lag+.043*turn).clampLength(0,.426);
+        const open = .74*reach+.26*this.pressure;
+        const lift = this.wristLoad*(.09+.05*front);
+        hand.set(.133+.019*front+(.23-.11*front)*turn-.095*open*(1-front)-.052*side*lag+.034*side*this.wristLoad,
+          -.421+.017*front+open*(.031+.285*front)-.049*front*turn+.085*side*lag+lift,
+          side*(.138+.027*front+open*(.146+.142*front))+.057*lag).clampLength(0,.426);
         end.lerp(hand,ride/(ride+weight));
       } else if (ride>0) {
         // Keep both grips ahead of the elbows through the edge change.
         hand.set(side*(.115+.035*this.pressure)+.064*turn,
-          -.315+.06*reach-.048*side*turn+.083*side*momentum,
-          -.248-.076*reach+.13*side*pole+.018*side).clampLength(0,.42);
+          -.294-.064*this.extension+.058*reach-.062*side*turn+.053*side*momentum+.069*this.wristLoad,
+          -.304-.08*reach+.087*side*pole+.014*side+.074*side*turn).clampLength(0,.42);
         end.lerp(hand,ride/(ride+weight));
       }
       end.add(hand.setFromMatrixPosition(arm.matrixWorld).applyMatrix4(this.inverse));

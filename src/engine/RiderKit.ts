@@ -588,7 +588,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       }
       float give = hem * (.003+.004*flex+motion.x*(1.-.36*backPanel));
       transformed.xz += normalize(position.xz+vec2(.001)) * give;
-      transformed.y -= hem*backPanel*(.037+.029*flex+.031*uFlex.y);
+      transformed.y -= hem*backPanel*(.044+.037*flex+.03*uFlex.y);
       float elbow = position.x<0.?uFlex.z:uFlex.w;
       float stress = arm*smoothstep(.39,1.26,elbow);
       float opening = sin(position.y*29.+position.z*14.+position.x*72.+elbow*9.);
@@ -665,7 +665,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       transformed.y+=hem*motion.y+belt*(.009*breeze*wave+.005*drag+.004*buckle);
       // The rear panel hangs over the hips. Under load it gathers at the
       // side vents instead of following the lower spine out like a cone.
-      transformed.z+=hem*backPanel*(.012*wave-.029-.022*flex+.011*drag);
+      transformed.z+=hem*backPanel*(.009*wave-.035-.029*flex+.006*drag);
       float frontHip=hem*(1.-backPanel)*smoothstep(.009,.071,abs(position.x));
       transformed.y+=hem*(1.-backPanel)*flex*.039+frontHip*(.008+.015*flex);
       transformed.z-=frontHip*(.009+.013*flex);
@@ -683,7 +683,9 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
         float rear=smoothstep(-.17,.71,normalize(edge*vec2(.79,1.)).y);
         float side=smoothstep(.123,.211,abs(position.x));
         transformed.xz+=normalize(edge)*hem*(.009+.015*side);
-        transformed.z+=hem*rear*.013;
+        // Tuck the turned seam under the seat. Let the panel above
+        // it move in the wind without flaring out the bottom ring.
+        transformed.z+=hem*rear*(.013-.013*(1.-smoothstep(.896,.979,position.y)));
         float rise=position.y-(.908-.026*uFlex.y);
         float support=.791+(.134+.023*uFlex.y)*(1.-rear)+.017*side+.46*rise
           +.31*(transformed.y-position.y+.033*rear);

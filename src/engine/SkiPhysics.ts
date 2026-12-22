@@ -139,6 +139,8 @@ export class SkiPhysics {
     return this.onJumpInrun !== null;
   }
 
+  get netLoad() { return this.collisions.net.load; }
+
   public getJumpInrunNormal(target = new THREE.Vector3()): THREE.Vector3 | null {
     if (!this.onJumpInrun || !this.skiJumps) return null;
     const h = this.onJumpInrun;
@@ -361,6 +363,7 @@ export class SkiPhysics {
   private resetMotion() {
     this.accumulator = 0;
     this.steering.reset();
+    this.collisions.net.reset();
     this.edgeAngle = 0;
     this.airborne = false;
     this.airTime = 0;
@@ -931,6 +934,9 @@ export class SkiPhysics {
       // High-speed direct tree/pylon crash -> Steep wipeout!
       this.startFall(colRes.impactSpeed);
       this.awardTrick('碰撞摔倒 WIPEOUT', '高速撞击障碍物', 0, true);
+    } else if (this.collisions.net.fallImpact && !this.autoCruise) {
+      this.startFall(this.collisions.net.fallImpact);
+      this.awardTrick('撞网摔倒 WIPEOUT', '高速撞上防护网', 0, true);
     } else if ((colRes.hitFence || colRes.hitSolid) && !this.airborne && Math.hypot(this.vel.x,this.vel.z)>1) {
       this.headingRad = Math.atan2(-this.vel.x,-this.vel.z)-this.carve.slip;
     }

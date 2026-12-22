@@ -268,6 +268,8 @@ export function buildPisteFurniture(plan: ResortFacilityPlan, ctx: PisteFurnitur
         side: THREE.DoubleSide,
       });
     }
+    ctx.collisions.net.patch(mat);
+    if (mesh.customDepthMaterial) ctx.collisions.net.patch(mesh.customDepthMaterial);
     mesh.receiveShadow = !ctx.mobilePerf;
     mesh.userData.noAO = true;
     ctx.staticBatches.push(new StaticVisibility(mesh, 126, ctx.mobilePerf ? 560 : 880));

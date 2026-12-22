@@ -185,7 +185,7 @@ export class SkiCharacterRig {
   readonly press = new PressPose();
   private readonly motion = {
     edge:0, edgeVel:0, kneeFlex:0, torsoTwist:0, armMomentum:0, headLook:0, tuck:0,
-    brake:0, air:0, grab:0, grind:0, butter:0, ollie:0, popExtend:0, snowChatter:0, speedFactor:0,
+    brake:0, air:0, grab:0, grind:0, butter:0, ollie:0, popExtend:0, speedFactor:0,
   };
   private ollieSpring = new Spring1D(135, 16.5);
   private airSpring = new Spring1D(120, 15.0);
@@ -1124,7 +1124,11 @@ export class SkiCharacterRig {
     if(grounded && inp.ground) {
       const {x,z}=this.container.position;
       supportNormal(inp.ground,x,z,inp.headingRad,this.baseNormal);
-      this.smoothNormal.copy(this.baseNormal);
+      // At speed a single triangle seam can occupy one corner of the
+      // support patch for less than a frame. Include the broader plane
+      // for a rolling edge, retaining precise local support in a press.
+      const glide=THREE.MathUtils.smoothstep(inp.speedMs,7,17)*(1-butter);
+      this.smoothNormal.copy(this.baseNormal).lerp(inp.slopeNormal,.56*glide).normalize();
     } else {
       this.smoothNormal.lerp(inp.slopeNormal,Math.min(1,dt*11)).normalize();
     }
@@ -1134,6 +1138,7 @@ export class SkiCharacterRig {
     this.tmpSlopeFwdNeg.copy(this.tmpSlopeFwd).negate();
     this.tmpBasis.makeBasis(this.tmpRight, this.smoothNormal, this.tmpSlopeFwdNeg);
     this.container.quaternion.setFromRotationMatrix(this.tmpBasis);
+    this.balance.terrain(this.container,this.smoothNormal,dt,!grounded || !this.stanceInitialized);
 
     // Ground Contact AO Shadow disc fades cleanly with air height!
     const shadowAlpha = Math.max(0, 1.0 - inp.airHeight / 5.5) * (inp.grinding ? 0.25 : 1.0);
@@ -1148,7 +1153,7 @@ export class SkiCharacterRig {
     pose.edge=edge; pose.edgeVel=edgeVel; pose.kneeFlex=kneeFlex; pose.torsoTwist=torsoTwist;
     pose.armMomentum=armMomentum; pose.headLook=headLook; pose.tuck=tuck; pose.brake=brake;
     pose.air=air; pose.grab=grab; pose.grind=grind; pose.butter=butter; pose.ollie=ollie;
-    pose.popExtend=popExtend; pose.snowChatter=snowChatter; pose.speedFactor=speedFactor;
+    pose.popExtend=popExtend; pose.speedFactor=speedFactor;
     if (this.style === 'ski' && this.skierRig) {
       this.animateSkier(this.skierRig,inp,pose);
     } else if (this.style === 'snowboard' && this.boarderRig) {
@@ -1374,7 +1379,7 @@ export class SkiCharacterRig {
 
     if (rig.bones.Hips) {
       // Preserve full rest Hips vector (in Mixamo -90°X space, Z is vertical!)
-      rig.bones.Hips.position.set(rig.restHipsPos.x, rig.restHipsPos.y, rig.restHipsPos.z + s.snowChatter);
+      rig.bones.Hips.position.copy(rig.restHipsPos);
     }
     rig.bodyYawGroup.position.set(0, 0, 0);
 
@@ -1823,7 +1828,7 @@ export class SkiCharacterRig {
 
     if (rig.bones.Hips) {
       // Preserve full rest Hips vector (in Mixamo -90°X space, Z is vertical!)
-      rig.bones.Hips.position.set(rig.restHipsPos.x, rig.restHipsPos.y, rig.restHipsPos.z + s.snowChatter);
+      rig.bones.Hips.position.copy(rig.restHipsPos);
     }
     rig.bodyYawGroup.position.set(0, 0, 0);
 

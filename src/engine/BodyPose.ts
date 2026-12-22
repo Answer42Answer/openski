@@ -16,7 +16,14 @@ export class BodyPose {
   private readonly joint = new THREE.Vector3();
   private readonly hand = new THREE.Vector3();
   private readonly arm = new BoardLeg();
-  private readonly across = new THREE.Vector3(1,0,0);
+  private readonly up = new THREE.Vector3(0,1,0);
+  private readonly normalStage = new THREE.Vector3();
+  private readonly bodyNormal = new THREE.Vector3();
+  private readonly lastPoint = new THREE.Vector3();
+  private readonly support = new THREE.Vector3();
+  private readonly desired = new THREE.Vector3();
+  private readonly correction = new THREE.Quaternion();
+  private readonly boardYaw = new THREE.Quaternion().setFromAxisAngle(this.up,-Math.PI/2);
   private readonly z = new THREE.Vector3(0,0,1);
   private readonly fingers = new THREE.Vector3();
   private readonly forearm = new THREE.Vector3();
@@ -39,16 +46,42 @@ export class BodyPose {
       *(1-Math.exp(-11*Math.min(.045,inp.dt)));
     // Retract under a quick loaded crossover, rise on a gentle edge release.
     this.flex = .33 * Math.min(1.1,pressure) + transfer * (-.18+.71*THREE.MathUtils.smoothstep(inp.speedMs,9,15))
-      + .31*inp.landingImpact + (inp.wipedOut ? .5*(inp.fall?.down ?? 0) : 0);
+      + .46*(frame?.netLoad ?? 0) + .31*inp.landingImpact + (inp.wipedOut ? .5*(inp.fall?.down ?? 0) : 0);
+  }
+
+  // The boots follow the short contact patch. Give the body a longer
+  // response to changes in *world* slope, independent of steering yaw.
+  terrain(root: THREE.Object3D, normal: THREE.Vector3, dt: number, reset: boolean) {
+    if (reset || this.lastPoint.distanceToSquared(root.position)>16 || dt<=0) {
+      this.normalStage.copy(normal);
+      this.bodyNormal.copy(normal);
+    } else {
+      const blend=1-Math.exp(-21*dt);
+      this.normalStage.lerp(normal,blend);
+      this.bodyNormal.lerp(this.normalStage,blend);
+    }
+    this.lastPoint.copy(root.position);
+    this.desired.copy(this.bodyNormal).normalize().applyQuaternion(this.undo.copy(root.quaternion).invert());
   }
 
   align(rig: Skeleton, board: boolean, weight: number) {
-    const facing = Math.cos(rig.stanceGroup.rotation.y);
-    this.hipAngle = (this.inclination-this.bank)*facing*weight;
-    const roll = -this.hipAngle;
-    rig.bodyYawGroup.rotation.set(0,board ? -Math.PI/2 : 0,roll,'ZXY');
-    // Undo the angulation in body coordinates before locking the soles.
-    this.undo.setFromAxisAngle(board ? this.across : this.z,-roll);
+    const yaw = rig.stanceGroup.rotation.y;
+    const facing = Math.cos(yaw);
+    // Convert the difference between deck and body support to the banked
+    // stance before solving either leg. Fade through spins and reverts.
+    const support=this.support.copy(this.up).applyAxisAngle(this.z,this.bank).applyAxisAngle(this.up,-yaw);
+    this.desired.applyAxisAngle(this.z,this.bank).applyAxisAngle(this.up,-yaw);
+    const blend=weight*facing*facing;
+    const swing=this.correction.setFromUnitVectors(support,this.desired);
+    swing.slerp(this.identity,1-blend/Math.sqrt(1+support.distanceToSquared(this.desired)/.0225));
+    swing.multiply(this.undo.setFromAxisAngle(this.z,(this.bank-this.inclination)*facing*weight));
+    support.copy(this.up).applyQuaternion(swing);
+    this.hipAngle = Math.atan2(support.x,support.y);
+    const body=rig.bodyYawGroup.quaternion.copy(swing);
+    if(board)body.multiply(this.boardYaw);
+    // Counter-rotate the soles before measuring them for the leg IK.
+    this.undo.copy(body).invert();
+    if(board)this.undo.multiply(this.boardYaw);
   }
 
   sole(q: THREE.Quaternion) {

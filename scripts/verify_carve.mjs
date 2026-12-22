@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {verifyFeel} from './verify_feel.mjs';
+import {verifyNet} from './verify_net.mjs';
+import {verifyFeel,verifyDescent} from './verify_feel.mjs';
 import {readFileSync} from 'node:fs';
 import * as THREE from 'three';
 
@@ -54,6 +55,8 @@ export async function verifyCarve(load,rider,checkBoots) {
     p.vel.z=-6;
     return p;
   }
+
+  verifyNet(field,ChaseCamera);
 
   // Use the same input sample at common 30 Hz boundaries and measure the
   // actual rendered camera, including the intermediate 120 Hz states.
@@ -335,6 +338,7 @@ export async function verifyCarve(load,rider,checkBoots) {
     ride.spawnOnTrail(gold,start);
     return ride;
   }
+  verifyDescent(spawn,rider,ChaseCamera,checkBoots);
   verifyFeel(field,spawn,rider,ChaseCamera);
   for(const tuck of [false,true]){
     let reference;

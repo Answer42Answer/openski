@@ -172,6 +172,8 @@ function finalizeRibbonMesh(
   geo.setAttribute('color', new THREE.Float32BufferAttribute(buf.col, 3));
   geo.setAttribute('aNetSpec', new THREE.Float32BufferAttribute(buf.spec, 3));
   geo.setIndex(buf.idx);
+  // The webbing gives way where the rider loads it.
+  ctx.collisions.net.patch(mat);
   const mesh = new THREE.Mesh(geo, mat);
   // Poles & heavy posts cast crisp ground shadows; keeping fine net ribbons shadow-free avoids dot-shimmer and saves GPU shadow pass time
   mesh.castShadow = false;

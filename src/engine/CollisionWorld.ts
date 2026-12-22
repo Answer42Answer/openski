@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { NetContact } from './NetContact';
 import { Footprint } from './Footprint';
 
 export interface CircleObstacle {
@@ -91,20 +92,28 @@ export class CollisionWorld {
     return {x,z};
   }
 
+  readonly net = new NetContact();
+  private readonly sweep = {hitSolid:false, hitFence:false, impactSpeed:0};
+  private readonly overlap = {hitSolid:false, hitFence:false, impactSpeed:0};
+
   /** Sweep long steps in short increments. On contact remove the blocked part
    * of the remaining displacement so a fast frame cannot tunnel through a net. */
   public move(pos: THREE.Vector3, vel: THREE.Vector3, dt: number, radius: number, air: number) {
-    const count=Math.max(1,Math.ceil(Math.hypot(vel.x,vel.z)*dt/.46));
+    this.net.fallImpact=0;
+    const count=Math.max(1,Math.ceil(Math.hypot(vel.x,vel.z)*dt/Math.min(.32,(radius+.35)*.4)));
     const step=dt/count;
     let hitSolid=false, hitFence=false, impactSpeed=0;
     for (let i=0;i<count;i++) {
       pos.addScaledVector(vel,step);
-      const hit=this.resolve(pos,vel,radius,air);
+      const hit=this.resolve(pos,vel,radius,air,step);
       hitSolid ||= hit.hitSolid;
       hitFence ||= hit.hitFence;
       impactSpeed=Math.max(impactSpeed,hit.impactSpeed);
     }
-    return {hitSolid,hitFence,impactSpeed};
+    this.sweep.hitSolid=hitSolid;
+    this.sweep.hitFence=hitFence;
+    this.sweep.impactSpeed=impactSpeed;
+    return this.sweep;
   }
 
   private obstacleCells = new Map<number, CircleObstacle[]>();
@@ -116,6 +125,7 @@ export class CollisionWorld {
   }
 
   public clear(): void {
+    this.net.reset();
     this.obstacleCells.clear();
     this.fenceCells.clear();
     this.fenceSegments.length=0;
@@ -201,12 +211,12 @@ export class CollisionWorld {
     pos: THREE.Vector3,
     vel: THREE.Vector3,
     playerRadius = 0.55,
-    airborneHeightAboveGround = 0
+    airborneHeightAboveGround = 0,
+    step = 0
   ): { hitSolid: boolean; hitFence: boolean; impactSpeed: number } {
     const cx = Math.floor(pos.x / this.cellSize);
     const cz = Math.floor(pos.z / this.cellSize);
     let hitSolid = false;
-    let hitFence = false;
     let impactSpeed = 0;
 
     // 1. Solid Trees / Lift Pylons / Snow Cannons
@@ -244,47 +254,19 @@ export class CollisionWorld {
       }
     }
 
-    // 2. Soft Elastic Alpine B-Net Guardrails (skip if soaring high over a fence!)
+    // Keep the webbing loaded against the same patch through a fall,
+    // even as the rider's clearance radius for trees grows.
+    this.net.begin(step ? Math.min(.55,playerRadius) : playerRadius);
     if (airborneHeightAboveGround < 1.9) {
       for (let dx = -1; dx <= 1; dx++) {
         for (let dz = -1; dz <= 1; dz++) {
           const list = this.fenceCells.get(this.key(cx + dx, cz + dz));
           if (!list) continue;
-          for (let i = 0; i < list.length; i++) {
-            const seg = list[i];
-            const abx = seg.bx - seg.ax;
-            const abz = seg.bz - seg.az;
-            const abLen2 = abx * abx + abz * abz;
-            if (abLen2 < 1e-4) continue;
-            const t = THREE.MathUtils.clamp(((pos.x - seg.ax) * abx + (pos.z - seg.az) * abz) / abLen2, 0, 1);
-            const closeX = seg.ax + abx * t;
-            const closeZ = seg.az + abz * t;
-            const ox = pos.x - closeX;
-            const oz = pos.z - closeZ;
-            const minD = playerRadius + 0.35;
-            const d2 = ox * ox + oz * oz;
-            if (d2 < minD * minD) {
-              const d = Math.sqrt(d2);
-              const direction = (vel.x*abz-vel.z*abx)>0 ? -1 : 1;
-              const nx = d>1e-6 ? ox/d : direction*abz/Math.sqrt(abLen2);
-              const nz = d>1e-6 ? oz/d : -direction*abx/Math.sqrt(abLen2);
-              pos.x = closeX + nx * (minD + 0.05);
-              pos.z = closeZ + nz * (minD + 0.05);
-
-              const vn = vel.x * nx + vel.z * nz;
-              if (vn < 0) {
-                // B-net catches and guides rider smoothly back onto the piste!
-                vel.x -= nx * vn * 1.45;
-                vel.z -= nz * vn * 1.45;
-                vel.x *= 0.85;
-                vel.z *= 0.85;
-                hitFence = true;
-              }
-            }
-          }
+          for (let i=0;i<list.length;i++) this.net.consider(list[i],pos,vel);
         }
       }
     }
+    const hitFence=this.net.resolve(pos,vel,step);
 
     const buildings = this.nearBuildings(pos.x,pos.z);
     if (buildings) for (const box of buildings) {
@@ -294,6 +276,9 @@ export class CollisionWorld {
         impactSpeed=Math.max(impactSpeed,impact);
       }
     }
-    return { hitSolid, hitFence, impactSpeed };
+    this.overlap.hitSolid=hitSolid;
+    this.overlap.hitFence=hitFence;
+    this.overlap.impactSpeed=impactSpeed;
+    return this.overlap;
   }
 }

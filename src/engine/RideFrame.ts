@@ -12,6 +12,7 @@ export class RideFrame {
   inclination = 0;
   transfer = 0;
   load = 1;
+  netLoad = 0;
   slip = 0;
   private hop = 0;
 
@@ -27,6 +28,7 @@ export class RideFrame {
     this.inclination = MathUtils.lerp(from.inclination,c.inclination,alpha);
     this.transfer = MathUtils.lerp(from.transfer,c.transfer,alpha);
     this.load = MathUtils.lerp(from.load,c.load,alpha);
+    this.netLoad = MathUtils.lerp(from.netLoad,p.netLoad,alpha);
     this.slip = MathUtils.lerp(from.slip,c.slip,alpha);
   }
 

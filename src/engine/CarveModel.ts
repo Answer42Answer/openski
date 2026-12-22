@@ -93,10 +93,16 @@ export class CarveModel {
     const cross = normal.z * fx - normal.x * fz;
     // Surface is inferred from piste coverage and grade. No surveyed ice map.
     const base = this.surfaceOverride ?? (ny < .77 ? 'ice' : ny < .85 ? 'scraped' : 'groomed');
+    // Blend the inferred grip through grade bands. A binary surface
+    // switch on a roll-over used to kick the skid angle several degrees.
+    const scraped = this.surfaceOverride ? 0 : 1-smoothstep(ny,.825,.875);
+    const ice = this.surfaceOverride ? 0 : 1-smoothstep(ny,.745,.795);
+    const dry = this.surfaceOverride ?? 'groomed';
+    const gripBase = MathUtils.lerp(MathUtils.lerp(support[dry],support.scraped,scraped),support.ice,ice);
     // Interpolate physical properties across the piste boundary.
     const deep = this.surfaceOverride ? 0 : smoothstep(powder,.12,.88);
     const snow = this.surface = deep>.5 ? 'powder' : base;
-    const strength = MathUtils.lerp(support[base],support.powder,deep);
+    const strength = MathUtils.lerp(gripBase,support.powder,deep);
     // When planing, less of the base ploughs through loose snow.
     const planing = deep*smoothstep(speed,6,16);
     const friction = MathUtils.lerp(wax[base],wax.powder,deep)-.016*planing;

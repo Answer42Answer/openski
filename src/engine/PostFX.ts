@@ -175,6 +175,7 @@ const AlpineCinemaShader = {
       vec2 slope=vec2(dFdx(level),dFdy(level));
       if(uShutter>.0001) {
         float depth=texture2D(uDepth,sceneUv(vUv)).r;
+        float depthBreak=fwidth(depth)/max(1.-depth,.0003);
         // Sky pixels (far plane) need neither depth reprojection, temporal AA nor shutter blur (~35-45% of screen!)
         if(depth<.9999) {
         vec4 clip=vec4(vUv*2.-1.,depth*2.-1.,1.);
@@ -226,6 +227,11 @@ const AlpineCinemaShader = {
         // the current neighbourhood, particularly at disocclusions. The
         // athlete moves independently of the view and never uses history.
         float edgeContrast=length(slope)/(.14+level);
+        // Thin foreground branches and the gaps between them have unrelated
+        // velocities. Protect high contrast and depth breaks during a turn,
+        // using the current samples so smooth snow keeps its existing shutter.
+        float foliage=max(smoothstep(.075,.32,depthBreak),smoothstep(.11,.46,edgeContrast))
+          *smoothstep(3.,5.,separation)*(1.-pass)*(1.-actor);
         if(separation<2.8 && edgeContrast>.11){
           vec2 crossEdge=vec2(slope.y,-slope.x)/max(length(slope),.0001);
           vec2 d=crossEdge*.82/uFrame;
@@ -257,6 +263,7 @@ const AlpineCinemaShader = {
           float crossing=smoothstep(.013,.175,max(pair.x,pair.y)/((.14+level)*(.14+level)));
           float moving=distanceGate*smoothstep(.04,.48,travel);
           float amount=(.43+.19*crossing)*match*moving;
+          amount*=1.-.80*foliage*smoothstep(2.,9.,travel);
           // Recover low-contrast terrain detail lost in reconstruction.
           // Never enhance thin silhouettes, highlights or disocclusions.
           vec3 detail=col-.25*(a+b+c+e);
@@ -297,6 +304,8 @@ const AlpineCinemaShader = {
         if(span>.4 && previous.w>0.) {
           // Spend additional samples only on the longer scenery streaks.
           float limit=4.4+11.*uSpeedBlur+5.8*pass;
+          float thin=foliage*(1.-poleWeight);
+          limit=mix(limit,1.9,thin);
           motion*=min(1.,limit/span);
           vec3 acc=col;
           float weight=1.;
@@ -311,7 +320,7 @@ const AlpineCinemaShader = {
             // a fence post as well as at its snow end. Avoid importing
             // foreground colour into the background across a silhouette.
             float reveal=smoothstep(3.,6.,separation)*smoothstep(.1,.53,relativeDepth);
-            confidence=max(confidence,.63*reveal);
+            confidence=max(confidence,(.63-.55*thin)*reveal);
             confidence=max(confidence,max(.58*actor,.87*pass)*smoothstep(.1,.41,relativeDepth));
             confidence=mix(confidence,1.,poleWeight);
             acc+=sanitizeColor(texture2D(tDiffuse,at).rgb)*confidence;

@@ -7,13 +7,13 @@ import type { TerrainParkSystem } from './TerrainParkSystem';
  * Build once from the same placements as collisions. Joining the support
  * grid avoids a second batch of non-rideable, sometimes floating caps. */
 export class SnowBanks {
-  private tiles=new Map<number,Uint8Array>();
+  private tiles=new Map<number,Uint16Array>();
 
   private tile(i:number,j:number){
     const key=(j>>4)*65536+(i>>4);
     let tile=this.tiles.get(key);
     if(!tile){
-      tile=new Uint8Array(256);
+      tile=new Uint16Array(256);
       this.tiles.set(key,tile);
     }
     return tile;
@@ -42,12 +42,24 @@ export class SnowBanks {
     }
   }
 
+  // The low byte stores centimetres. The upper byte smoothly masks
+  // loose deposits around prepared park surfaces. Union overlapping
+  // rollers by maximum occupancy, without excavating the powder mesh.
+  private prepare(i:number,j:number,distance:number){
+    if(distance>=2.65)return;
+    const tile=this.tile(i,j),k=(j&15)*16+(i&15);
+    const f=Math.max(0,(distance-.3)/2.35);
+    const occupancy=Math.round(255*(1-f*f*(3-2*f)));
+    tile[k]=Math.max(tile[k],(occupancy<<8)|(tile[k]&255));
+  }
+
   outcrop(m:Matrix4){
     const e=m.elements;
     // Cover the three ribs of the actual bedrock instance. The upper
     // parts of tall faces remain exposed above the sloping cap.
     const span=Math.hypot(e[0],e[2]);
     const rise=Math.min(126,98*e[5]);
+    this.drift(e[12]+2.06,e[14]+1.16,2.4+.52*span,Math.min(49,rise*.63));
     for(let rib=-1;rib<=1;rib++){
       this.drift(e[12]+.56*rib*e[0],e[14]+.56*rib*e[2],1.4+.45*span,rib?rise*.74:rise);
     }
@@ -66,7 +78,7 @@ export class SnowBanks {
       if(forest.scaleY[i]>.55)continue;
       const x=forest.tx[i],z=forest.tz[i],phase=Math.sin(.67*x+z);
       this.drift(x,z,1.35,25);
-      if(phase>.28)this.drift(x+1.09,z+.5*phase,phase>.72?1.76:1.06,19+12*phase);
+      if(phase>.28)this.drift(x+1.54,z+.82*phase,phase>.72?2.32:1.48,24+13*phase);
     }
     for(const box of buildings){
       if(box.d<3||box.w<3||box.owner.startsWith('snowcat-')||box.owner.endsWith('入口'))continue;
@@ -77,19 +89,40 @@ export class SnowBanks {
         this.drift(x,z,1.82,41+14*Math.sin(x+z*.83));
       }
     }
-    // 255 denotes a sculpted park surface. Keep its underbed clear.
-    for(const h of park.halfpipes)for(let j=Math.floor(h.minZ*2);j<=Math.ceil(h.maxZ*2);j++){
-      for(let i=Math.floor(h.minX*2);i<=Math.ceil(h.maxX*2);i++){
-        this.tile(i,j)[(j&15)*16+(i&15)]=255;
+    // Follow each halfpipe spine and its flared exit. The enclosing
+    // axis-aligned box previously erased whole swathes of open slope.
+    for(const h of park.halfpipes){
+      const first=h.spine[0],last=h.spine[h.spine.length-1];
+      for(let p=1;p<h.spine.length;p++){
+        const a=h.spine[p-1],b=h.spine[p];
+        const dx=b.x-a.x,dz=b.z-a.z,len=Math.max(.001,Math.hypot(dx,dz));
+        const f=Math.max(0,Math.min(1,(b.s-h.totalLen+32)/32));
+        const width=h.flatHalfW+h.wallRadius+h.deckW+h.outerBermW+6.5*f*f*(3-2*f);
+        const r=width+2.65;
+        for(let j=Math.ceil(2*(Math.min(a.z,b.z)-r));j<=2*(Math.max(a.z,b.z)+r);j++){
+          for(let i=Math.ceil(2*(Math.min(a.x,b.x)-r));i<=2*(Math.max(a.x,b.x)+r);i++){
+            const x=i*.5-a.x,z=j*.5-a.z;
+            const u=(x*dx+z*dz)/len;
+            // Rounded segment joins close the outside of a bend.
+            // The two end planes follow the park floor's entry/exit blend.
+            const past=Math.max(0,-u,u-len);
+            const side=(x*dz-z*dx)/len;
+            if(side*side+past*past>=r*r)continue;
+            const entry=(first.x-i*.5)*first.fx+(first.z-j*.5)*first.fz-8;
+            const exit=(i*.5-last.x)*last.fx+(j*.5-last.z)*last.fz-12;
+            this.prepare(i,j,Math.max(Math.sqrt(side*side+past*past)-width,entry,exit));
+          }
+        }
       }
     }
     for(const k of park.kickers){
-      const half=k.width*.5+k.skirtW+1;
-      for(let j=Math.floor(k.cz*2)-72;j<=k.cz*2+72;j++)for(let i=Math.floor(k.cx*2)-72;i<=k.cx*2+72;i++){
+      const half=k.width*.5+k.skirtW;
+      const alongMax=k.tableLen+k.landingLen;
+      const r=Math.ceil(2*(Math.max(k.approachLen,alongMax)+half+4));
+      for(let j=Math.floor(k.cz*2)-r;j<=k.cz*2+r;j++)for(let i=Math.floor(k.cx*2)-r;i<=k.cx*2+r;i++){
         const dx=i*.5-k.cx,dz=j*.5-k.cz,along=dx*k.fx+dz*k.fz;
-        if(Math.abs(dx*k.rx+dz*k.rz)<=half&&along>=-k.approachLen-1&&along<=k.tableLen+k.landingLen+1){
-          this.tile(i,j)[(j&15)*16+(i&15)]=255;
-        }
+        const side=Math.abs(dx*k.rx+dz*k.rz)-half;
+        this.prepare(i,j,Math.max(side,-k.approachLen-along,along-alongMax));
       }
     }
   }

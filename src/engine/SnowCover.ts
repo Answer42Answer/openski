@@ -1,36 +1,8 @@
 import * as THREE from 'three';
 import type { TerrainField } from './TerrainField';
 import { SnowBanks } from './SnowBanks';
-
-// Inferred centimetre-scale deposits on a half-metre lattice. Each
-// pillow is the compact, smooth cap of a wind-stretched ellipsoid.
-// Two non-aligned repeats prevent recognisable rows of identical bumps.
-const size=256, mask=size-1;
-let pillow:Float32Array;
-function makePillows(){
-  const field=new Float32Array(size*size);
-  let seed=19771;
-  const rand=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
-  for(let i=0;i<1550;i++){
-    const x=size*rand(),z=size*rand(),width=2.6+rand()*6.4;
-    const length=width*(.45+.44*rand()),lean=rand()-.5;
-    const depth=.075+.275*rand();
-    for(let j=Math.floor(z-length);j<=z+length;j++){
-      const b=(j-z)/length;
-      const centre=x+lean*(j-z);
-      for(let k=Math.floor(centre-width);k<=centre+width;k++){
-        const a=(k-centre)/width;
-        // Steeper on the lee side. Both height and tangent reach zero
-        // at the skirt so overlapping shoulders have no hard seam.
-        const f=1-a*a-b*b;
-        if(f<=0)continue;
-        field[(j&mask)*size+(k&mask)]+=depth*f*f*(1+.69*b);
-      }
-    }
-  }
-  for(let i=0;i<field.length;i++)field[i]=.397*Math.tanh(field[i]*2.76);
-  return field;
-}
+import { PowderContact } from './PowderContact';
+import { PowderRelief } from './PowderRelief';
 
 const smooth=THREE.MathUtils.smoothstep;
 
@@ -38,12 +10,12 @@ const smooth=THREE.MathUtils.smoothstep;
  * collision sampler call depthAtNode in the same world coordinate frame. */
 export class SnowCover {
   readonly banks=new SnowBanks();
+  readonly contact=new PowderContact();
+  readonly wind=new PowderRelief();
   // x,z and inverse squared radius of the visible powder surface.
   readonly window=new THREE.Vector3(0,0,-1);
   constructor(private bounds:THREE.Vector4,private run:Float32Array,private width:number,
-    private land:Uint8ClampedArray|undefined, private resolution:number, private world:number){
-    pillow??=makePillows();
-  }
+    private land:Uint8ClampedArray|undefined, private resolution:number, private world:number){}
 
   groomed(x:number,z:number){
     const b=this.bounds,n=this.width;
@@ -78,17 +50,13 @@ export class SnowCover {
   }
 
   depthAtNode(i:number,j:number){
-    const cm=this.banks.at(i,j);
-    if(cm===255)return 0;
+    const bank=this.banks.at(i,j);
+    const free=1-(bank>>8)/255;
+    if(free<=0)return 0;
     const run=this.groomed(i*.5,j*.5);
     const amount=this.amount(i*.5,j*.5,run);
-    if(amount===0)return cm*.01;
-    const a=pillow[(j&mask)*size+(i&mask)];
-    const b=pillow[((i+j)&mask)*size+((j-i)&mask)];
-    // A groomer's vertical cut exposes the lower, compacted layer.
-    // The taller, round pillows form a little beyond the cut.
-    const shoulder=1-.56*smooth(run,.14,.505);
-    return cm*.01+amount*(.20+(.77*a+.23*b)*shoulder);
+    const h=amount>0 ? amount*this.wind.depth(i,j,run) : 0;
+    return free*((bank&255)*.01+h);
   }
 }
 
@@ -107,16 +75,16 @@ export function deposit(t:TerrainField,i:number,j:number){
     const n=map.image.width,s=n/t.meta.worldSize;
     const ix=Math.floor(x*s+n*.5),iz=Math.floor(z*s+n*.5);
     const wear=(map.image.data as Uint8Array)[(iz*n+ix)*2];
-    if(wear>74 && !t.cover!.banks.at(i,j))return h*(1-smooth(wear,74,136));
+    if(wear>74 && !(t.cover!.banks.at(i,j)&255))return h*(1-smooth(wear,74,136));
   }
   return h;
 }
 
 export function snowTop(t:TerrainField,i:number,j:number,depth:number){
   const top=t.getBaseHeight(i*.5,j*.5);
-  // An excavated halfpipe has a deliberately sunken render underbed.
-  if(depth===0 && t.cover!.banks.at(i,j)===255)return top-18;
-  return top+(depth>0?depth:-.09);
+  // No vertical skirts at park exclusions. Zero-depth cells are
+  // rejected by the bank shader, even over excavated halfpipes.
+  return top+depth-.045*(1-smooth(depth,0,.065));
 }
 
 // Read the same toroidal imprint and half-texel centres as WebGL. No
@@ -146,7 +114,7 @@ export function powderSupport(t:TerrainField,x:number,z:number,base:number){
   const h=w0*snowTop(t,p,q,d0)+w1*snowTop(t,i+1,j,d1)+w2*snowTop(t,i,j+1,d2);
   const depth=w0*d0+w1*d1+w2*d2;
   const cut=imprintAt(t,x,z);
-  // The rig supplies the initial 9–21 cm of immersion. Collapse the
+  // The rig supplies the initial 7–25 cm of immersion. Collapse the
   // trailing wall as the binding moves clear, avoiding a second sink.
   const o=t.imprint?.origin;
   if(!o||!cut)return Math.max(base,h);

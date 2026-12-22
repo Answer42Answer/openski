@@ -506,6 +506,7 @@ export class TerrainField {
 
     this.pisteSurface=new PisteSurface(this.meshSegs+1,this.mobilePerf?4:5,this.meshVertexHeights,marked);
     this.buildTrailFlowMap(trails);
+    this.cover?.wind.inferExposure(this.heights,this.meta.gridSize,this.meta.worldSize);
   }
 
   /**

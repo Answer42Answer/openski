@@ -158,8 +158,8 @@ export class CarveTracks {
       // under the outside ski, leaving a broken stroke behind the rider.
       const bed = followsSnow ? this.terrain.getHeight(x,z) :
         p.y - (n.x*rx + n.z*rz)*offset / Math.max(.25,n.y);
-      // Silky, rounded pillowy 3D snow walls: 4–7 cm on groomed corduroy, 10–14 cm broad rounded banks in deep powder!
-      const wallScale = Math.min(2.85, (1 + .36*load + .14*scrape + .40*outside) * (1 + 1.55*pow));
+      // The distant ribbon continues the slumped lip of the live cut.
+      const wallScale = Math.min(2.85, (1 + .36*load + .14*scrape + .40*outside) * (1 - .24*pow));
       const height = bed + ridge * wallScale * (1 + .06*smoothSwell);
       const a = start+j, b = a+ROW, k = j*6;
       // Solid volumetric snow banks on crests & bold dark concave trough!

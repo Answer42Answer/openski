@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TerrainField } from './TerrainField';
 import { deposit, powderSupport, snowTop } from './SnowCover';
+import { bootPocket } from './PowderContact';
 import { terrainMaterial } from './TerrainMaterial';
 
 // The high-density core spans the live 10.5 m imprint. Its boundary
@@ -23,23 +24,34 @@ function lattice(radius:number,core:number,split:number){
     const a=point(x,z),b=point(x,z+s),c=point(x+s,z+s),d=point(x+s,z);
     indices.push(a,b,d,b,c,d);
   };
-  for(let j=-radius;j<radius;j++)for(let i=-radius;i<radius;i++){
-    if(i>=-core&&i<core&&j>=-core&&j<core)continue;
-    const x=i*split,z=j*split;
-    const left=i===core&&j>=-core&&j<core,right=i===-core-1&&j>=-core&&j<core;
-    const top=j===core&&i>=-core&&i<core,bottom=j===-core-1&&i>=-core&&i<core;
-    if(!(left||right||top||bottom)){quad(x,z,split);continue;}
-    const mid=point(x+split/2,z+split/2);
-    const fan=(a:number,b:number,u:number,v:number,fine:boolean)=>{
-      const step=fine?1:split;
-      for(let k=0;k<split;k+=step)
-        indices.push(point(a+u*k,b+v*k),point(a+u*(k+step),b+v*(k+step)),mid);
-    };
-    fan(x,z,0,1,left);
-    fan(x,z+split,1,0,bottom);
-    fan(x+split,z+split,0,-1,right);
-    fan(x+split,z,-1,0,top);
+  // Concentric world-aligned rings. The outer 2 m grid buys range
+  // without quadrupling the terrain draw. Each transition has a fan
+  // on the coarse side with exactly the same vertices as the finer side.
+  function ring(radius:number,inner:number,step:number,parts:number){
+    const s=step*split;
+    for(let j=-radius;j<radius;j+=step)for(let i=-radius;i<radius;i+=step){
+      if(i>=-inner&&i<inner&&j>=-inner&&j<inner)continue;
+      const x=i*split,z=j*split;
+      const left=i===inner&&j>=-inner&&j<inner,right=i===-inner-step&&j>=-inner&&j<inner;
+      const top=j===inner&&i>=-inner&&i<inner,bottom=j===-inner-step&&i>=-inner&&i<inner;
+      if(!(left||right||top||bottom)){quad(x,z,s);continue;}
+      const mid=point(x+s/2,z+s/2);
+      const fan=(a:number,b:number,u:number,v:number,fine:boolean)=>{
+        const delta=fine?s/parts:s;
+        for(let k=0;k<s;k+=delta)
+          indices.push(point(a+u*k,b+v*k),point(a+u*(k+delta),b+v*(k+delta)),mid);
+      };
+      fan(x,z,0,1,left);
+      fan(x,z+s,1,0,bottom);
+      fan(x+s,z+s,0,-1,right);
+      fan(x+s,z,-1,0,top);
+    }
   }
+  const mobile=split===2;
+  const mid=mobile?36:72,near=mobile?16:36;
+  ring(radius,mid,4,2);
+  ring(mid,near,2,2);
+  ring(near,core,1,split);
   const outer=indices.length;
   for(let j=-core*split;j<core*split;j++)for(let i=-core*split;i<core*split;i++)quad(i,j,1);
   const geometry=new THREE.BufferGeometry();
@@ -48,15 +60,21 @@ function lattice(radius:number,core:number,split:number){
   return {geometry,outer};
 }
 
-// Same cut and perimeter taper on the powder and on long-lived track
-// strips. Beyond the local mesh the strips settle back onto the DEM.
-const snowOffset=/* glsl */`
-  uniform sampler2D uCutMap;
+// Keep the live cut and the old track ribbon on complementary fades.
+const windowGLSL=/* glsl */`
   uniform vec3 uCutOrigin,uPackWindow;
-  float snowOffset(vec2 xz,float depth,out float fade){
+  float packFade(vec2 xz){
     vec2 delta=xz-uPackWindow.xy;
     float rim=dot(delta,delta)*uPackWindow.z;
-    fade=uPackWindow.z<0.?1.:smoothstep(.42,.93,rim);
+    return uPackWindow.z<0.?1.:smoothstep(.76,.966,rim);
+  }
+`;
+
+const vertex=/* glsl */`
+  ${windowGLSL}
+  ${bootPocket}
+  uniform sampler2D uCutMap;
+  float snowOffset(vec2 xz,float depth){
     vec2 rel=xz-uCutOrigin.xy;
     float edge=max(abs(rel.x),abs(rel.y))*uCutOrigin.z;
     if(edge>=.49 || depth<=0.)return 0.;
@@ -64,35 +82,44 @@ const snowOffset=/* glsl */`
     float lag=smoothstep(.38,1.42,dot(rel,rel))*(1.-smoothstep(.35,.49,edge));
     return min(.206,.83*depth)*cut*lag;
   }
-`;
-
-const vertex=/* glsl */`
-  ${snowOffset}
   uniform sampler2D uPackGrid;
   uniform vec2 uPackCentre;
-  varying float vLoose;
-  vec4 packedNode(ivec2 id){
-    return texelFetch(uPackGrid,id & (textureSize(uPackGrid,0)-1),0);
+  varying vec3 vDeposit;
+  vec4 packedNode(ivec2 id,out float shape){
+    vec4 bed=texelFetch(uPackGrid,id & (textureSize(uPackGrid,0)-1),0);
+    shape=fract(bed.b)*2.-1.;
+    bed.b=floor(bed.b)*(1./2048.);
+    return bed;
   }
-  vec4 snowNode(vec2 relative){
+  vec4 snowNode(vec2 relative,out float shape){
     vec2 uv=relative*2.;
     ivec2 id=ivec2(floor(uv))+ivec2(uPackCentre.xy);
     vec2 f=fract(uv);
-    if(f.x+f.y<.00001)return packedNode(id);
+    if(f.x+f.y<.00001)return packedNode(id,shape);
     bool flip=f.x+f.y>1.;
     vec2 w=flip?1.-f.yx:f;
-    return packedNode(flip?id+ivec2(1):id)*(1.-w.x-w.y)
-         + packedNode(id+ivec2(1,0))*w.x + packedNode(id+ivec2(0,1))*w.y;
+    float h0,h1,h2;
+    vec4 a=packedNode(flip?id+ivec2(1):id,h0);
+    vec4 b=packedNode(id+ivec2(1,0),h1);
+    vec4 c=packedNode(id+ivec2(0,1),h2);
+    shape=h0*(1.-w.x-w.y)+h1*w.x+h2*w.y;
+    return a*(1.-w.x-w.y)+b*w.x+c*w.y;
   }
 `;
 
 const displace=/* glsl */`
-  vec4 bed=snowNode(position.xz);
+  float shape;
+  vec4 bed=snowNode(position.xz,shape);
   vec2 xz=position.xz+uPackCentre.xy*.5;
-  float fade;
-  float compression=snowOffset(xz,bed.g,fade);
-  bed.r-=compression+(bed.g+.14)*fade;
-  vLoose=1.-smoothstep(0.,.52,fade);
+  settleBoots(xz,bed,shape);
+  float fade=packFade(xz);
+  float compression=snowOffset(xz,bed.g);
+  // Suppress sub-grid wind detail as the ring spacing doubles.
+  float range2=dot(position.xz,position.xz);
+  float coarse=smoothstep(196.,484.,range2)+smoothstep(900.,1444.,range2);
+  bed.r-=compression+(bed.g+.14)*fade+shape*.081*coarse*smoothstep(.08,.25,bed.g);
+  shape*=1.-.29*coarse;
+  vDeposit=vec3(1.-smoothstep(0.,.55,fade),shape,bed.g);
   vec3 objectNormal=normalize(vec3(bed.b,1.,bed.a));
 `;
 
@@ -112,9 +139,9 @@ export class PowderLayer {
   private count=0;
 
   constructor(private readonly t:TerrainField,mobile:boolean){
-    const n=this.n=mobile?64:128;
+    const n=this.n=256;
     const core=this.core=mobile?8:12;
-    const {geometry,outer}=lattice(n/2-3,core,mobile?2:6);
+    const {geometry,outer}=lattice(n/2-4,core,mobile?2:6);
     this.outer=outer;
     this.data=new Float32Array(n*n*4);
     const texture=this.texture=new THREE.DataTexture(this.data,n,n,THREE.RGBAFormat,THREE.FloatType);
@@ -124,6 +151,8 @@ export class PowderLayer {
     mat.customProgramCacheKey=()=>mobile?'loose-mobile':'loose-desktop';
     mat.onBeforeCompile=(shader,renderer)=>{
       compile.call(mat,shader,renderer);
+      shader.uniforms.uFoot={value:t.cover!.contact.foot};
+      shader.uniforms.uPressure={value:t.cover!.contact.pressure};
       shader.uniforms.uPackGrid={value:texture};
       shader.uniforms.uPackCentre={value:this.centre};
       shader.uniforms.uPackWindow={value:t.cover!.window};
@@ -160,35 +189,44 @@ export class PowderLayer {
     const a=this.data;
     for(let j=z;j<z+h;j++)for(let i=x;i<x+w;i++){
       const k=this.slot(i,j);
-      a[k+2]=a[this.slot(i-1,j)]-a[this.slot(i+1,j)];
+      const slope=a[this.slot(i-1,j)]-a[this.slot(i+1,j)];
+      // The 1.5 m neighbourhood measures relative openness, including
+      // on steep slopes. Pack it into the fractional part of slope X
+      // to avoid a second texture, sampler and full-grid upload.
+      const mean=.125*(a[this.slot(i-3,j)+1]+a[this.slot(i+3,j)+1]
+                      +a[this.slot(i,j-3)+1]+a[this.slot(i,j+3)+1]
+                      +a[this.slot(i-2,j-2)+1]+a[this.slot(i+2,j-2)+1]
+                      +a[this.slot(i-2,j+2)+1]+a[this.slot(i+2,j+2)+1]);
+      const contrast=Math.max(-.94,Math.min(.94,3.6*(a[k+1]-mean)));
+      a[k+2]=Math.round(slope*2048)+.5+.5*contrast;
       a[k+3]=a[this.slot(i,j-1)]-a[this.slot(i,j+1)];
     }
   }
 
   update(eye:THREE.Vector3,enabled:boolean){
     const t=this.t,n=this.n,mesh=this.mesh;
-    if(!enabled||!t.cover||eye.y-t.getBaseHeight(eye.x,eye.z)>n*.28){
+    if(!enabled||!t.cover||eye.y-t.getBaseHeight(eye.x,eye.z)>42){
       if(t.cover)t.cover.window.z=-1;
       mesh.visible=false;
       return;
     }
     const o=t.imprint.origin;
-    const follow=(eye.x-o.x)**2+(eye.z-o.y)**2<(n*.095)**2;
+    const follow=(eye.x-o.x)**2+(eye.z-o.y)**2<144;
     const focus=t.cover.window;
-    focus.set(follow?o.x:eye.x,follow?o.y:eye.z,1/(n*.25-1.5)**2);
-    const x=Math.round(focus.x)*2,z=Math.round(focus.y)*2;
+    focus.set(follow?o.x:eye.x,follow?o.y:eye.z,1/(n*.25-2)**2);
+    const x=Math.round(focus.x*.5)*4,z=Math.round(focus.y*.5)*4;
     if(x!==this.cx||z!==this.cz){
       const dx=x-this.cx,dz=z-this.cz;
       const l=x-n/2,b=z-n/2;
       if(Math.abs(dx)>=n||Math.abs(dz)>=n){
         this.fill(l,b,n,n);
-        this.slopes(l+1,b+1,n-2,n-2);
+        this.slopes(l+3,b+3,n-6,n-6);
       }else{
         const i=dx>0?l+n-dx:l,j=dz>0?b+n-dz:b;
         if(dx)this.fill(i,b,Math.abs(dx),n);
         if(dz)this.fill(l,j,n,Math.abs(dz));
-        if(dx)this.slopes(i-1,b+1,Math.abs(dx)+2,n-2);
-        if(dz)this.slopes(l+1,j-1,n-2,Math.abs(dz)+2);
+        if(dx)this.slopes(i-3,b+3,Math.abs(dx)+6,n-6);
+        if(dz)this.slopes(l+3,j-3,n-6,Math.abs(dz)+6);
       }
       this.cx=x;this.cz=z;
       this.centre.set(x,z);
@@ -219,15 +257,21 @@ export class PowderTracks {
     const t=this.t;
     if(!t.cover)return;
     shader.uniforms.uPackWindow={value:t.cover.window};
-    shader.uniforms.uCutMap={value:t.imprint.field};
     shader.uniforms.uCutOrigin={value:t.imprint.origin};
-    shader.vertexShader=snowOffset+'attribute float looseDepth;\n'+shader.vertexShader
+    const weight='varying float vTrackWeight;\n';
+    shader.vertexShader=windowGLSL+weight+'attribute float looseDepth;\n'+shader.vertexShader
       .replace('#include <begin_vertex>',`#include <begin_vertex>
+        vTrackWeight=1.;
         if(looseDepth>0.){
-          float fade;
-          float compression=snowOffset(position.xz,looseDepth,fade);
-          transformed.y-=min(looseDepth,compression+(looseDepth+.14)*fade);
+          // Only the displaced surface draws the live trench. Applying
+          // another cut to the narrow edge and chip triangles made fins.
+          vec2 d=abs(position.xz-uCutOrigin.xy)*uCutOrigin.z;
+          float old=smoothstep(.35,.49,max(d.x,d.y));
+          vTrackWeight=mix(1.,old,smoothstep(.012,.104,looseDepth));
+          transformed.y-=min(looseDepth,(looseDepth+.14)*packFade(position.xz));
         }`);
+    shader.fragmentShader=weight+shader.fragmentShader.replace('#include <alphatest_fragment>',
+      'diffuseColor.a*=vTrackWeight;\n#include <alphatest_fragment>');
   }
 
   sync(p:THREE.BufferAttribute,start:number,count:number){

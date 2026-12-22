@@ -1,3 +1,4 @@
+import { slumpedCut } from './PowderContact';
 import * as THREE from 'three';
 
 /** Local yield of wind-packed snow. One bed, sampled by the blade, its
@@ -70,7 +71,8 @@ export class SnowImprint{
         const wx=this.ends[i*2],wz=this.ends[i*2+1];
         const ax=u-wx,az=v-wz;
         const last=this.previousPressure[i],base=this.previousRadius;
-        const r=Math.max(radius,base)*(1.62+.45*pow)+2.2+3.4*Math.abs(bite);
+        const soft=pow>.32;
+        const r=soft ? .77*S : Math.max(radius,base)*(1.62+.45*pow)+2.2+3.4*Math.abs(bite);
         const lengthSq=Math.max(.00001,ax*ax+az*az);
         const x1=Math.ceil(Math.min(wx,u)-r),x2=Math.max(wx,u)+r;
         const z1=Math.ceil(Math.min(wz,v)-r),z2=Math.max(wz,v)+r;
@@ -84,6 +86,11 @@ export class SnowImprint{
           if(d2>=r*r)continue;
           const distance=Math.sqrt(d2);
           const outer=Math.max(0,-(ex*rx+ez*rz)*bite/Math.max(.1,distance));
+          if(soft){
+            slumpedCut(a,(j&mask)*n+(k&mask),this.pitch,distance,ex,ez,
+              (base+(radius-base)*t)*this.pitch,last+(weight-last)*t,outer,ski,t===0||t===1);
+            continue;
+          }
           const pack=.47*Math.sin(k*.87+j*.47)+.53*Math.sin(k*.12-j*.17);
           // Blend both ends. A turn loads one edge continuously, even
           // if the first sample of this segment was taken on firm snow.

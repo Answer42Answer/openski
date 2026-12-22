@@ -15,7 +15,7 @@ const uniforms = /* glsl */ `
   uniform float uWorldSize, uHeatmapOpacity, uNightFactor, uSnowUse, uAlbedoScale;
   varying vec3 vWorldNorm;
   #ifdef SNOW_BANK
-    varying float vLoose;
+    varying vec3 vDeposit;
   #endif
 
   // Hardware bilinear weights may have only eight fractional bits.
@@ -59,12 +59,19 @@ const surface = /* glsl */ `
   float camD = length(vViewPosition);
   vec2 uvLand = xz / uWorldSize + .5;
   #ifdef SNOW_BANK
+  // The coarse park underbed can sit below the DEM. Never draw a dry
+  // overlay across a pipe, ramp or the piste, even inside that excavation.
+  if(vDeposit.z<.003)discard;
+  float vLoose=vDeposit.x*smoothstep(.004,.15,vDeposit.z);
   // At the feathered perimeter, converge to the same underlying snow
   // masks before the triangles disappear below the base surface.
   vec4 land=texture2D(uSplatMap,uvLand);
   land.ra*=1.-vLoose;
   vec4 flow=vec4(0.);
-  if(vLoose<1.)flow=textureLod(uTrailFlowMap,(xz-uFlowBounds.xy)/uFlowBounds.zw,0.)*(1.-vLoose);
+  if(vLoose<1.){
+    flow=textureLod(uTrailFlowMap,(xz-uFlowBounds.xy)/uFlowBounds.zw,0.);
+    flow.r*=1.-vLoose;
+  }
   float flowQuality=1.;
   #else
   vec4 land = texture2D(uSplatMap,uvLand);
@@ -141,6 +148,10 @@ const surface = /* glsl */ `
   #ifdef SNOW_BANK
     road*=1.-vLoose;
     outside*=1.-vLoose;
+    // Broad, soft shapes own the bed. Preserve the shallow grains on
+    // the crest without imposing the groomed texture on the powder.
+    relief*=1.-.52*vLoose;
+    col*=1.+min(0.,vDeposit.y)*vec3(.178,.142,.089)*vLoose;
   #endif
   vec2 packSlope = relief;
   if (nearWeight>0.) {
@@ -341,6 +352,15 @@ const lighting = /* glsl */ `
   // where the zenith light is partly occluded.
   float valley = max(0.,1.-tlSkyVis)*(1.-rock);
   irradiance += daylight*vec3(.284,.332,.398)*(.78+.22*baseN.y)*(1.+1.21*valley)/tlSkyVis;
+  #ifdef SNOW_BANK
+    // Relative height over a 1.5 m footprint is signed openness at
+    // pillow scale. A hollow sees less sky even in full mountain shade.
+    // A convex edge transmits broad sky light at grazing angles.
+    float pillow=vDeposit.y;
+    float graze=1.-saturate(dot(baseN,(cameraPosition-vTlWorldPos)/max(.01,camD)));
+    float diffuseSky=.67*pillow+.24*graze*max(pillow,0.);
+    irradiance*=1.+daylight*vLoose*diffuseSky;
+  #endif
   if (uAlpineSun.w>.0) {
     // The warm sky above the setting sun is visible even with the
     // disc behind a ridge. Integrate the projected area of metre-scale
@@ -362,6 +382,10 @@ const lighting = /* glsl */ `
     float phase = forward*forward;
     float lightCos = saturate(dot(normal,directLight.direction));
     float transmission = phase*phase*rim*(.037+.168*powder)*(1.-rock);
+    #ifdef SNOW_BANK
+      transmission+=vLoose*max(pillow,0.)*rim*(.017+.124*phase);
+      reflectedLight.directDiffuse*=1.+vLoose*(.16*min(pillow,0.)+.064*max(pillow,0.));
+    #endif
     float mirror = saturate(2.*lightCos*mu-dot(geometryViewDir,directLight.direction));
     float reflection = pow(mirror,16.)*(.012+.152*ice)*(.19+.81*rim)*(1.-.72*uAlpineSun.w);
     float glint = sparkle*(.36+.64*mirror)*smoothstep(.01,.23,lightCos);

@@ -54,7 +54,9 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
     net ||= r.hitFence;
     return r;
   };
-  for(const hz of [60,30,120])for(const [progress,off] of [[.3,false],[.45,false],[.6,true]]){
+  // The continuous net now redirects the original .6 line before the
+  // padded mast. Keep that line and add a parallel approach 2 m closer in.
+  for(const hz of [60,30,120])for(const [progress,off,mast] of [[.3,false],[.45,false],[.6,true],[.6,true,true]]){
     solid=net=false;
     const p=new SkiPhysics(g,park,world),dt=1/hz;
     if(off){
@@ -62,7 +64,8 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
       const dx=b[0]-a[0],dz=b[2]-a[2],len=Math.hypot(dx,dz);
       let k=12;
       while(k<90&&g.samplePisteMask(a[0]-dz*k/len,a[2]+dx*k/len)>.05)k+=2;
-      p.spawnAtWorldPoint(a[0]-dz*(k+14)/len,a[2]+dx*(k+14)/len);
+      const reach=k+(mast?12:14);
+      p.spawnAtWorldPoint(a[0]-dz*reach/len,a[2]+dx*reach/len);
     }else p.spawnOnTrail(trail,progress);
     const scene={physics:p,terrain:g,collisions:p.collisions,
       crowd:{cameraRise:()=>0},skiJumps:{hills:[]}};
@@ -71,7 +74,7 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
     rider.setStyle('snowboard');
     rider.stanceInitialized=false;
     const eye=[],pitch=[],skull=[],hips=[],feet=[],airborne=[];
-    let air=0,rise=0,peak=0,low=10,high=0;
+    let air=0,rise=0,peak=0,low=10,high=0,landing=-1,brush=-1,flights=0;
     for(let j=-hz;j<6*hz;j++){
       const t=p.step(dt,{}),{pos}=p.render;
       p.render.corduroy=p.airborne ? 0 : g.corduroyAt(pos.x,pos.z);
@@ -93,6 +96,9 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
       high=Math.max(high,clearance);
       skull.push(rider.exposureRig.bones.Head.getWorldPosition(head).y);
       hips.push(rider.exposureRig.bones.Hips.getWorldPosition(head).y);
+      if(p.airborne && !airborne.at(-1))flights++;
+      if(!p.airborne && airborne.at(-1))landing=j;
+      if(net && brush<0)brush=j;
       feet.push(y);airborne.push(p.airborne);
       const dy=park.getKickerDelta(x,z);
       rise=Math.max(rise,dy);
@@ -104,7 +110,7 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
       lowest=Math.min(lowest,(skull[j-1]+skull[j+1]-2*skull[j])*hz*hz,
         (hips[j-1]+hips[j+1]-2*hips[j])*hz*hz);
     const [cam,body,ride]=[eye,skull,feet].map(y=>vertical(y,hz));
-    const name='金光大道 '+progress+' '+hz+' Hz';
+    const name='金光大道 '+progress+(mast?' mast ':' ')+hz+' Hz';
     console.log(name,'camera RMS / peak, head RMS, body contact min, base min, air s/m, clearance',
       ...[cam[0],Math.max(-cam[1],cam[2]),body[0],lowest,ride[1],air,peak,low,high].map(v=>v.toFixed(3)));
     assert.ok(Math.max(-cam[1],cam[2])<=40,name+' camera peak');
@@ -113,11 +119,12 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
     const [,down,up]=vertical(pitch,hz);
     assert.ok(Math.max(-down,up)<400,name+' horizon kick');
     if(progress===.3){
+      assert.ok(flights===1 && landing>0 && brush>landing && brush-landing<.5*hz,name+' landing into net');
       assert.ok(rise>1.45 && air>.15 && peak>.1 && !p.airborne,name+' roller release and catch');
       assert.ok(ride[1]>=-15,name+' unilateral contact');
       assert.equal(p.getTotalScore(),0,'passive release must not award tricks');
     }else{
-      assert.ok(net && (!off || solid),name+' real obstacles');
+      assert.ok(net && (!mast || solid),name+' real obstacles');
       assert.ok(cam[0]<=5 && body[0]<=(off?7:6),name+' comfort');
     }
   }

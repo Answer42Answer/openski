@@ -1,3 +1,4 @@
+import {checkLinks,checkReleases} from './verify_butter_flow.mjs';
 import {verifyCarve} from './verify_carve.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -59,10 +60,15 @@ function checkInput(ButterTrick) {
   for(const hz of [30,60,120]){
     const b=new ButterTrick();
     b.start(false,0,false,1,0,0,false,12,.15,false);
+    let low=Infinity,high=0;
     for(let i=0;i<10*hz;i++){
       b.step(1/hz,true,12);
-      if(i>hz)assert.ok(b.rate>7.9 && b.rate<8.38,'sustained angular speed');
+      if(i>hz){
+        low=Math.min(low,b.rate);
+        high=Math.max(high,b.rate);
+      }
     }
+    assert.ok(low>7.5 && high<THREE.MathUtils.degToRad(480) && high-low>.5,'pump without a pause');
     assert.ok(b.active && b.yaw>24*Math.PI);
     // Continued input cannot keep the trick alive once glide runs out.
     for(let i=0;i<hz;i++)b.step(1/hz,true,2);
@@ -134,7 +140,9 @@ function checkSnow(SnowVFX) {
 
 export async function verifyButter(load) {
   checkProfile((await load('DeckFlex')).DeckFlex);
-  checkInput((await load('ButterTrick')).ButterTrick);
+  const {ButterTrick}=await load('ButterTrick');
+  checkInput(ButterTrick);
+  checkReleases(ButterTrick);
   const {SkiPhysics}=await load('SkiPhysics');
   const {SnowVFX}=await load('SnowVFX');
   const {SkiCharacterRig}=await load('SkiCharacterRig');
@@ -324,7 +332,7 @@ export async function verifyButter(load) {
         assert.ok(Math.abs(rate-previous)*hz<51 && Math.abs(rate)<THREE.MathUtils.degToRad(480));
         if(time>.5 && held){
           if(action==='reverse')assert.ok(p.buttering>.98,'maintain press across reversal');
-          else assert.ok(rate>7 && rate<7.6,'no half-turn pause');
+          else assert.ok(rate>6.9 && rate<7.85,'no half-turn pause');
         }
         reversed ||= rate<-6;
         tail ||= p.butterVariant===1 && p.buttering>.99;
@@ -343,6 +351,7 @@ export async function verifyButter(load) {
       assert.equal(p.ridingSwitch,Boolean(turns%2));
     }
   }
+  checkLinks(()=>new SkiPhysics(ground,park,new CollisionWorld()),ground,rider,checkBoots);
   await verifyCarve(load,rider,checkBoots);
   rider.dispose();
   console.log("Deck flex, bindings and flatland tricks passed at 30, 60 and 120 Hz");

@@ -9,6 +9,7 @@ export class VerticalTravel {
   private y=NaN;
   private speed=0;
   private weight=0;
+  private rate=0;
 
   follow(y:number,dt:number,rate:number,weight:number,reset=false) {
     if(reset || !Number.isFinite(this.y) || dt<=0 || Math.abs(y-this.y)>2) {
@@ -16,12 +17,13 @@ export class VerticalTravel {
       return this.y=this.a=this.b=this.c=y;
     }
     const blend=1-Math.exp(-rate*dt);
-    if(weight>this.weight){
+    if(weight>this.weight || (weight>0 && rate!==this.rate)){
       const lag=this.speed*dt*(1/blend-1);
       this.a=this.y-lag;
       this.b=this.y-2*lag;
       this.c=this.y-3*lag;
     }
+    this.rate=rate;
     this.weight=weight;
     this.a+=(y-this.a)*blend;
     this.b+=(this.a-this.b)*blend;

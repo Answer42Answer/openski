@@ -36,6 +36,8 @@ function createBatch(parent: THREE.Object3D, parts: Part[], capacity: number, sh
   let morph:THREE.DataTexture|undefined;
   if(keys>=base&&base&&parts.every(p=>p.geo.morphAttributes.position?.length===keys)){
     morph=new THREE.DataTexture(new Float32Array(capacity*(keys+1)),keys+1,capacity,THREE.RedFormat,THREE.FloatType);
+    // Allocate the pose texture on the loading draw, even for empty LODs.
+    morph.needsUpdate=true;
     for(const m of meshes)m.morphTexture=morph;
   }
   if(colors)meshes[0].instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(capacity*3),3)
@@ -149,6 +151,16 @@ export class InstanceDetail {
   public setShadows(cast: boolean) {
     this.castRequested=cast;
     for (const mesh of this.near.meshes) mesh.castShadow = cast;
+  }
+
+  // Allocate the local light's matrix and pose buffers during loading
+  // only on tiers that have a separate guest depth pass.
+  prepareShadow(){
+    if(!this.local && this.makeLocal){
+      this.local=this.makeLocal();
+      this.local.finish(0);
+    }
+    return this.local?.meshes;
   }
 
   /** The compact pose buffer contains ordinary visible guests, then

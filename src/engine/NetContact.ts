@@ -17,6 +17,7 @@ export class NetContact {
   private readonly bow = { value: new Vector4(0,0,0,0) };
   fallImpact = 0;
   load = 0;
+  get engaged() { return this.elapsed>0; }
 
   reset() {
     this.elapsed = this.entry = this.direct = this.fallImpact = this.load = 0;

@@ -1,3 +1,4 @@
+import {warmDraw} from './RideWarmup';
 import * as THREE from 'three';
 import type { SkiCharacterRig } from './SkiCharacterRig';
 import type { CrowdSystem } from './CrowdSystem';
@@ -58,6 +59,15 @@ export class VisorView {
       geo.setAttribute('color',new THREE.BufferAttribute(shade,3));
       this.scene.add(mesh);
     }
+  }
+
+  warm(renderer:THREE.WebGLRenderer){
+    // setColorAt normally creates the attribute (and a new program
+    // variant) only when the first guest or fence enters the reflection.
+    for(const mesh of [this.objects,this.guests])mesh.setColorAt(0,this.color);
+    const pass=new THREE.Scene();
+    pass.children.push(this.objects,this.guests);
+    warmDraw(renderer,pass,this.camera,this.target);
   }
 
   private localObjects(){

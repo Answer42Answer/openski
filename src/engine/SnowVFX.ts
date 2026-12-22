@@ -272,10 +272,11 @@ export class SnowVFX {
           soft=mix(soft,frost*(.68+.42*puff.b),crystals);
 
           float mie=vScatter;
-          float edgeTrans = smoothstep(0.08, 0.46, d);
+          // Forward scattering peaks on the thin, frayed edge of a puff.
+          // Use its density to avoid drawing circular rims on every point.
+          float edgeTrans = 1.-smoothstep(.12,.72,soft);
           vec3 shadedBase = mix(vec3(0.76, 0.84, 0.95), uColor, 0.68);
-          vec3 backlitGold = mix(uColor, uSunColor * 1.22, 0.72);
-          vec3 finalCol = clamp(mix(shadedBase, backlitGold, clamp(mie * (0.45 + 0.55 * edgeTrans), 0.0, 1.0)), vec3(0.0), vec3(4.0));
+          vec3 finalCol = shadedBase + uSunColor*mie*(.32+2.7*edgeTrans);
           // The lee side of the plume occludes the snow under it.
           // Larger chips scatter more light than the suspended powder.
           // The top edge is sunlit. Preserve a blue, self-shadowed core

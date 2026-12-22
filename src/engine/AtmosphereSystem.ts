@@ -9,6 +9,7 @@ import type { LiveWeatherInfo, TimeOfDay } from '../types';
 import type { HeightFieldSource } from './TerrainLightBaker';
 import { createNeutralLightTexture } from './TerrainLighting';
 import { getTileableNoiseLUT } from './PBRTextures';
+import { frozenWater } from './FrozenWater';
 import { wallScan } from './TerrainMaterial';
 import { setEnvironmentTexture } from './EnvReflections';
 
@@ -48,7 +49,7 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     mieCoefficient: 0.0045,
     mieDirectionalG: 0.82,
     sunColor: 0xffdeb8,
-    sunIntensity: 3.4,
+    sunIntensity: 8.4,
     // Soft alpine sky + snow bounce fill: keeps shadows luminous blue-grey without over-brightening protagonist or snow
     hemiSky: 0x9aafcd,
     hemiGround: 0xd2c4b5,
@@ -69,11 +70,14 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     rayleigh: 1.85,
     mieCoefficient: 0.0018,
     mieDirectionalG: 0.80,
-    sunColor: 0xfff8eb,
-    sunIntensity: 3.6,
+    // At 19 degrees winter elevation the flat piste receives about
+    // one third of the direct beam. With the Lambert 1/pi and .84
+    // exposure this puts clear-sky snow near .88 after ACES + sRGB.
+    sunColor: 0xfff6e7,
+    sunIntensity: 9.6,
     // Integrate a brighter lower hemisphere over snow. The upper
     // hemisphere stays cool so the sun-facing slopes retain contrast.
-    hemiSky: 0x9db3d2,
+    hemiSky: 0x90adda,
     hemiGround: 0xd6e1ee,
     hemiIntensity: 1.69,
     fogColor: 0x99bfe6,
@@ -93,9 +97,9 @@ const PRESETS: Record<TimeOfDay, AtmospherePreset> = {
     mieCoefficient: 0.0080,
     mieDirectionalG: 0.88,
     sunColor: 0xffa65c,
-    sunIntensity: 3.58,
-    // Luminous golden-hour sky + bright snow-bounce fill: soft, airy, low-contrast sunset without gloomy shadows
-    hemiSky: 0xbdbad4,
+    sunIntensity: 6.6,
+    // Separate the cold zenith from the warm horizon at grazing angles.
+    hemiSky: 0x8ca4ca,
     hemiGround: 0xdda37e,
     hemiIntensity: 1.69,
     fogColor: 0xedb6a1,
@@ -669,6 +673,7 @@ export class AtmosphereSystem {
           uniform sampler2D uErosion;
           uniform sampler2D uRidgeNoise;
           ${winterGround(true)}
+          ${frozenWater}
           ${wallScan}
           float fbm(vec2 p) {
             return texture2D(uRidgeNoise, p * .125).g;
@@ -751,12 +756,12 @@ export class AtmosphereSystem {
             albedo *= 1.+(.119+.24*exposure)*ridgeLine+.16*branch*exposure;
             albedo *= 1.+clamp(rib,-.21,.19)*(.21+.56*exposure);
             albedo *= (.74+.23*fold.b+.08*nCrag+.17*fissure.b)*(1.+spurs*(.15+.43*exposure));
-            // Real Frozen Sapphire Sayram Lake basin when elevation is at 2073.5m water level!
+            // Winter ice at the mapped lake elevation.
             float isLake = step(vWorldPos.y, uWaterLevelY + 2.5) * step(-50000.0, uWaterLevelY);
             if (isLake > 0.5) {
               float iceWave = fbm(vWorldPos.xz * 0.0008);
               float crack = pow(max(1.0 - abs(sin(vWorldPos.x * 0.006 + iceWave * 3.2) * cos(vWorldPos.z * 0.006 - iceWave * 2.6)), 0.0), 16.0);
-              albedo = mix(vec3(0.08, 0.26, 0.52), vec3(0.24, 0.52, 0.78), iceWave) + vec3(0.65, 0.82, 0.96) * crack * 0.30;
+              albedo = frostAlbedo(iceWave, crack);
               n = vec3(0.0, 1.0, 0.0);
             }
 

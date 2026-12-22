@@ -172,7 +172,7 @@ const sunMapShader = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
 const groundShadow=/* glsl */`
   #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
     uniform highp sampler2DShadow uSnowDepth;
-    float getSnowShadow(vec2 size,float intensity,float bias,float radius,vec4 clip) {
+    float getSnowShadow(vec2 size,float intensity,float bias,float radius,vec4 clip,float sun) {
       vec3 p=clip.xyz/clip.w;
       p.z+=bias;
       vec2 margin=abs(p.xy*2.-1.);
@@ -186,7 +186,9 @@ const groundShadow=/* glsl */`
         vec2 span=axis.xy*size;
         float width2=dot(span,span);
       #endif
-      if(edge>=.995 || p.z>1.)return 1.;
+      // Take derivatives before the nonuniform early-out. A fully
+      // terrain-occluded receiver needs no local shadow lookups.
+      if(sun<=0. || edge>=.995 || p.z>1.)return 1.;
       #ifdef SNOW_FOOTPRINT
         if(width2>16.){
           // Fade in just beyond the width of the 3x3 PCF kernel.
@@ -274,7 +276,8 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
       if(options.snowDepth && lights.includes(directional)){
         shader.uniforms.uSnowDepth={value:options.snowDepth};
         frag=(options.shadowFootprint?'#define SNOW_FOOTPRINT\n':'')+groundShadow+frag;
-        lights=lights.replace(directional,'getSnowShadow(');
+        lights=lights.replace(directional,'getSnowShadow(')
+          .replace('vDirectionalShadowCoord[ i ] )','vDirectionalShadowCoord[ i ], tlSunVis )');
       }
       frag = frag.replace('#include <lights_fragment_begin>', `${receiver}\n${lights}`);
       if (useAo) {
@@ -285,7 +288,9 @@ export function patchMaterialWithTerrainLight<T extends THREE.Material>(
     // Snow returns more light to surfaces facing a bank or the ground.
     // Keep this independent of the local PCF and rider contact shadow.
     float tlGround = .5-.5*dot(geometryNormal,viewMatrix[1].xyz);
-    float tlView = .09+.23*tlGround+.24*(1.-tlSkySample.b);
+    // Most of the lower hemisphere is already in the hemi probe.
+    // Keep the directional return small on an open horizontal receiver.
+    float tlView = .054+.17*tlGround+.16*(1.-tlSkySample.b);
     irradiance += directionalLights[0].color * (tlSunSample.b*tlView*uTlSunStrength);
   #endif
   #include <lights_fragment_end>

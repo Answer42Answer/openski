@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { WindowNeighbours } from './Architecture';
 import { GuestExposure,type PassingGuest } from './GuestExposure';
 import { RiderExposure, type ExposureRig } from './RiderExposure';
+import { warmRider } from './RiderWarmup';
 import type { RiderShadow } from './RiderShadow';
 import { addContactShadows, scaleDepth, sceneUv, SceneViewport } from './SceneViewport';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -327,8 +328,7 @@ const AlpineCinemaShader = {
       vec3 sCurve = smoothstep(vec3(0.0), vec3(1.0), col);
       float effContrast = clamp(uContrast * (1.0 - uNightFactor * 0.45), 0.0, 0.5);
       vec3 graded = mix(col, sCurve, effContrast);
-      // Soft highlight roll-off so sunlit snow retains corduroy micro-shading
-      graded = mix(graded, graded / (1.0 + max(graded - 0.86, 0.0) * 0.55), step(0.86, graded));
+      // The tone mapper already rolls off highlights in linear light.
       graded = clamp(graded, 0.0, 1.0);
       float gLuma = dot(graded, vec3(0.2126, 0.7152, 0.0722));
       graded = mix(vec3(gLuma), graded, uSaturation);
@@ -546,9 +546,10 @@ export class AlpinePostFX {
 
   /** compileAsync traverses hidden LODs too. Restore the renderer
    * immediately after submission while parallel compiles are pending. */
-  public precompile() {
+  public precompile(rider?: THREE.Group) {
     const prevTarget = this.renderer.getRenderTarget();
     try {
+      if (rider) warmRider(this.renderer, this.camera, rider, this.gtaoPass?.enabled ? this.riderShadow : undefined);
       if(this.composer && this.viewport) {
         const {renderTarget1,renderTarget2}=this.composer;
         this.renderer.setRenderTarget(renderTarget2);

@@ -391,8 +391,6 @@ export class SkiEngine {
       ['summit_lodge', assetUrl('/models/summit_lodge.glb?v=5'), 782_216],
       ['base_lodge', assetUrl('/models/base_lodge.glb?v=5'), 1_042_336],
       ['resort_chalet', assetUrl('/models/resort_chalet.glb?v=5'), 319_532],
-      ['pine_tree', assetUrl('/models/pine_tree.glb'), 105_000],
-      ['pine_larch', assetUrl('/models/pine_larch.glb'), 160_000],
       ['snow_cannon', assetUrl('/models/snow_cannon.glb'), 10_000],
       ['snowcat', assetUrl('/models/snowcat.glb'), 38_000],
       ['ski_jump_tower', assetUrl('/models/ski_jump_tower.glb'), 18_000],
@@ -513,6 +511,7 @@ export class SkiEngine {
     if (this.disposed) return;
 
     // Bake mountain-scale soft sun shadows + sky-visibility AO from the real DEMs (inner 8.4 km + 56 km vista)
+    this.resortBuilder.bakeForestImpostors(this.renderer);
     this.initMacroTerrainLight();
     // Every lit material (terrain, forest, rocks, lodges, lifts, park, rider, NPCs) joins the baked lighting
     applyTerrainLightingToObject(this.scene);
@@ -1691,7 +1690,7 @@ export class SkiEngine {
     this.character.detail.update(this.camera,this.renderer.domElement.height,this.character.container.position);
     this.character.visor?.capture(this.renderer,this.camera,this.character,this.elapsed,
       this.mode==='ski' && !!this.postFX.gtaoPass?.enabled);
-    const frustum = this.resortBuilder.prepareView(this.camera,lightView,this.renderer.domElement.height);
+    const frustum = this.resortBuilder.prepareView(this.camera,lightView,this.renderer.domElement.height,sun.shadow.matrix);
     this.vfx.expose(this.camera,this.renderer.domElement.height,this.elapsed);
     this.atmosphere.horizonVisibility?.update(frustum,this.camera.position);
     this.crowd.prepareView(this.camera.position, frustum, this.resortBuilder.detailRange,lightView,
@@ -2007,6 +2006,7 @@ export class SkiEngine {
       // Silence snow friction SFX when exiting resort while keeping BGM radio smoothly playing!
       this.audio.update(0, 0, 0, false, false);
     }
+    this.resortBuilder.disposeForest();
     const textures = new Set<THREE.Texture>();
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();

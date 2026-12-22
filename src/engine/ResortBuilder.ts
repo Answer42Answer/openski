@@ -1,14 +1,15 @@
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MastDetail, mastRadius, paddedMast } from './PaddedMast';
 import { MastShadows } from './MastShadows';
-import { winterGrove } from './WinterGrove';
+import { ForestSystem, preloadBotanicalAtlas } from './ForestSystem';
+import { PisteEdges } from './PisteEdges';
 import { altayWings,cityMasses,fitCity,snowRoof } from './CityBlocks';
 import { bedrock, distantLedge, ledgeMaterial } from './Bedrock';
 import { haulRope, haulSteel, terminalRails } from './HaulRope';
 import { stationSetting } from './StationSetting';
 import { StaticVisibility } from './StaticVisibility';
 import * as THREE from 'three';
-import { crownShade,groundWear,roadsideGroves } from './District';
+import { groundWear } from './District';
 import { terrainLightUniforms } from './TerrainLighting';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CityData, LiftCategory, LiftData, ResortData, TrailData } from '../types';
@@ -23,7 +24,7 @@ import { RouteCurve } from './RouteCurve';
 import { fitSupports, spaceStations, stationTurn } from './LiftSupports';
 import { Footprint } from './Footprint';
 import { TerrainTiles } from './TerrainTiles';
-import { InstanceDetail, firProxy, liftProxy, modelParts } from './SceneDetail';
+import { InstanceDetail, liftProxy, modelParts } from './SceneDetail';
 import { foundation, ResortArchitecture, terminalFloor } from './Architecture';
 import { JilinLandmarks } from './JilinLandmarks';
 import { JiangjunshanLandmarks } from './JiangjunshanLandmarks';
@@ -54,7 +55,7 @@ export class ResortBuilder {
   public animatedLifts: AnimatedLiftTrack[] = [];
   private readonly gondolas: THREE.Matrix4[] = [];
   private readonly chairs: THREE.Matrix4[] = [];
-  private readonly forest: InstanceDetail[] = [];
+  private forestSystem: ForestSystem | null = null;
   private readonly details: InstanceDetail[] = [];
   private readonly view = new THREE.Matrix4();
   private readonly frustum = new THREE.Frustum();
@@ -101,8 +102,6 @@ export class ResortBuilder {
       summitGltf,
       baseGltf,
       chaletGltf,
-      pineGltf,
-      firGltf,
       cannonGltf,
       snowcatGltf,
       jumpTowerGltf,
@@ -114,11 +113,10 @@ export class ResortBuilder {
       loadGltfWithProgress(this.loader, assetUrl('/models/summit_lodge.glb?v=5'), 782_216),
       loadGltfWithProgress(this.loader, assetUrl('/models/base_lodge.glb?v=5'), 1_042_336),
       loadGltfWithProgress(this.loader, assetUrl('/models/resort_chalet.glb?v=5'), 319_532),
-      loadGltfWithProgress(this.loader, assetUrl('/models/pine_tree.glb'), 105_000),
-      loadGltfWithProgress(this.loader, assetUrl('/models/pine_larch.glb'), 160_000),
       loadGltfWithProgress(this.loader, assetUrl('/models/snow_cannon.glb'), 10_000),
       loadGltfWithProgress(this.loader, assetUrl('/models/snowcat.glb'), 38_000),
       loadGltfWithProgress(this.loader, assetUrl('/models/ski_jump_tower.glb'), 18_000),
+      preloadBotanicalAtlas(this.mobilePerf),
     ]);
 
     resort = {...resort, lifts: spaceStations(resort.lifts)};
@@ -140,7 +138,7 @@ export class ResortBuilder {
       jumpTowerGltf.scene
     );
     this.buildAltayCity(city, resort.trails, resort.landmarks);
-    this.buildForest(pineGltf.scene, firGltf.scene, resort.trails, resort.lifts, resort.landmarks, chaletZones, city);
+    this.buildForest(resort.trails, resort.lifts, resort.landmarks, chaletZones, city);
     this.buildSnowMonsters(resort);
     this.buildSignatureResortLandmarks(resort);
     this.buildAlpineRockOutcrops(resort.trails, resort.lifts);
@@ -1768,294 +1766,45 @@ export class ResortBuilder {
   }
 
   private buildForest(
-    spruceScene: THREE.Group,
-    firScene: THREE.Group,
     trails: TrailData[],
     lifts: LiftData[],
     landmarks: ResortData['landmarks'],
     chaletZones: [number, number][],
     city: CityData
   ): void {
-    if ((this.terrain.meta.forestDensity ?? 1.0) <= 0.01) return;
-    const mappedForest = trails.some(t => t.osmWays);
-    const treelineMin = this.terrain.meta.treelineMinElev ?? 900;
-    const treelineMax = this.terrain.meta.treelineMaxElev ?? 1275;
+    const wcImg = this.terrain.winterCover.texture.image as
+      | { data?: Uint8Array; width?: number; height?: number }
+      | undefined;
+    const winterCover =
+      wcImg?.data && wcImg.width && wcImg.width > 1 && wcImg.height
+        ? { data: wcImg.data, width: wcImg.width, height: wcImg.height }
+        : null;
 
-    const sprucePrims = modelParts(spruceScene);
-    const firPrims = modelParts(firScene);
-    if (sprucePrims.length === 0) return;
-
-    // Build fast 2D spatial segment grid (48m cells) for 100% MATHEMATICAL ZERO-TREES-ON-TRAILS & LIFTS!
-    interface Seg {
-      ax: number;
-      az: number;
-      bx: number;
-      bz: number;
-      r2: number;
-    }
-    const cellSize = 48;
-    const segGrid = new Map<string, Seg[]>();
-    const addSeg = (ax: number, az: number, bx: number, bz: number, radius: number) => {
-      const seg: Seg = { ax, az, bx, bz, r2: radius * radius };
-      const minCx = Math.floor((Math.min(ax, bx) - radius) / cellSize);
-      const maxCx = Math.floor((Math.max(ax, bx) + radius) / cellSize);
-      const minCz = Math.floor((Math.min(az, bz) - radius) / cellSize);
-      const maxCz = Math.floor((Math.max(az, bz) + radius) / cellSize);
-      for (let cx = minCx; cx <= maxCx; cx++) {
-        for (let cz = minCz; cz <= maxCz; cz++) {
-          const key = `${cx},${cz}`;
-          let arr = segGrid.get(key);
-          if (!arr) {
-            arr = [];
-            segGrid.set(key, arr);
-          }
-          arr.push(seg);
-        }
-      }
-    };
-
-    // Index EVERY 10m spline sample of ALL 32 ski trails (using exact CatmullRomCurve3 matching B-net fences + 14m buffer!)
-    for (const tr of trails) {
-      if (tr.points.length < 2) continue;
-      const halfFenceW = Math.min(26, Math.max(15, tr.width * 0.48));
-      const clearRadius = mappedForest ? Math.max(halfFenceW,tr.width*.5)+8 : Math.max(halfFenceW + 14.0, tr.width * 0.68 + 12.0);
-      const curvePts = tr.points.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
-      const curve = new THREE.CatmullRomCurve3(curvePts);
-      const steps = Math.max(12, Math.floor(tr.length / 10.0));
-      let prev = curve.getPointAt(0);
-      for (let s = 1; s <= steps; s++) {
-        const cur = curve.getPointAt(s / steps);
-        addSeg(prev.x, prev.z, cur.x, cur.z, clearRadius);
-        prev = cur;
-      }
-    }
-    // Index ALL 15 lift cable corridors so trees NEVER clip through moving gondolas/chairlifts!
-    for (const lf of lifts) {
-      for (let i = 0; i < lf.pylons.length - 1; i++) {
-        addSeg(lf.pylons[i][0], lf.pylons[i][2], lf.pylons[i + 1][0], lf.pylons[i + 1][2], 14.5);
-      }
-    }
-
-    const spruceTransforms: THREE.Matrix4[] = [];
-    const firTransforms: THREE.Matrix4[] = [];
-    const dummy = new THREE.Object3D();
-    let seed = 133791;
-    const rand = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
-
-    const isClearForTree = (tx: number, tz: number, street = false): boolean => {
-      if (this.collisions.inBuilding(tx,tz,4)) return false;
-      if (this.park.isNearFeature(tx, tz, 11.0)) return false;
-
-      // 1. Exact geometric exclusion against ALL ski runs & lift corridors!
-      const gcx = Math.floor(tx / cellSize);
-      const gcz = Math.floor(tz / cellSize);
-      const segs = segGrid.get(`${gcx},${gcz}`);
-      if (segs) {
-        for (let i = 0; i < segs.length; i++) {
-          const s = segs[i];
-          const abx = s.bx - s.ax;
-          const abz = s.bz - s.az;
-          const len2 = abx * abx + abz * abz;
-          const u = len2 > 0.01 ? THREE.MathUtils.clamp(((tx - s.ax) * abx + (tz - s.az) * abz) / len2, 0, 1) : 0;
-          const dx = tx - (s.ax + abx * u);
-          const dz = tz - (s.az + abz * u);
-          if (dx * dx + dz * dz < s.r2) return false;
-        }
-      }
-
-      if (this.jilin && landmarks.some(lm => lm.kind === 'facility' &&
-          Math.hypot(tx-lm.pos[0],tz-lm.pos[2]) < 23)) return false;
-      // 2. Keep resort ski halls & alpine village chalets clear!
-      for (let i = 0; i < landmarks.length; i++) {
-        const lm = landmarks[i];
-        if (lm.kind === 'city' || lm.kind === 'peak' || lm.kind === 'hotel' || lm.kind === 'facility') continue;
-        if (Math.hypot(tx - lm.pos[0], tz - lm.pos[2]) < 58) return false;
-      }
-      for (let i = 0; i < chaletZones.length; i++) {
-        if (Math.hypot(tx - chaletZones[i][0], tz - chaletZones[i][1]) < 20) return false;
-      }
-
-      // 3. Also check terrain splat piste & urban/river masks
-      // WorldCover marks the forest edge. Keep clear of buildings, the lift
-      // corridor and the full piste plus a buffer at every planted site.
-      if(mappedForest){
-        const [piste,rock,forest,urban]=this.terrain.sampleSplat(tx,tz);
-        return piste<.08 && rock<.54 && forest>.28 && urban<.1;
-      }
-      const offsets = [
-        [0, 0],
-        [18, 0],
-        [-18, 0],
-        [0, 18],
-        [0, -18],
-      ];
-      for (const [ox, oz] of offsets) {
-        const [piste, , , urban] = this.terrain.sampleSplat(tx + ox, tz + oz);
-        if (piste > 0.02 || urban > (street ? .74 : .06)) return false;
-      }
-      return true;
-    };
-
-    const treeCells = new Map<string, [number, number][]>();
-    const canPlaceTree = (tx: number, tz: number, street = false): boolean => {
-      if (!isClearForTree(tx, tz, street)) return false;
-      const cx = Math.floor(tx / 8);
-      const cz = Math.floor(tz / 8);
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const list = treeCells.get(`${cx + dx},${cz + dz}`);
-          if (!list) continue;
-          for (let i = 0; i < list.length; i++) {
-            const ddx = list[i][0] - tx;
-            const ddz = list[i][1] - tz;
-            if (ddx * ddx + ddz * ddz < 49) return false;
-          }
-        }
-      }
-      const k = `${cx},${cz}`;
-      let list = treeCells.get(k);
-      if (!list) {
-        list = [];
-        treeCells.set(k, list);
-      }
-      list.push([tx, tz]);
-      return true;
-    };
-
-    const pushTreeInstance = (tx: number, ty: number, tz: number) => {
-      this.collisions.addCircle(tx, tz, 0.72, 'tree');
-      const s = (mappedForest ? .94 : .67) + rand() * 1.17;
-      dummy.position.set(tx, ty - 0.85, tz);
-      dummy.rotation.set((rand() - 0.5) * 0.07, rand() * Math.PI * 2, (rand() - 0.5) * 0.07);
-      dummy.scale.set(s * (.71 + rand()*.55), s, s * (.79 + rand()*.49));
-      dummy.updateMatrix();
-      if (firPrims.length > 0 && rand() < 0.38) {
-        firTransforms.push(dummy.matrix.clone());
-      } else {
-        spruceTransforms.push(dummy.matrix.clone());
-      }
-    };
-
-    for (const tr of trails) {
-      if (tr.pisteType !== 'downhill' || tr.points.length < 4) continue;
-      const step = mappedForest ? 1 : tr.featured ? 2 : 4;
-      for (let i = 1; i < tr.points.length - 1; i += step) {
-        const p = tr.points[i];
-        const next = tr.points[i + 1];
-        const dx = next[0] - p[0];
-        const dz = next[2] - p[2];
-        const len = Math.max(1, Math.hypot(dx, dz));
-        const sideX = -dz / len;
-        const sideZ = dx / len;
-        for (const dir of [-1, 1]) {
-          if (rand() > (mappedForest ? (this.mobilePerf && !tr.featured ? .36 : .86) : .65)) continue;
-          const dist = mappedForest ? Math.max(15,tr.width*.5) + 10 + rand()*18 :
-            Math.max(25, tr.width * 0.65) + 16 + rand() * 38;
-          const tx = p[0] + sideX * dist * dir + (rand() - 0.5) * 12;
-          const tz = p[2] + sideZ * dist * dir + (rand() - 0.5) * 12;
-          const [, rock] = this.terrain.sampleSplat(tx, tz);
-          if (rock > 0.58 || !canPlaceTree(tx, tz)) continue;
-          const ty = this.terrain.getBaseHeight(tx, tz);
-          const realElev = ty + this.terrain.meta.baseElev;
-          if (realElev > treelineMax || realElev < treelineMin) continue;
-          pushTreeInstance(tx, ty, tz);
-        }
-      }
-    }
-
-    // Compute active ski area bounds dynamically so forest concentrates around every resort's real pistes!
-    let tMinX = Infinity, tMaxX = -Infinity, tMinZ = Infinity, tMaxZ = -Infinity;
-    for (const tr of trails) {
-      for (const p of tr.points) {
-        if (p[0] < tMinX) tMinX = p[0];
-        if (p[0] > tMaxX) tMaxX = p[0];
-        if (p[2] < tMinZ) tMinZ = p[2];
-        if (p[2] > tMaxZ) tMaxZ = p[2];
-      }
-    }
-    if (!Number.isFinite(tMinX)) {
-      tMinX = -1200; tMaxX = 2400; tMinZ = -2400; tMaxZ = 2400;
-    }
-    const padF = 650;
-    const fSpanX = Math.max(1200, tMaxX - tMinX + padF * 2);
-    const fSpanZ = Math.max(1200, tMaxZ - tMinZ + padF * 2);
-    const baseTreeBudget = mappedForest ? (this.mobilePerf ? 3300 : 9200) : this.mobilePerf ? 1680 : 5600;
-    const targetTrees = Math.round(baseTreeBudget * Math.min(1.25, this.terrain.meta.forestDensity ?? 1.0));
-
-    let attempts = 0;
-    while (spruceTransforms.length + firTransforms.length < targetTrees && attempts < 80000) {
-      attempts++;
-      let x: number;
-      let z: number;
-      if (spruceTransforms.length + firTransforms.length < targetTrees * 0.72) {
-        x = tMinX - padF + rand() * fSpanX;
-        z = tMinZ - padF + rand() * fSpanZ;
-      } else {
-        const half = this.terrain.meta.worldSize * 0.47;
-        x = (rand() * 2 - 1) * half;
-        z = (rand() * 2 - 1) * half;
-      }
-
-      const [, rock, forest] = this.terrain.sampleSplat(x, z);
-      if (rock > 0.52 || forest < 0.1 || rand() > forest * 1.45 || !canPlaceTree(x, z)) continue;
-
-      const y = this.terrain.getBaseHeight(x, z);
-      const realElev = y + this.terrain.meta.baseElev;
-      if (realElev > treelineMax || realElev < treelineMin) continue;
-      pushTreeInstance(x, y, z);
-    }
-
-    // Break up the uniform evergreen outline along the lower slopes.
-    // Reuse existing tree sites, including their clearances and collisions.
-    const bare:THREE.Matrix4[]=[];
-    let retained=0;
-    for(const m of firTransforms){
-      const x=m.elements[12],z=m.elements[14];
-      const patch=Math.sin(x*.027+z*.011)+Math.cos(z*.064-x*.007);
-      if(patch+.59*Math.sin(x+z)>.11)bare.push(m);
-      else firTransforms[retained++]=m;
-    }
-    firTransforms.length=retained;
-    const meta=this.terrain.meta;
-    if(meta.originLat===47.83&&meta.originLon===88.15){
-      roadsideGroves(city.roads,(x,z,scale,yaw)=>{
-        const y=this.terrain.getBaseHeight(x,z);
-        if(y+meta.baseElev>(meta.valleyBuildingMaxElev??985)||!canPlaceTree(x,z,true))return false;
-        this.collisions.addCircle(x,z,.23*scale,'tree');
-        dummy.position.set(x,y-.28,z);
-        dummy.rotation.set(.021*Math.cos(z),yaw,.026*Math.sin(x));
-        dummy.scale.set(scale*.93,scale,scale);
-        dummy.updateMatrix();
-        bare.push(dummy.matrix.clone());
-        return true;
-      });
-    }
-    const shade=this.terrain.district;
-    if(shade){
-      crownShade(shade,meta.worldSize,bare,10.35,2.57,.47);
-      crownShade(shade,meta.worldSize,spruceTransforms,10,2.27,.78);
-      crownShade(shade,meta.worldSize,firTransforms,9,2.81,.84);
-    }
-    if(bare.length){
-      const winter=winterGrove(this.treeCoverage);
-      const mixed=new InstanceDetail(this.group,[winter.close],winter.far,bare,
-        this.mobilePerf?74:123,24);
-      mixed.cachePlantings();
-      this.forest.push(mixed);this.details.push(mixed);
-    }
-    for (const [prims, matrices, wide] of [
-      [sprucePrims, spruceTransforms, false], [firPrims, firTransforms, true],
-    ] as const) {
-      if (!matrices.length) continue;
-      const batch = new InstanceDetail(this.group, prims, firProxy(wide,this.treeCoverage), matrices,
-        this.mobilePerf ? 105 : 165, 24);
-      batch.cachePlantings();
-      this.forest.push(batch);
-      this.details.push(batch);
-    }
+    const pisteEdges = new PisteEdges(trails);
+    this.forestSystem = new ForestSystem(
+      {
+        terrain: {
+          meta: this.terrain.meta,
+          getBaseHeight: (x, z) => this.terrain.getBaseHeight(x, z),
+          getNormal: (x, z, out, eps) => this.terrain.getNormal(x, z, out, eps),
+          sampleSplat: (x, z) => this.terrain.sampleSplat(x, z),
+          winterCover,
+        },
+        pisteEdges,
+        trails,
+        lifts,
+        landmarks,
+        chaletZones,
+        city,
+        collisions: this.collisions,
+        park: this.park,
+        hasJilinLandmarks: this.jilin !== null,
+        mobilePerf: this.mobilePerf,
+      },
+      this.terrain.district,
+      this.treeCoverage
+    );
+    this.group.add(this.forestSystem.group);
   }
 
   /** Align the broken bands of bedrock with the contours of the hill. */
@@ -2468,10 +2217,19 @@ export class ResortBuilder {
   }
 
   public setForestShadowCast(enabled: boolean): void {
-    for (const batch of this.forest) batch.setShadows(enabled);
+    this.forestSystem?.setShadowCast(enabled);
   }
 
-  public prepareView(camera: THREE.PerspectiveCamera,lightView:THREE.Frustum,height=720) {
+  public bakeForestImpostors(renderer: THREE.WebGLRenderer): void {
+    this.forestSystem?.bakeImpostors(renderer);
+  }
+
+  public disposeForest(): void {
+    this.forestSystem?.dispose();
+    this.forestSystem = null;
+  }
+
+  public prepareView(camera: THREE.PerspectiveCamera, lightView: THREE.Frustum, height = 720, lightMatrix?: THREE.Matrix4) {
     this.frameHeight.value=height;
     camera.updateMatrixWorld();
     this.view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -2491,11 +2249,22 @@ export class ResortBuilder {
     this.jilin?.prepareView(camera.position);
     this.jjLandmarks?.prepareView(this.tiles,camera.position,this.frustum,lightView);
     for (const batch of this.details) batch.update(camera.position, this.frustum, this.detailRange,lightView);
+    this.forestSystem?.prepareView(
+      camera,
+      this.frustum,
+      lightView,
+      this.detailRange,
+      this.terrain.shaderUniforms.uSunDir.value,
+      this.terrain.shaderUniforms.uSunColor.value,
+      lightMatrix,
+      this.terrain.shaderUniforms.uNightFactor.value
+    );
     return this.frustum;
   }
 
   public update(dt: number, elapsed: number, runScheduledStep?: boolean, camPos?: THREE.Vector3): void {
     this.flagUniforms.uTime.value = elapsed;
+    this.forestSystem?.update(elapsed, dt);
 
     // On mobile, stagger lift cabins & cannon mist onto dedicated scheduler frames (accumulating dt for identical smooth speed)
     let stepDt = dt;

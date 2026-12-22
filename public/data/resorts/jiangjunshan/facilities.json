@@ -14,8 +14,71 @@
       "url": "http://www.xj.chinanews.com.cn/dizhou/2026-12-01/detail-ihfnqrwy4021299.shtml",
       "date": "2026-12-01",
       "note": "与上文一致。"
+    },
+    {
+      "title": "将军山滑雪场安全防护网及防护垫采购公告（单批次，非全雪场总存量）",
+      "url": "http://www.china-zbycg.com/guest/info/4/753/440.html",
+      "date": "2026-07-15",
+      "note": "仅记录单批次采购：8,000 m B网、6,500 根网杆、900 m A网（配 205 根立柱及 4,050 m² 网片）、300 个灯杆防护垫、500 个造雪栓防护垫、200 个立柱防护垫；不代表雪场总布设量。"
+    },
+    {
+      "title": "GB/T 43701-2024 — 体育场所开放条件与技术要求 滑雪场所",
+      "url": "https://www.bzxz.net/bzxz/187272.html",
+      "date": "2024-01-01",
+      "note": "B网每段约 20 m、杆距 1.5–2.2 m、高出雪面 >= 2 m、底隙 2–5 cm、搭接 >= 1.5 m 且上坡段在雪道侧；A网高 >= 2.5 m、柱距 2–3 m；C网用于封闭区与初级合流。"
     }
   ],
+  "fencing": {
+    "profile": "xinjiang",
+    "provenance": "rider-reported",
+    "targetRangePct": [80, 92],
+    "colorPalette": {
+      "primary": "red",
+      "secondary": "blue",
+      "pattern": "red-blue-blocks",
+      "blockSections": 4
+    },
+    "specs": {
+      "bNetSectionM": 20,
+      "bNetPoleSpacingM": 1.9,
+      "bNetHeightM": 2.08,
+      "bNetBottomGapM": 0.035,
+      "bNetOverlapM": 1.65,
+      "bNetMeshCm": 8,
+      "bNetPoleLengthM": 3.0,
+      "bNetPoleDiameterMm": 35,
+      "aNetHeightM": 3.2,
+      "aNetPostSpacingM": 2.5,
+      "aNetBehindBNetM": 1.5
+    },
+    "pads": {
+      "lamp": true,
+      "hydrant": true,
+      "pylon": true,
+      "gun": true
+    },
+    "runOverrides": [
+      {
+        "trail": "1020463120",
+        "mode": "both",
+        "provenance": "rider-reported",
+        "note": "金光大道全线两侧连续布设安全防护网，仅在道口、索道出入口与公园处留口。"
+      },
+      {
+        "trail": "1095470825",
+        "mode": "both",
+        "provenance": "rider-reported",
+        "note": "银光大道全线两侧连续布设防护网。"
+      },
+      {
+        "trail": "1095470830",
+        "mode": "both",
+        "provenance": "rider-reported",
+        "note": "云海大道两侧连续防护，陡坎处加设 A 网。"
+      }
+    ],
+    "note": "80–92% 压雪道边防护覆盖区间来自滑手实地反馈（rider-reported），非全山测绘；2026-07-15 采购公告仅为单批次补采。"
+  },
   "nightSkiing": {
     "enabled": true,
     "provenance": "sourced",
@@ -41,7 +104,7 @@
     "mode": "groomed",
     "spacingM": 130,
     "side": 1,
-    "note": "主压雪道单侧布设造雪枪与给水栓，具体桩位为推断。"
+    "note": "主压雪道单侧布设造雪枪与给水栓并配橙色防护垫，具体桩位为推断。"
   },
   "startArch": {
     "provenance": "inferred",

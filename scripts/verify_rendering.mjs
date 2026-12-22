@@ -661,7 +661,7 @@ try {
 
     assert.equal(PisteEdges.STEP, 8);
 
-    // 1. Wide, gentle, tree-lined beginner run must receive zero B-netting
+    // 1. Wide, gentle, tree-lined beginner run under Japan profile stays low/un-fenced; under Xinjiang profile fences both sides
     const gentleBeginnerTrail = {
       id: 'gentle_green',
       name: '新手林间道',
@@ -687,12 +687,27 @@ try {
       edges: gentleEdges,
       trails: [gentleBeginnerTrail],
       lifts: [],
+      resortId: 'jp_test',
       terrain: gentleTerrain,
       facilities: null,
     });
-    assert.equal(gentlePlan.nets.length, 0, 'wide gentle tree-lined beginner run should have no B-net');
+    assert.ok(gentlePlan.fencingStats.fencedSharePct <= 25, 'Japan gentle beginner run stays within low fencing profile');
     assert.equal(gentlePlan.floodlights.length, 0, 'default night lighting without facilities.json must be 0');
     assert.equal(gentlePlan.nightProvenance, 'inferred');
+
+    const xjGentlePlan = planResortFacilities({
+      edges: gentleEdges,
+      trails: [gentleBeginnerTrail],
+      lifts: [],
+      resortId: 'jiangjunshan',
+      terrain: gentleTerrain,
+      facilities: null,
+    });
+    assert.ok(
+      xjGentlePlan.fencingStats.fencedSharePct >= 75 && xjGentlePlan.fencingStats.fencedSharePct <= 97,
+      `Xinjiang run should be fenced on both sides (${xjGentlePlan.fencingStats.fencedSharePct.toFixed(1)}%)`
+    );
+    assert.equal(xjGentlePlan.fencingStats.provenance, 'rider-reported');
 
     // 2. Real resort verification on jl_songhuahu and jp_niseko
     const mock2d = {
@@ -788,27 +803,35 @@ try {
           landmarks: rd.landmarks,
           footprints: rd.footprints,
           cityBuildings: city.buildings,
+          resortId: id,
           resortName: rd.resort.name,
           resortEn: rd.resort.en,
+          resortLocation: rd.resort.location,
           terrain,
           facilities: fac,
         });
 
-        const edgePct = (100 * plan.totalNetLengthM) / Math.max(1, plan.totalRunEdgeLengthM);
-        if (id === 'jl_songhuahu' || id === 'jp_niseko') {
-          assert.ok(edgePct <= 25.0, `${id} B-net edge coverage ${edgePct.toFixed(1)}% exceeds 25%`);
-        }
+        const st = plan.fencingStats;
+        assert.ok(
+          st.fencedSharePct >= st.targetMinPct - 5 && st.fencedSharePct <= st.targetMaxPct + 5,
+          `${id} fenced share ${st.fencedSharePct.toFixed(1)}% misses ${st.targetMinPct}–${st.targetMaxPct}%`
+        );
+        assert.ok(st.provenance === 'rider-reported' || st.provenance === 'inferred');
         assert.ok(plan.floodlights.length > 0 && plan.nightProvenance === 'sourced');
 
         for (const net of plan.nets) {
-          assert.ok(['dropoff', 'outside-bend', 'tower', 'building', 'merge', 'queue'].includes(net.reason));
-          assert.ok(net.length >= 39.5, 'B-net run must be >= 40 m');
+          assert.ok(
+            ['run-edge', 'dropoff', 'steep-side', 'outside-bend', 'tower', 'building', 'merge', 'queue', 'carpet', 'closure'].includes(
+              net.reason
+            )
+          );
           for (let si = 0; si < net.sections.length; si++) {
             const sec = net.sections[si];
-            if (net.sections.length > 1) assert.ok(sec.length >= 13.5 && sec.length <= 22.5);
+            assert.ok(sec.heightM >= 2.0, 'B-net height must be >= 2.0 m');
+            assert.ok(sec.bottomGapM >= 0.02 && sec.bottomGapM <= 0.05, 'B-net bottom gap must be 2–5 cm');
             if (si > 0) {
               const overlap = net.sections[si - 1].endDist - sec.startDist;
-              assert.ok(Math.abs(overlap - 0.5) < 0.05, 'B-net sections must overlap ~0.5 m');
+              assert.ok(overlap >= 1.5 - 0.02, `B-net sections must overlap >= 1.5 m (got ${overlap.toFixed(2)} m)`);
             }
             for (const pt of sec.points) {
               assert.ok(edges.clearance(pt.x, pt.z) >= 0, 'net inside run');
@@ -816,12 +839,18 @@ try {
               assert.ok((pt.poleX - pt.x) * pt.hx + (pt.poleZ - pt.z) * pt.hz > 0.04, 'pole must stand on hazard side');
             }
           }
+          for (const aSec of net.secondRow) {
+            assert.ok(aSec.heightM >= 2.5, 'A-net height must be >= 2.5 m');
+            for (const pt of aSec.points) {
+              assert.ok(edges.clearance(pt.x, pt.z) >= 0, 'A-net inside run');
+            }
+          }
         }
         for (const ep of plan.edgePoles) assert.ok(edges.clearance(ep.x, ep.z) >= 0);
         for (const lm of plan.floodlights) assert.ok(edges.clearance(lm.x, lm.z) >= 0);
 
-        // Headless build of PisteFurniture + NightLightingSystem on jl_songhuahu (desktop & mobilePerf)
-        if (id === 'jl_songhuahu') {
+        // Headless build of PisteFurniture + NightLightingSystem on jiangjunshan & jl_songhuahu (desktop & mobilePerf)
+        if (id === 'jl_songhuahu' || id === 'jiangjunshan') {
           const cannonGroup = new THREE.Group();
           cannonGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.2, 0.8), new THREE.MeshStandardMaterial({ color: 0xd97706 })));
 
@@ -866,15 +895,15 @@ try {
                 }
               }
             });
-            assert.ok(furnDrawCalls > 0 && furnDrawCalls <= 12);
-            assert.ok(totalRenderables <= 20, `total B1 draw calls ${totalRenderables} exceeds budget 20`);
+            assert.ok(furnDrawCalls > 0 && furnDrawCalls <= 14, `furniture draw calls ${furnDrawCalls} exceeds budget 14`);
+            assert.ok(totalRenderables <= 20, `total facility draw calls ${totalRenderables} exceeds budget 20`);
             assert.ok(collisions.fenceSegments.length > 50, 'B-net collision segments missing');
 
             // Verify collision matches drawn floodlight mast, snow gun, map board and B-net
             const m0 = plan.floodlights[0];
             assert.equal(collisions.isBlocked(m0.x, m0.z, 0.55), true);
             const np0 = plan.nets[0].sections[0].points[0];
-            const testPos = new THREE.Vector3(np0.x + 0.05, np0.y, np0.z);
+            const testPos = new THREE.Vector3(np0.x + np0.hx * 0.05, np0.y, np0.z + np0.hz * 0.05);
             const testVel = new THREE.Vector3(-np0.hx * 4, 0, -np0.hz * 4);
             assert.equal(collisions.resolve(testPos, testVel, 0.55, 0).hitFence, true);
             if (plan.snowGuns.length > 0) {

@@ -20,6 +20,24 @@
       "note": "Annupuri 夜场 16:30–19:30。"
     }
   ],
+  "fencing": {
+    "profile": "japan",
+    "provenance": "inferred",
+    "targetRangePct": [10, 20],
+    "colorPalette": {
+      "primary": "orange",
+      "secondary": "blue",
+      "pattern": "hazard-primary",
+      "blockSections": 3
+    },
+    "pads": {
+      "lamp": true,
+      "hydrant": true,
+      "pylon": true,
+      "gun": true
+    },
+    "note": "Japan regional fencing profile (10–20%, inferred): safety netting focuses on drop-offs, lift towers, terminals, sharp outside bends, and queue corrals while keeping tree-skiing and powder flanks open."
+  },
   "nightSkiing": {
     "enabled": true,
     "provenance": "sourced",

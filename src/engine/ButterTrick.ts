@@ -5,6 +5,13 @@ const STEP = 1 / 240;
 const SETUP = .20;
 const IMPULSE = .26;
 const HALF = Math.PI;
+const SETTLE = .415;
+const RELOAD = .47;
+const CATCH = 34; // rad/s² of edge torque available to arrest a spin
+function stopArc(v:number){
+  // Kinetic energy / braking torque, plus one fixed input tick.
+  return v*v/(2*CATCH)+v/120;
+}
 
 type Phase = 'idle' | 'setup' | 'spin' | 'release';
 type Variant = 0 | 1 | 2 | 3;
@@ -61,13 +68,17 @@ export class ButterTrick {
   private friction = 0;
   private popSpeed = 0;
   private launch = 0;
-  private approach = 2.1;
+  private crossover = -1;
+  private fromDir: Sign = 1;
   private startYaw = 0;
   private angle = 0;
   private ski = false;
   private edge = 0;
   private grade = 0;
-  private cooldown = 0;
+  private unload = 0;
+  private reengage = 0;
+  private reload = 0;
+  private spotting = 0;
   /** Integrated speed multiplier for just this call, including partial frames. */
   glide = 1;
 
@@ -76,7 +87,7 @@ export class ButterTrick {
   reset() {
     this.idle();
     this.armed = true;
-    this.cooldown = this.yaw = this.turns = 0;
+    this.yaw = this.turns = 0;
   }
 
   private idle() {
@@ -84,11 +95,12 @@ export class ButterTrick {
     this.localYaw = this.load = this.progress = this.rate = this.hop = 0;
     this.shoulder = this.look = this.absorb = this.switchBlend = this.pivot = 0;
     this.elapsed = this.carry = this.angle = this.popSpeed = 0;
+    this.unload = this.reload = this.spotting = 0;
   }
 
   start(ski: boolean, chain: number, goofy: boolean, steer: number, edge: number,
         brake: number, tuck: boolean, speed: number, grade: number, freestyle: boolean) {
-    if (!this.armed || this.active || this.cooldown > 0) return;
+    if (!this.armed || this.active) return;
     this.armed = false;
     this.ski = ski;
     const stance = goofy ? -1 : 1;
@@ -110,7 +122,7 @@ export class ButterTrick {
     this.variant = brake > .25 ? 1 : tuck ? 0 : chain % 4 as Variant;
     this.phase = 'setup';
     this.startYaw = this.yaw;
-    this.approach = 2.1;
+    this.crossover = -1;
     this.support = this.dir;
     this.linked = this.signed = this.turns = this.transfer = 0;
     this.minimum = brake > .25 ? 1 : 2;
@@ -128,20 +140,29 @@ export class ButterTrick {
   /** Returns true only on the landing tick. */
   step(dt: number, held: boolean, speed = Infinity, steer = 0, brake = 0, tuck = false) {
     this.glide = 1;
-    this.cooldown = Math.max(0, this.cooldown - dt);
     if (!this.active) {
       if (!held) this.armed = true;
       return false;
     }
+    const tapped = held && this.armed;
     this.armed = !held;
-    if (this.target && this.phase !== 'release') {
-      const opposite = held && steer*this.dir < -.4 && this.elapsed > SETUP;
+    if (this.target) {
+      const opposite = held && speed>=3.8 && steer*this.dir < -.4 && this.elapsed > SETUP;
       if (this.target === Infinity && (!held || speed<3.1 || opposite)) {
-        this.catchEdge(opposite && speed>=3.8);
-      } else if (opposite && speed>=3.8) {
-        this.reverse = true;
+        this.catchEdge(opposite ? 1 : this.minimum);
       }
-      if (held && this.variant<2 && this.elapsed>.30 && !this.transfer) {
+      if (opposite && !this.reverse) {
+        // A second key-down can arrive after pressure is already coming
+        // off. Re-load from this exact pose, even across an odd catch.
+        this.minimum=tapped && brake<=.25 ? 2 : 1;
+        this.reverse=true;
+        this.phase='spin';
+        this.reengage=this.elapsed;
+        this.reload=Math.min(1,this.unload/SETTLE);
+        this.unload=0;
+        this.spotting=this.turns%2;
+      }
+      if (held && this.phase!=='release' && this.variant<2 && this.elapsed>.30 && !this.transfer) {
         const end = brake>.25 ? 1 : tuck ? 0 : this.variant;
         if (end!==this.variant) {
           this.nextEnd = end;
@@ -155,27 +176,23 @@ export class ButterTrick {
       if (this.tick()) {
         this.yaw = this.startYaw + (this.signed+this.dir*(this.turns-this.linked))*HALF;
         this.idle();
-        this.cooldown = .10;
         return true;
       }
     }
     return false;
   }
 
-  private catchEdge(reverse: boolean) {
-    this.reverse = reverse;
+  private catchEdge(minimum: number) {
     // The next half turn must leave enough arc to dissipate the live spin.
-    const reachable = Math.ceil((this.angle + .16*this.rate)/HALF);
-    const halves = Math.max(reverse ? 1 : this.minimum,reachable);
+    const reachable = Math.ceil((this.angle + stopArc(this.rate))/HALF);
+    const halves = Math.max(minimum,reachable);
     this.target = halves*HALF;
     this.turns = this.linked+halves;
-    this.approach = Math.min(2.1,this.target-this.angle);
   }
 
   private link() {
     this.signed += this.dir*(this.turns-this.linked);
     this.linked = this.turns;
-    this.minimum = 1;
     this.dir = this.dir===1 ? -1 : 1;
     this.frontside = !this.frontside;
     this.target = Infinity;
@@ -189,38 +206,63 @@ export class ButterTrick {
     const t = this.elapsed;
     const spin = t - this.spinStart;
     if (spin >= 0 && this.phase === 'setup') this.phase = 'spin';
-    if (spin > 0 && this.target) {
+    if (spin > 0 && this.angle<this.target) {
       const remaining = this.target - this.angle;
       const v = this.rate;
-      const pulse = smoothstep(spin, 0, IMPULSE) - smoothstep(spin - STEP, 0, IMPULSE);
-      // Replace the energy lost to snow friction with body torque through
-      // the press. No half-turn boundary enters the running dynamics.
       const drag = this.hop > 0 ? .04 : this.friction + .025 * v;
-      const drive = smoothstep(spin,.16,.35)*(drag+2*(this.impulse-.12-v));
-      const catchLoad = 1 - smoothstep(remaining, .094*v, .132*v);
-      const brake = (.5 + .12*(1-smoothstep(remaining,0,.13)))*v*v/Math.max(remaining,.00001);
-      this.rate = Math.max(0,v+pulse*this.impulse+STEP*((drive-drag)*(1-catchLoad)-catchLoad*brake));
+      // Push over the support, float broadside, catch as the runners
+      // align. Apply torque in angle space so the rhythm follows the
+      // actual rotation, including changes of speed and direction.
+      const centre = Math.min(7.96,this.impulse-.12);
+      const phase = 2*this.angle;
+      const pump = .35*Math.sin(phase)*2*v + 9*(centre-.35*Math.cos(phase)-v);
+      let torque:number;
+      if (remaining<=stopArc(v)) {
+        // Spend the remaining arc at constant deceleration. At a link
+        // that same impulse continues straight through zero.
+        torque=-.5*v*v/Math.max(remaining,1e-8);
+      } else if (this.linked) {
+        torque=MathUtils.lerp(CATCH,pump,smoothstep(spin,.13,.29));
+      } else {
+        const pulse = smoothstep(spin,0,IMPULSE)-smoothstep(spin-STEP,0,IMPULSE);
+        torque=pulse*this.impulse/STEP+MathUtils.lerp(-drag,pump,smoothstep(spin,IMPULSE,.40));
+      }
+      this.rate = clamp(v+STEP*torque,0,8.32);
       this.angle = Math.min(this.target,this.angle+STEP*(v+this.rate)*.5);
       this.localYaw = this.signed*HALF+this.dir*this.angle;
       this.yaw = this.startYaw+this.localYaw;
     }
     const left = this.target-this.angle;
-    const release = this.reverse ? 0 : this.target ? 1-smoothstep(left,0,Math.min(1.38,this.approach))
-      : smoothstep(t,.54,.86);
-    if (release > 0) this.phase = 'release';
+    // Let the knees work through the last few degrees and keep moving
+    // as the board comes to rest. A late release gets the full stroke.
+    const catching = this.target && !this.reverse && left<=.365*this.rate-stopArc(this.rate);
+    if (this.reverse && left<=stopArc(this.rate) && this.crossover<t-.38) {
+      this.crossover=t;
+      this.fromDir=this.dir;
+    }
+    if (catching || (!this.target && t>.54))this.phase='release';
+    if (this.phase==='release')this.unload+=STEP;
+    const settle=smoothstep(this.unload,0,this.target ? SETTLE : .32);
+    // Cubic return to the press with the incoming compression speed.
+    // Blend out the old stance even if a very short link is caught early.
+    const r=this.reload;
+    const u=clamp((t-this.reengage)/RELOAD,0,1);
+    const recovery=Math.min(1,(smoothstep(r,0,1)*(1+2*u)+6*r*(1-r)*u*RELOAD/SETTLE)*(1-u)*(1-u));
+    const release = settle+(1-settle)*recovery;
     const wind = smoothstep(t, 0, .095);
     const unwind = smoothstep(t, .095, .315);
     const press = smoothstep(t, .02, .26) * (1 - release);
     const travelled = this.linked*HALF+this.angle;
     const progress = this.target ? travelled/(2*HALF+travelled) : smoothstep(t,SETUP,.54);
     this.progress = MathUtils.lerp(.19*smoothstep(t,0,SETUP)+.66*progress,1,release);
-    this.switchBlend = !this.reverse && this.turns%2 ? 1-smoothstep(left,.12,this.approach) : 0;
-    const lead = this.reverse ? smoothstep(left,0,1.55) : this.linked ? smoothstep(spin,0,.21) : 1;
+    this.switchBlend = settle*(this.turns%2)+(1-settle)*recovery*this.spotting;
+    const crossing=t-this.crossover;
+    const lead=crossing<.38 ? this.fromDir*(1-2*smoothstep(crossing,0,.38)) : this.dir;
     // Recoil and spot as the free end sweeps across the fall line.
     const coil = smoothstep(travelled,HALF,2*HALF)*Math.sin(this.angle);
-    this.shoulder = this.dir * (-.34*wind+.79*unwind-.15*coil)*(1-release)*lead;
-    this.look = this.dir * smoothstep(t, .055, .23) * (1 - smoothstep(release, .05, .9))*lead;
-    this.pivot = smoothstep(t,.06,.28)*(this.target && !this.reverse ? smoothstep(left,.02,this.approach) : 1-release);
+    this.shoulder = (-.34*wind+.79*unwind-.15*coil)*(1-release)*lead;
+    this.look = smoothstep(t, .055, .23) * (1 - smoothstep(release, .05, .9))*lead;
+    this.pivot = smoothstep(t,.06,.28)*(1-release);
     this.absorb = 4 * release * (1 - release);
     this.load = press;
     if (this.transfer) {
@@ -252,7 +294,9 @@ export class ButterTrick {
     }
     if (!this.target) return t>=.86;
     if (left>=.00001) return false;
-    if (!this.reverse) return true;
+    this.rate=0;
+    this.angle=this.target;
+    if (!this.reverse) return release>=1;
     this.link();
     return false;
   }

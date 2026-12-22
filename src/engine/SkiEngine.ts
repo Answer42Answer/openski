@@ -1,5 +1,7 @@
 import { ChaseCamera } from './ChaseCamera';
 import { RideFeedback } from './RideFeedback';
+import {RideAudit} from './RideAudit';
+import {warmRide} from './RideWarmup';
 import * as THREE from 'three';
 import { VisorView } from './VisorView';
 import { RiderShadow } from './RiderShadow';
@@ -226,6 +228,7 @@ export class SkiEngine {
   private aoRequested = true;
   private pendingQualityApply = false;
   private pendingResize = false;
+  private rideAudit?:RideAudit;
   private readonly debugPerfDom: boolean;
 
   // Bindings for clean teardown
@@ -571,6 +574,10 @@ export class SkiEngine {
     this.resortBuilder.rideModels.warm(this.renderer,this.currentOutfit);
     await this.postFX.precompile(this.character.container);
     if (this.disposed) return;
+    const detail=this.postFX.gtaoPass?.enabled;
+    if(detail)this.character.visor?.warm(this.renderer);
+    warmRide(this.renderer,this.scene,this.camera,this.postFX.composer?.renderTarget2??null);
+    if(detail)this.postFX.riderShadow?.warmGuests(this.renderer);
     // Warm the actual colour, depth, shadow and post-processing draws
     // before starting the simulation clock.
     this.prepareView();
@@ -579,6 +586,10 @@ export class SkiEngine {
     await yieldFrame();
     if (this.disposed) return;
     emitProgress(100, '雪场实景加载完成', `${shortName} · 准备进入沙盘`);
+    if(new URLSearchParams(window.location.search).has('rideAudit')){
+      this.rideAudit=new RideAudit(this.renderer);
+      (window as unknown as Record<string,unknown>).__skiResources=this.rideAudit;
+    }
     this.callbacks.onLoaded(resortData);
     this.clock.start();
     this.animate();
@@ -1344,6 +1355,7 @@ export class SkiEngine {
     this.character.setFirstPersonMode(this.cameraMode === 'first');
 
     this.physics.spawnOnTrail(target, startProg);
+    this.resortBuilder.primePowder(this.physics.pos);
     this.physics.autoCruise = autoCruise;
     this.callbacks.onAutoCruiseChange(autoCruise);
     this.skiOrbitYaw = this.skiOrbitPitch = this.wardrobeShowcaseSec = 0;
@@ -1389,6 +1401,7 @@ export class SkiEngine {
     this.character.setFirstPersonMode(this.cameraMode === 'first');
 
     this.physics.spawnAtWorldPoint(x, z);
+    this.resortBuilder.primePowder(this.physics.pos);
     this.callbacks.onAutoCruiseChange(false);
     this.skiOrbitYaw = this.skiOrbitPitch = this.wardrobeShowcaseSec = 0;
     this.chase.reset();
@@ -1668,6 +1681,7 @@ export class SkiEngine {
 
   private animate = (): void => {
     if (this.disposed) return;
+    this.rideAudit?.beginFrame();
     this.rafId = requestAnimationFrame(this.animate);
 
     // Flush deferred quality/resize changes BEFORE rendering so the newly sized WebGL backbuffer
@@ -1691,6 +1705,7 @@ export class SkiEngine {
       this.prepareView();
       this.postFX.update(this.camera, this.atmosphere.sunDir, this.atmosphere.nightFactor, 0, false, this.elapsed);
       this.postFX.render();
+      this.rideAudit?.endFrame();
       return;
     }
 
@@ -1899,9 +1914,15 @@ export class SkiEngine {
     if (this.debugPerfDom && this.uiEmitAcc === 0) {
       this.renderer.domElement.dataset.perf = JSON.stringify(perf);
     }
+    this.rideAudit?.endFrame();
   };
 
   public dispose(): void {
+    if(this.rideAudit){
+      this.rideAudit.dispose();
+      const w=window as unknown as Record<string,unknown>;
+      if(w.__skiResources===this.rideAudit)delete w.__skiResources;
+    }
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.onResizeBound);

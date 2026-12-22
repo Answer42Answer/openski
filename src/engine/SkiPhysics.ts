@@ -2,6 +2,7 @@ import { RidingSurface } from './RidingSurface';
 import { SnowSupport } from './SnowSupport';
 import { approachDrag, kickerPop, hillLift } from './Takeoff';
 import { CarveModel, G, SteeringSamples } from './CarveModel';
+import { RideRecovery } from './RideRecovery';
 import { FallMotion } from './FallMotion';
 import { RideFrame } from './RideFrame';
 import * as THREE from 'three';
@@ -134,6 +135,7 @@ export class SkiPhysics {
   private weatherWindZ = 0;
 
   readonly surface: RidingSurface;
+  private readonly recovery: RideRecovery;
 
   constructor(
     private terrain: TerrainField,
@@ -141,6 +143,7 @@ export class SkiPhysics {
     private collisions: CollisionWorld
   ) {
     this.surface = new RidingSurface(terrain);
+    this.recovery = new RideRecovery(collisions,terrain);
   }
 
   public setSkiJumpSystem(sj: SkiJumpSystem): void {
@@ -363,6 +366,7 @@ export class SkiPhysics {
   }
 
   private startFall(impact: number) {
+    this.recovery.reset();
     this.fall.start(impact, this.edgeAngle || this.airFlipPitch);
     this.wipedOut = true;
     this.wipeoutTime = this.airHeight = this.ollieCharge = 0;
@@ -378,6 +382,7 @@ export class SkiPhysics {
     this.support.reset();
     this.accumulator = 0;
     this.steering.reset();
+    this.recovery.reset();
     this.collisions.net.reset();
     this.edgeAngle = 0;
     this.coastingAir = this.airborne = false;
@@ -464,15 +469,22 @@ export class SkiPhysics {
       this.wipeoutTime += safeDt;
       const n = this.surface.getNormal(this.pos.x,this.pos.z,this.normalTmp);
       const recovered = this.fall.step(safeDt,n,this.vel);
+      this.headingRad=this.recovery.stand(safeDt,this.pos,this.vel,n,this.headingRad,this.wipeoutTime);
       this.collisions.move(this.pos,this.vel,safeDt,.76,0);
       this.guardBoundary(safeDt);
       this.pos.y = this.surface.getHeight(this.pos.x, this.pos.z);
       if (recovered) {
         this.wipedOut = false;
         this.wipeoutTime = 0;
-        if (this.vel.lengthSq() > 1) this.headingRad = Math.atan2(-this.vel.x,-this.vel.z);
+        if (!this.recovery.active && this.vel.lengthSq() > 1) this.headingRad = Math.atan2(-this.vel.x,-this.vel.z);
       }
       return this.controls(0, false, false);
+    }
+
+    if(this.recovery.stepping){
+      this.headingRad=this.recovery.stepOut(safeDt,this.pos,this.vel);
+      this.pos.y=this.surface.getHeight(this.pos.x,this.pos.z);
+      return this.controls(0,false,false);
     }
 
     // Determine effective controls (supports keyboard + continuous analog mobile virtual joystick!)
@@ -838,6 +850,10 @@ export class SkiPhysics {
       } else {
         this.headingRad = this.carve.step(safeDt,this.vel,normal,this.headingRad,isSki,
           steer,braking,tucking,pow,isFreestyle,butter.active,this.ridingSwitch);
+        if(!butter.active && !this.airborne && !this.grinding){
+          this.headingRad=this.recovery.glide(safeDt,this.pos,this.vel,normal,this.headingRad,
+            horizSpeed,steer,tucking,braking,this.carve.slip);
+        }else this.recovery.reset();
         this.edgeAngle = THREE.MathUtils.clamp(this.carve.edgeRad / 1.06,-1,1);
         if (horizSpeed>21 && this.park.kickers?.length) approachDrag(this.park.kickers,this.pos,this.vel,safeDt);
       }
@@ -947,6 +963,7 @@ export class SkiPhysics {
     const prevX = this.pos.x;
     const prevZ = this.pos.z;
     const airH = this.airborne ? Math.max(0,this.pos.y-groundH) : butter.hop;
+    this.collisions.net.walking=this.recovery.active;
     const colRes = this.collisions.move(this.pos,this.vel,safeDt,.55,airH);
     const bump=this.coastingAir || (!!this.terrain.cover && this.surface.prepared(prevX,prevZ)>0);
     this.support.absorb(bump,colRes.hitFence || colRes.hitSolid,safeDt);
@@ -957,7 +974,7 @@ export class SkiPhysics {
     } else if (this.collisions.net.fallImpact && !this.autoCruise) {
       this.startFall(this.collisions.net.fallImpact);
       this.awardTrick('撞网摔倒 WIPEOUT', '高速撞上防护网', 0, true);
-    } else if ((colRes.hitFence || colRes.hitSolid) && !this.airborne && Math.hypot(this.vel.x,this.vel.z)>1) {
+    } else if (!this.recovery.active && (colRes.hitFence || colRes.hitSolid) && !this.airborne && Math.hypot(this.vel.x,this.vel.z)>1) {
       this.headingRad = Math.atan2(-this.vel.x,-this.vel.z)-this.carve.slip;
     }
 

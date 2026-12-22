@@ -663,10 +663,11 @@ export class ResortBuilder {
     const tex = createSoftDiscTexture('rgba(255,255,255,0.65)', 'rgba(225,238,255,0.22)');
     const mat = new THREE.PointsMaterial({
       map: tex,
-      size: 6.5,
+      // Keep overlapping cannon mist from forming bright discs over the trees.
+      size: 2.25,
       sizeAttenuation: true,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.13,
       depthWrite: false,
     });
     const pts = new THREE.Points(geo, mat);

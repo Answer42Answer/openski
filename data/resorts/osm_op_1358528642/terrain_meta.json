@@ -1,1 +1,14 @@
-{"gridSize":513,"minElev":1390.0292,"maxElev":1650.0471,"worldSize":5200.0,"baseElev":1350,"originLat":41.159157,"originLon":113.103845,"treelineMinElev":1350,"treelineMaxElev":1675.0,"forestDensity":0.85,"valleyBuildingMaxElev":1661}
+{
+  "gridSize": 513,
+  "minElev": 1390.0292,
+  "maxElev": 1650.0471,
+  "worldSize": 5200,
+  "baseElev": 1350,
+  "originLat": 41.159157,
+  "originLon": 113.103845,
+  "treelineMinElev": 1350,
+  "treelineMaxElev": 1675,
+  "forestDensity": 0.85,
+  "valleyBuildingMaxElev": 1661,
+  "winterCoverSize": 1360
+}

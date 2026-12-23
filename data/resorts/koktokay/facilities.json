@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "resortId": "koktokay",
+  "provenance": "rider-reported",
+  "sources": [
+    {
+      "title": "可可托海国际滑雪度假区防护网及防护网杆采购公告",
+      "url": "https://www.longdaoyun.com/business/details/5030203562489503286.html",
+      "date": "2025-06-24",
+      "note": "防护网规格 2 m × 20 m、红/蓝色、8 cm 网孔、5 mm 网绳、10 mm 边绳；防护网杆 3.0 m × 35 mm 红/蓝聚碳酸酯杆 3,000 根。原文网片数量单位不明确，不按米数引用。"
+    },
+    {
+      "title": "GB/T 43701-2024 — 体育场所开放条件与技术要求 滑雪场所",
+      "url": "https://www.bzxz.net/bzxz/187272.html",
+      "date": "2024-01-01",
+      "note": "B网每段约 20 m、杆距 1.5–2.2 m、高出雪面 >= 2 m、底隙 2–5 cm、搭接 >= 1.5 m 且上坡段在雪道侧；陡坎处设 A网（高 >= 2.5 m、柱距 2–3 m）且 B网前置 1.5 m。"
+    }
+  ],
+  "fencing": {
+    "profile": "xinjiang",
+    "provenance": "rider-reported",
+    "targetRangePct": [90, 100],
+    "colorPalette": {
+      "primary": "red",
+      "secondary": "blue",
+      "pattern": "red-blue-blocks",
+      "blockSections": 4
+    },
+    "specs": {
+      "bNetSectionM": 20,
+      "bNetPoleSpacingM": 1.9,
+      "bNetHeightM": 2.08,
+      "bNetBottomGapM": 0.035,
+      "bNetOverlapM": 1.65,
+      "bNetMeshCm": 8,
+      "bNetPoleLengthM": 3.0,
+      "bNetPoleDiameterMm": 35,
+      "aNetHeightM": 3.2,
+      "aNetPostSpacingM": 2.5,
+      "aNetBehindBNetM": 2.0
+    },
+    "pads": {
+      "lamp": true,
+      "hydrant": true,
+      "pylon": true,
+      "gun": true
+    },
+    "runOverrides": [
+      {
+        "trail": "1019926804",
+        "mode": "both",
+        "provenance": "rider-reported",
+        "note": "宝石大道压雪主干道双侧布设红/蓝分段防护网。"
+      },
+      {
+        "trail": "1019925458",
+        "mode": "both",
+        "provenance": "rider-reported",
+        "note": "可可托海大道双侧连续防护，陡坎外侧加设 A 网。"
+      }
+    ],
+    "note": "新疆压雪雪道双侧基本全覆盖（88–99%，rider-reported，仅在真实道口、索道与建筑处留口）；野雪道（黑钻道、大小狼王山谷等 backcountry）保持开放不围网。"
+  },
+  "nightSkiing": {
+    "enabled": false,
+    "provenance": "inferred",
+    "litTrails": [],
+    "note": "未收录可可托海夜场照明公开来源，默认不布设夜场灯杆。"
+  },
+  "snowmaking": {
+    "provenance": "inferred",
+    "mode": "groomed",
+    "spacingM": 145,
+    "side": 1,
+    "note": "压雪主道单侧造雪枪与给水栓配橙色防护垫，具体桩位为推断。"
+  },
+  "startArch": {
+    "provenance": "inferred",
+    "enabled": true,
+    "trail": "1019926804"
+  }
+}

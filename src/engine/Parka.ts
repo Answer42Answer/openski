@@ -11,7 +11,7 @@ const tau=Math.PI*2;
 // weights here. Free tabs are excluded because they swing away in motion.
 export function webbingOcclusion(coat:THREE.BufferGeometry,harness:THREE.BufferGeometry){
   const p=coat.attributes.position,h=harness.attributes.position,t=harness.attributes._tail;
-  const field=new Uint8Array(p.count);
+  const field=new Float32Array(p.count);
   const point=new THREE.Vector3(),q=new THREE.Vector3(),face=new THREE.Triangle();
   const cells=new Map<number,number[]>();
   const scale=1/.054;
@@ -38,11 +38,11 @@ export function webbingOcclusion(coat:THREE.BufferGeometry,harness:THREE.BufferG
         const d2=face.closestPointToPoint(point,q).distanceToSquared(point);
         if(d2>.054*.054)continue;
         const occ=(1-smooth(d2,.00035,.002916))/(1+2150*d2);
-        field[j]=Math.max(field[j],Math.round(255*occ));
+        field[j]=Math.max(field[j],occ);
       }
     }
   }
-  coat.setAttribute('webbingShade',new THREE.Uint8BufferAttribute(field,1,true));
+  coat.setAttribute('webbingShade',new THREE.BufferAttribute(field,1));
 }
 
 /** Waterproof shell in the two riders' common T-pose, in metres. A single
@@ -135,7 +135,7 @@ export function parka(skeleton:THREE.Skeleton, board:boolean) {
     }
   }
   const shell=new Panel(), trim=new Panel(), contrast=new Panel();
-  const low=board?.882:.908, volume=board?1.044:1;
+  const low=board?.882:.908, volume=board?1.016:1;
   const body=(y:number,a:number,margin=0):Point=>{
     const waist=Math.exp(-(((y-1.23)/.156)**2));
     const shoulder=smooth(y,1.41,1.56), neck=smooth(y,1.498,1.584);
@@ -149,10 +149,16 @@ export function parka(skeleton:THREE.Skeleton, board:boolean) {
     const zip=Math.pow(front,58);
     const r=margin+gathered*(1-.94*zip)+.004*zip-.014*cinch;
     const rear=Math.max(0,-Math.cos(a));
-    const w=(.231-.029*waist-.111*neck+.014*shoulder)*volume+r-.012*hem;
-    const d=(.184-.022*waist-.05*shoulder+.008*neck)*volume+r-(.011+.027*rear)*hem;
-    return [w*Math.sin(a), y+hem*(.009*Math.sin(4*a+.32)+.016*Math.cos(a)),
-      .023+.027*shoulder-d*Math.cos(a)-.021*front*shoulder];
+    // Straight sides and a broad chest panel, with excess cloth drawn
+    // into two short underarm darts. The harness uses this same surface.
+    const pit=smooth(tension,.41,.96)*(1-smooth(Math.abs(y-1.334),.012,.108));
+    const dart=y-1.328+.08*Math.cos(a)+.021*Math.sin(a);
+    const tuck=pit*(.008*Math.exp(-(((dart+.03)*28)**2))-.011*Math.exp(-((dart*44)**2)));
+    const w=(.218-.016*waist-.094*neck+.025*shoulder)*volume+r+tuck-.013*hem;
+    const d=(.166-.014*waist-.032*shoulder+.008*neck)*volume+r+tuck-(.005+.015*rear)*hem;
+    const flat=.118*(1-shoulder)*tension;
+    return [w*Math.sin(a)*(1+.092*(1-tension)), y+hem*(.009*Math.sin(4*a+.32)+.016*Math.cos(a)),
+      .023+.027*shoulder-d*(1+flat)*Math.cos(a)-.021*front*shoulder];
   };
   const row=[low+.005,low,low+.009,low+.021];
   for(let i=0;i<32;i++)row.push(low+.033+(1.56-low-.033)*i/31);
@@ -162,10 +168,14 @@ export function parka(skeleton:THREE.Skeleton, board:boolean) {
   // Rolled storm collar, deeper behind the neck. Sleeve caps tuck into it.
   contrast.loft(36,12,(i,a)=>{
     const t=i/11, back=.5-.5*Math.cos(a);
-    const roll=.029*Math.sin(t*Math.PI);
-    return [(.126+roll+.015*back)*Math.sin(a),
-      1.492+t*(.072+.060*back)+.008*Math.sin(3*a-t),
-      .041-(.152+roll+.015*back)*Math.cos(a)];
+    // End the facing inside the shell at the zip. A circular roll
+    // through the front would emerge as a dark crescent on the chest.
+    const fold=smooth(back,.09,.48);
+    const roll=.021*Math.sin(t*Math.PI)*fold;
+    const y=1.512+.046*t+fold*(.068*t+.008*Math.sin(3*a-t));
+    const lip=body(y,a,-.027);
+    return [THREE.MathUtils.lerp(lip[0],(.125+roll+.019*back)*Math.sin(a),fold),y,
+      THREE.MathUtils.lerp(lip[2],.047-(.14+roll+.011*back)*Math.cos(a),fold)];
   },spinal);
   for(const side of [-1,1]){
     const limb=side<0?'Left':'Right';
@@ -195,8 +205,15 @@ export function parka(skeleton:THREE.Skeleton, board:boolean) {
       const edge=close*.0038*(Math.sin(a*7+side*3)+.61*Math.cos(a*3));
       // At the elbow most of the slack belongs to the moving fold.
       // Preserve the permanent cuff gathers beyond it.
-      const r=volume*(.098-.022*taper-.019*close)+rim+wrinkle*(.35-.306*elbow)+edge;
-      return [(x+edge*.68)*side,1.478+r*Math.cos(a)-.014*(1-close),.058+r*.985*Math.sin(a)];
+      const cap=1-smooth(x,.214,.336);
+      const r=volume*(.083-.018*taper+.012*cap-.005*close)
+        +rim+wrinkle*(.54-.33*elbow)+edge;
+      const flat=1+(.083-.06*close)*Math.sin(2*a)**2;
+      const gather=inner*cap*smooth(x,.166,.231);
+      const pinch=x-.264+.031*Math.cos(a)+.018*Math.sin(a);
+      const underarm=gather*(.006*Math.exp(-(((pinch+.024)*38)**2))-.009*Math.exp(-((pinch*55)**2)));
+      return [(x+edge*.68)*side,1.478+(r+underarm)*flat*Math.cos(a)-.014*(1-close),
+        .058+(r+underarm)*flat*(.923+.055*close)*Math.sin(a)];
     };
     shell.loft(56,80,(i,a)=>{
       if(i<3) return sleeve(.098+.011*i,a,[-.089,-.048,-.022][i]);
@@ -208,7 +225,7 @@ export function parka(skeleton:THREE.Skeleton, board:boolean) {
     const cuff=[
       [.621,.006],[.631,.007],[.643,.006],[.654,.005],[.663,.004],
       [.667,.001],[.667,-.006],[.659,-.01],[.655,-.014],
-      [.673,-.013],[.686,-.016],[.696,-.022],[.696,-.048],[.691,-.052]
+      [.673,-.013],[.686,-.016],[.696,-.022],[.696,-.035],[.691,-.039]
     ];
     contrast.loft(28,cuff.length,(i,a)=>{
       const [x,d]=cuff[i];

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ResortData } from '../types';
 import type { TerrainField } from './TerrainField';
 import type { CollisionWorld } from './CollisionWorld';
+import { arrivalLanes } from './ArrivalLanes';
 import { Footprint } from './Footprint';
 import { type Terminal, offset, type baseAreas } from './BaseApron';
 import { LiftKit, dark, steel, zinc } from './LiftKit';
@@ -150,18 +151,19 @@ export function baseLife(areas:ReturnType<typeof baseAreas>,resort:ResortData,te
     return m;
   }
 
-  function place(base:Terminal,kind:'map'|'cat'|'bench'|'rack'|'flag'|'guest'|'walk',seed:number){
-    const vehicle=kind==='cat',walk=kind==='walk',person=kind==='guest'||walk;
-    const r=vehicle?2.51:person?.64:kind==='map'?2.12:kind==='flag'?.84:1.42;
-    const d=vehicle?3.88:walk?4.42:person?.95:.63;
-    const tries=vehicle?80:person?25:42;
+  function place(base:Terminal,kind:'map'|'cat'|'bench'|'rack'|'flag'|'guest'|'walk'|'lanes',seed:number,arrival=false){
+    const lanes=kind==='lanes',vehicle=kind==='cat',walk=kind==='walk',person=kind==='guest'||walk;
+    const r=lanes?1.88:vehicle?2.51:person?.64:kind==='map'?2.12:kind==='flag'?.84:1.42;
+    const d=lanes?4.1:vehicle?3.88:walk?4.42:person?.95:.63;
+    const tries=lanes?112:vehicle?80:person?25:42;
     for(let j=0;j<tries;j++){
       const angle=seed*2.39996+j*1.348;
       const radius=vehicle?29+j%8:kind==='flag'?10+j%9:14+(seed*7+j*3)%19;
-      const u=Math.cos(angle)*radius,t=Math.sin(angle)*radius;
+      const u=arrival?(j%2?1:-1)*(9+(seed*3+j*7)%18):Math.cos(angle)*radius;
+      const t=arrival?(j<10?52+(seed*11+j*13)%12:35+(seed*11+j*13)%29):Math.sin(angle)*radius;
       if(!person&&Math.abs(u)<8)continue;
       const target=offset(base,u,t);
-      const yaw=base.yaw+(walk?angle:Math.atan2(-u,-t));
+      const yaw=base.yaw+(arrival&&!person?-.012*u:walk?angle:Math.atan2(-u,-t));
       const p={...target,yaw};
       const m=reserve(p,r,d,!person);
       if(!m)continue;
@@ -173,6 +175,14 @@ export function baseLife(areas:ReturnType<typeof baseAreas>,resort:ResortData,te
           const q=offset(p,1.61,-.35);
           const mate=reserve({...q,yaw:yaw+1.32},.6,.92);
           if(mate)people.stand.push(mate);
+        }
+      }else if(lanes){
+        const k=new LiftKit(kit.mobile);
+        arrivalLanes(k,m,people,seed,terrain);
+        add(m,k);
+        for(const side of [-1,0,1]){
+          const edge=offset(p,side*1.67,0);
+          world.addBox('court-lane',edge.x,edge.z,yaw,.14,3.88,m.elements[13]+1.36);
         }
       }else if(vehicle){
         kit.append(groomer.clone().applyMatrix4(m),0xffffff,true);
@@ -200,6 +210,17 @@ export function baseLife(areas:ReturnType<typeof baseAreas>,resort:ResortData,te
     }
   }
 
+  // Place stragglers, pairs and equipment on both sides of the incoming
+  // stream. The centre stays open. Only rigid props need full piste clearance.
+  for(const base of areas.arrivals){
+    const seed=base.index*31+127;
+    place(base,'lanes',seed,true);
+    place(base,'rack',seed+3,true);
+    place(base,'map',seed+6,true);
+    for(let i=0;i<(kit.mobile?1:2);i++)place(base,'flag',seed+14+i,true);
+    for(let i=0;i<(kit.mobile?1:3);i++)place(base,'walk',seed+20+i,true);
+    for(let i=0;i<(kit.mobile?2:6);i++)place(base,'guest',seed+28+i,true);
+  }
   for(const base of areas.hubs){
     const seed=base.index*11;
     if(conveyors.length===resort.lifts.length){
@@ -227,8 +248,9 @@ export function baseLife(areas:ReturnType<typeof baseAreas>,resort:ResortData,te
       place(base,'rack',seed+12+i);
     }
     for(let i=0;i<(kit.mobile?2:4);i++)place(base,'flag',seed+18+i);
-    for(let i=0;i<(kit.mobile?2:6);i++)place(base,'walk',seed+24+i);
-    for(let i=0;i<(kit.mobile?4:14);i++)place(base,'guest',seed+36+i);
+    const shared=areas.arrivals.includes(base);
+    for(let i=0;i<(kit.mobile?2:shared?4:6);i++)place(base,'walk',seed+24+i);
+    for(let i=0;i<(kit.mobile?4:shared?9:14);i++)place(base,'guest',seed+36+i);
   }
   for(const b of areas.bases)if(!b.busy&&!kit.mobile){
     for(let i=0;i<3;i++)place(b,'guest',b.index*15+i);

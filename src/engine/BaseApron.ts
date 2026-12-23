@@ -44,7 +44,11 @@ export function baseAreas(resort:ResortData,stations:THREE.Matrix4[]){
     if(hubs.length===2)break;
   }
   for(const b of bases)b.busy=hubs.some(h=>distance(b,h)<97);
-  return {hubs,bases,runs};
+  // Broad, shared run-outs have a second gathering area on the uphill
+  // side. Require adjacent valley terminals and actual groomed arrivals.
+  const arrivals=bases.filter(b=>b.busy&&bases.some(a=>a!==b&&distance(a,b)<110)
+    &&runs.some(end=>distance(end,b)<65)).slice(0,3);
+  return {hubs,bases,runs,arrivals};
 }
 
 /** Finalize the district after roads and forest shade are baked. Preserve RG
@@ -116,6 +120,18 @@ export class BaseApron {
       const entry=offset(p,-3,-22);
       path(offset(p,-3,-8),offset(p,-3,busy?-43:-28),busy?14:8,.98);
       nodes.push(entry);
+    }
+    for(const base of areas.arrivals){
+      // Stop on the flat. Do not extend the plaza onto a steep flank.
+      const start=offset(base,0,22);
+      let last=terrain.getBaseHeight(start.x,start.z);
+      for(let t=32;t<=62;t+=10){
+        const p=offset(base,0,t);
+        const h=terrain.getBaseHeight(p.x,p.z);
+        if(Math.abs(h-last)>1.22)break;
+        this.stamp(p,base.yaw,16,3,12,.51);
+        last=h;
+      }
     }
     // Public arrival points can sit several metres from the adjusted
     // station or the collision-free hall. Include the actual meeting area.

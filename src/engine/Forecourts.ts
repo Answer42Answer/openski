@@ -276,7 +276,8 @@ export class Forecourts {
       this.batch(mesh,this.mobile?176:325,true);
     }
     if(this.layout){
-      for(const mesh of apronGuests(crowd,people,this.layout.clock,this.mobile))this.batch(mesh,this.mobile?56:109,true);
+      const distance=this.areas?.arrivals.length?(this.mobile?75:166):(this.mobile?56:109);
+      for(const mesh of apronGuests(crowd,people,this.layout.clock,this.mobile))this.batch(mesh,distance,true);
       this.layout=undefined;
     }
   }

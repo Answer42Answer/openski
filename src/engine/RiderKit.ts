@@ -1,3 +1,4 @@
+import { dyedCloth, hang, pockets, ripstop, waistDarts, gusset } from './ShellFabric';
 import { snowBounce, terrainLightUniforms } from './TerrainLighting';
 import { tailor } from './Tailor';
 import { winterLight, winterGLSL } from './EnvReflections';
@@ -28,6 +29,10 @@ export function fitRiderKit(kit: THREE.Group, skier: THREE.Object3D, boarder: TH
     const head = boneIndex('Head'), neck = boneIndex('Neck'), chest = boneIndex('Spine2');
     for (let i = 0; i < positions.count; i++) {
       const y = positions.getY(i);
+      if(name==='WinterNeckGaiter'){
+        const tuck=1-THREE.MathUtils.smoothstep(y,1.50,1.582);
+        positions.setZ(i,positions.getZ(i)*(1-.32*tuck)+.015*tuck);
+      }
       const upper = name === 'WinterNeckGaiter' ? THREE.MathUtils.smoothstep(y, 1.52, 1.605) : 1;
       const lower = name === 'WinterNeckGaiter' ? 1 - THREE.MathUtils.smoothstep(y, 1.47, 1.545) : 0;
       joints[i*4] = head;
@@ -37,6 +42,7 @@ export function fitRiderKit(kit: THREE.Group, skier: THREE.Object3D, boarder: TH
       weights[i*4+1] = (1-upper)*(1-lower);
       weights[i*4+2] = (1-upper)*lower;
     }
+    if(name==='WinterNeckGaiter')geo.computeVertexNormals();
     geo.setAttribute('skinIndex', new THREE.BufferAttribute(joints, 4));
     geo.setAttribute('skinWeight', new THREE.BufferAttribute(weights, 4));
     for (const dst of [ski, board]) {
@@ -102,6 +108,11 @@ export function fitRiderKit(kit: THREE.Group, skier: THREE.Object3D, boarder: TH
     if (((child as THREE.Mesh).material as THREE.Material)?.name === 'Mat_BootsGloves') child.removeFromParent();
   }
   skier.getObjectByName('ChunkySnowBoots')?.removeFromParent();
+  fitGloves(kit,boarder);
+  return kit.getObjectByName('pack_main')!;
+}
+
+function fitGloves(kit:THREE.Group,boarder:THREE.Object3D){
   boarder.traverse(obj => {
     if (!(obj instanceof THREE.SkinnedMesh) || !obj.name.includes('SnowMitten')) return;
     if ((obj.material as THREE.Material).name !== 'Mat_BootsGloves') return;
@@ -124,6 +135,17 @@ export function fitRiderKit(kit: THREE.Group, skier: THREE.Object3D, boarder: TH
       // The sewn seam follows its own finger even where the webbing
       // and the adjacent fingertip overlap along the glove's short axis.
       const id=digit?digit.getX(i)-1:THREE.MathUtils.clamp(Math.round((z-.014)/.025),0,3);
+      // Narrow each padded finger about its own axis. Ease the gusset
+      // open beyond the palm, retaining the sewn joints and finger bones.
+      if(digit){
+        const p=geo.attributes.position;
+        const t=THREE.MathUtils.smoothstep(x,.744,.793);
+        if(id>=0){
+          const axis=.014+.0251*id;
+          p.setXYZ(i,(left?-1:1)*(x+t*(.016-.002*id)),p.getY(i)+t*(.005-.003*id),
+            z+.006*(id-1.5)*t-.215*(z-axis));
+        }else if(x>.738)p.setX(i,(left?-1:1)*(.738+(x-.738)*.76));
+      }
       const finger=fingers[id]??-1;
       const curl=finger<0?0:THREE.MathUtils.smoothstep(x,.746-.001*id,.779-.002*id)
         *(digit?1:THREE.MathUtils.smoothstep(z,-.002,.011));
@@ -134,11 +156,11 @@ export function fitRiderKit(kit: THREE.Group, skier: THREE.Object3D, boarder: TH
     }
     geo.setAttribute('skinIndex',new THREE.BufferAttribute(indices,4));
     geo.setAttribute('skinWeight',new THREE.BufferAttribute(weights,4));
+    geo.computeVertexNormals();
     obj.geometry = geo;
     obj.material = new THREE.MeshStandardMaterial({vertexColors:true,roughness:.68});
     obj.material.name = 'WinterMitten';
   });
-  return kit.getObjectByName('pack_main')!;
 }
 
 /** The clamp, sole and shell are in one coloured primitive. Vary the BRDF
@@ -170,7 +192,7 @@ export function finishEquipment(m:THREE.MeshStandardMaterial) {
     return;
   }
   if(!glove&&m.name!=='BootShell')return;
-  m.roughness=glove?.78:.41;
+  m.roughness=glove?.78:.53;
   m.envMapIntensity=glove?.25:.53;
   m.customProgramCacheKey=()=>glove?'palm-grain':'boot-cam';
   m.onBeforeCompile=shader=>{
@@ -187,6 +209,10 @@ export function finishEquipment(m:THREE.MeshStandardMaterial) {
         diffuseColor.rgb*=1.+(grain-.5)*gearFade*${glove?'.34':'.13'};
         float alloy=smoothstep(.084,.20,diffuseColor.g)*step(diffuseColor.r,diffuseColor.b);
         ${glove?'':`
+          // Scuffed cast housing and fine machining on the wire bails.
+          // Let the heel lever and the four over-centre cams catch light.
+          float brushed=cos(1360.*vGear.y)*(1.-smoothstep(.0006,.0027,fwidth(vGear.y)));
+          diffuseColor.rgb*=1.+alloy*gearFade*(.26*brushed+.21*(grain-.5));
           float clump=.25*sin(vGear.z*74.+sin(vGear.x*102.)*1.7)+.22*cos(vGear.x*123.-vGear.y*73.);
           float kicked=(1.-smoothstep(.018,.061,vGear.y))*
             smoothstep(.32,.84,grain*.54+clump);
@@ -194,7 +220,7 @@ export function finishEquipment(m:THREE.MeshStandardMaterial) {
         `}`)
       .replace('#include <roughnessmap_fragment>',`
         #include <roughnessmap_fragment>
-        roughnessFactor+=.13*(grain-.5)*gearFade-.16*alloy;`)
+        roughnessFactor+=.13*(grain-.5)*gearFade-${glove?'.16':'.25'}*alloy;`)
       .replace('#include <metalnessmap_fragment>',`
         #include <metalnessmap_fragment>
         metalnessFactor+=.62*alloy;`);
@@ -214,30 +240,6 @@ export function surfaceKind(name: string) {
   if (name.includes('SnowPants')) return 'pants';
   return '';
 }
-
-// The belt constrains the top of each front panel. On flexion the
-// distance to the thigh shortens first on the loaded side. Fan the
-// displaced cloth diagonally towards the stiffer zipper. Apply the
-// same radial displacement to the zip, webbing and both shadow maps.
-const waistDarts = /* glsl */ `
-  float waistDart(vec3 p,vec4 motion,vec4 bend) {
-    float belt=smoothstep(.942,1.013,p.y)*(1.-smoothstep(1.073,1.232,p.y));
-    if(belt<=0.)return 0.;
-    float load=smoothstep(.07,1.41,bend.x);
-    // A clamped linear vent changes slope abruptly at the side seam.
-    float side=sin(clamp(p.x*6.3,-1.57,1.57));
-    float flank=side*side;
-    float turn=clamp(motion.z*side,-.95,.95);
-    float fold=p.y-1.052+.041*(load-.36)-.024*turn+.028*flank+.017*side;
-    float vent=motion.y*(.011*sin(7.2*motion.x+3.8*side)+.006*cos(3.9*motion.x-6.4*side));
-    float offset=fold+vent*flank+.017*motion.w;
-    vec4 d=vec4(offset+.074-.029*side,offset+.034,offset-.006+.057*flank,offset-.088-.037*side);
-    d*=mix(vec4(29.,42.,32.,31.),vec4(24.,32.,24.,28.),flank);
-    float ridges=dot(exp(-d*d),vec4(.015,-.016,.019,-.009));
-    float slack=(.59+.58*load+.35*turn)*(1.-.32*flank*flank);
-    return belt*ridges*slack*(.34+.77*smoothstep(.008,.129,abs(p.x)))*(1.-.59*smoothstep(.05,.15,p.z));
-  }
-`;
 
 /** Fabric coordinates are anchored in bind space, so seams move with the skin.
  * The lens uses the existing environment radiance and a directional two-tone
@@ -463,19 +465,19 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
     // to preserve a smooth tangent plane across the join. No derivatives
     // or extra material samples in the fragment pass.
     const axis=kind==='pants'?'jy':'jx';
-    shader.vertexShader='attribute vec3 seamSlope;\n'+shader.vertexShader.replace(
+    shader.vertexShader='attribute vec4 seamSlope;\n'+shader.vertexShader.replace(
       '#include <skinnormal_vertex>',THREE.ShaderChunk.skinnormal_vertex.replace(
         'objectNormal = vec4( skinMatrix * vec4( objectNormal, 0.0 ) ).xyz;',`
         vec3 jx=skinMatrix[0].xyz,jy=skinMatrix[1].xyz,jz=skinMatrix[2].xyz;
         vec3 rotated=mat3(skinMatrix)*objectNormal;
-        if(dot(seamSlope,seamSlope)>.000001){
+        if(dot(seamSlope.xyz,seamSlope.xyz)>.000001){
           vec4 v=vec4(position,1.);
           vec3 d=(boneMatW*v).xyz;
           ${axis}+=16.*(seamSlope.x*((boneMatX*v).xyz-d)
                         +seamSlope.y*((boneMatY*v).xyz-d)
                         +seamSlope.z*((boneMatZ*v).xyz-d));
           vec3 slope=cross(jy,jz)*objectNormal.x+cross(jz,jx)*objectNormal.y+cross(jx,jy)*objectNormal.z;
-          float blend=smoothstep(.002,.065,length(seamSlope))*.87;
+          float blend=smoothstep(.002,.065,length(seamSlope.xyz))*.87;
           vec3 unitSlope=slope*inversesqrt(max(.0000001,dot(slope,slope)));
           rotated=mix(rotated,unitSlope*length(rotated),blend);
         }
@@ -489,14 +491,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       uniform vec4 uSlip;
       // Roots pinch towards the seam while the two outward rolls
       // separate on the flanks. Include hysteresis of the gathered panel.
-      float gusset(float h,float flank,float give,float lag){
-        float fold=h+.46*lag+.022*flank;
-        vec2 root=vec2(fold+.043-.025*flank,fold-.038+.036*flank);
-        vec4 k=vec4(root.x+.029,root.x-.005,root.y+.004,root.y-.023);
-        k*=vec4(43.,68.,55.,38.);
-        vec4 curve=exp(-k*k);
-        return dot(curve,vec4(.013,-.009,-.008,.015))*give;
-      }
+      ${gusset}
       float drapeRing(float coordinate,int start,vec2 bend){
         float t=clamp(coordinate*11.,0.,11.);
         int j=min(int(t),10);
@@ -527,7 +522,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
         float s=vGather.y;
         vec2 d=vec2(h+.047-.031*s*s+drag*(.7+.48*s),
                     h-.062+.023*s-.016*s*s-drag*(.9-.63*s));
-        vec4 z=vec4(d.x,d.x-.014,d.y,d.y+.019)*vec4(91.,73.,82.,69.);
+        vec4 z=vec4(d.x,d.x-.014,d.y,d.y+.019)*vec4(126.,93.,112.,81.);
         float pleat=dot(exp(-z*z),vec4(-.0052,.0041,-.0046,.0061));
         return pleat*vGather.z*(1.-smoothstep(.009,.027,fwidth(h)));
       }
@@ -586,9 +581,9 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
                +uHemOffsets[(k+1)%12]*(4.-6.*v*v+3.*v*v*v)
                +uHemOffsets[(k+2)%12]*(u*u*u))/6.;
       }
-      float give = hem * (.003+.004*flex+motion.x*(1.-.36*backPanel));
+      float give=hem*(.001+.002*flex+.61*motion.x*(1.-.36*backPanel));
       transformed.xz += normalize(position.xz+vec2(.001)) * give;
-      transformed.y -= hem*backPanel*(.044+.037*flex+.03*uFlex.y);
+      transformed.y -= hem*backPanel*(.008+.021*flex+.008*uFlex.y);
       float elbow = position.x<0.?uFlex.z:uFlex.w;
       float stress = arm*smoothstep(.39,1.26,elbow);
       float opening = sin(position.y*29.+position.z*14.+position.x*72.+elbow*9.);
@@ -605,7 +600,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       float stream=smoothstep(.34,1.,uParka.y);
       float ripple=sin(39.*position.y+17.*position.z-35.*uParka.x)
                   +.44*sin(63.*position.x+22.*uParka.x+air);
-      transformed+=clothAxis*stream*ripple*(.006*arm+.011*hem);
+      transformed+=clothAxis*stream*ripple*(.004*arm+.006*hem);
       transformed.x += hem*clamp(uParka.z,-2.,2.)*.007;
       transformed.y += hem*(.012*uParka.w+.006*breeze*sin(uParka.x*9.+position.x*5.));
       // Creases fan from the inside elbow, while the free hem alternately
@@ -647,25 +642,29 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       float transfer=takeUp*(.91-.56*seam*sign(position.x));
       vec3 offsets=vec3(registerX+.069-.021*gathered,
                          registerX-.083+.019*gathered-transfer,
-                         registerX+.039-.023*gathered)*vec3(47.,36.,57.);
-      float puff=dot(exp(-offsets*offsets),vec3(.017,.012,-.014))*depth*(.31+.69*inner);
+                         registerX+.039-.023*gathered)*vec3(58.,54.,69.);
+      float puff=dot(exp(-offsets*offsets),vec3(.011,.008,-.014))*depth*(.31+.69*inner);
       float windward=sin(33.*band+1.46*seam-8.1*uParka.x+wave);
       // Limit peaks on the compressed side before they kink the
       // silhouette. The elbow pocket draws cloth up from the cuff.
-      float pocket=pleat*1.26+puff+.0068*windward*breeze+.006*lag.y*seam;
+      float pocket=pleat*.94+puff+.0068*windward*breeze+.006*lag.y*seam;
       float billow=belt*.008*buckle+ease*arm*pocket;
       float pleating=gusset(band+.021*seam-.014*inside+.011*breeze*drift-transfer,
         seam*sign(position.x),(.18+.93*gathered)*arm*(.29+.71*inner),slip-.015);
-      billow+=ease*pleating-.011*compression;
+      // One compressed line from the armpit into the back of the arm.
+      float pit=smoothstep(.186,.235,abs(position.x))*(1.-smoothstep(.26,.356,abs(position.x)));
+      float biasPit=position.y-1.408+.47*(abs(position.x)-.235)+.193*position.z+.013*lag.y;
+      float pitSeam=max(0.,1.-abs(biasPit)*49.);
+      billow+=ease*pleating-.011*compression-.011*pit*pitSeam*(.52+gathered);
       billow*=inversesqrt(1.+1310.*billow*billow);
       transformed.x+=sign(position.x)*arm*(.63*travel+.01*(gathered-.5)+.24*takeUp)*inner*ease;
       transformed.y-=arm*(.008+.008*lag.y)*(1.-inner);
       vec3 outward=mix(clothAxis,vec3(0.,radial),arm);
       transformed+=outward*billow;
-      transformed.y+=hem*motion.y+belt*(.009*breeze*wave+.005*drag+.004*buckle);
+      transformed.y+=hem*.74*motion.y+belt*(.009*breeze*wave+.005*drag+.004*buckle);
       // The rear panel hangs over the hips. Under load it gathers at the
       // side vents instead of following the lower spine out like a cone.
-      transformed.z+=hem*backPanel*(.009*wave-.035-.029*flex+.006*drag);
+      transformed.z+=hem*backPanel*(.006*wave-.017-.016*flex+.004*drag);
       float frontHip=hem*(1.-backPanel)*smoothstep(.009,.071,abs(position.x));
       transformed.y+=hem*(1.-backPanel)*flex*.039+frontHip*(.008+.015*flex);
       transformed.z-=frontHip*(.009+.013*flex);
@@ -682,7 +681,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
         vec2 edge=vec2(position.x,position.z-.023);
         float rear=smoothstep(-.17,.71,normalize(edge*vec2(.79,1.)).y);
         float side=smoothstep(.123,.211,abs(position.x));
-        transformed.xz+=normalize(edge)*hem*(.009+.015*side);
+        transformed.xz+=normalize(edge)*hem*(.006+.008*side);
         // Tuck the turned seam under the seat. Let the panel above
         // it move in the wind without flaring out the bottom ring.
         transformed.z+=hem*rear*(.013-.013*(1.-smoothstep(.896,.979,position.y)));
@@ -703,7 +702,11 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
         ${kind==='shell'?'uPack*webbingShade':'0.'});
       `);
   }
-  if(kind==='trim') return;
+  if(kind==='shell'||kind==='trim')
+    shader.vertexShader=shader.vertexShader.replace('#include <skinning_vertex>',hang);
+  if(kind==='trim')return;
+  if(kind==='shell'||kind==='pants')
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',dyedCloth);
   if (kind === 'pants') {
     shader.uniforms.uParka = motion;
     shader.uniforms.uShin=folds.knee;
@@ -770,7 +773,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       float rush=.77*drift+.23*sin(seam*29.+1.8*side+uParka.x*5.1);
       float creaseLift=outer+inner+wind*.18;
       float volume=knee*((.42+.68*flex)*fan*(.43+.57*foldSide)
-        -.011*hollow*flex*smoothstep(.015,.08,along)+.0035*foldSide*flex)
+        -.011*hollow*flex*smoothstep(.015,.08,along)+.001*foldSide*flex)
         +calf*creaseLift+gather*(1.31-.98*cap);
       float loose=smoothstep(-.85,.07,sector.x)*(1.-.78*smoothstep(.42,.99,sector.x));
       float gatherHeight=rise+.22*along+.024*side*flank+.016*drift*uParka.y
@@ -795,10 +798,10 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       float ridge=.062-.039*flex+.027*flank;
       vec4 rolls=vec4(splay+ridge,splay+ridge-.024,
          rise-.36*span-.072+1.39*release-bias,rise-.36*span-.047+1.39*release-bias);
-      rolls*=vec4(35.,55.,41.,62.);
-      float pleat=dot(exp(-rolls*rolls),vec4(.015,-.011,.011,-.008));
+      rolls*=vec4(51.,75.,59.,83.);
+      float pleat=dot(exp(-rolls*rolls),vec4(.012,-.013,.009,-.010));
       volume+=knee*pleat*(.37+1.04*flex)*(.18+.81*foldSide)*(.55+.66*abs(flank));
-      volume=(volume+wrap)*(1.-.52*heel)-.011*pinch*backFold;
+      volume=(volume+wrap)*(1.-.52*heel)-.014*pinch*backFold;
       // A hard boot resists the inside shin pressing back through
       // the cuff. The softer snowboard boot can gather more material.
       // Along the tongue the shell resists the diagonal pleat as
@@ -830,7 +833,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       float taped=(1.-smoothstep(.001,width+.002,abs(join)))*(1.-smoothstep(.25,.29,arm));
       // Snow supplies a wide, neutral fill to the shaded side of the
       // weave. Dye absorption remains strongest under direct light.
-      diffuseColor.rgb=mix(diffuseColor.rgb,vec3(dot(diffuseColor.rgb,vec3(.29,.59,.12))),.076);
+      diffuseColor.rgb *= .94;
       diffuseColor.rgb *= (1.-topPanel*.13-taped*.25)*(1.-vDrape.z*.58);
       float folds = .5*sin(uvCloth.y*128.+sin(uvCloth.x*39.)*1.8)+.5*cos(uvCloth.x*106.+uvCloth.y*57.);
       float bend = vTailor.x<0.?uFlex.z:uFlex.w;
@@ -856,6 +859,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.012,.019,.023),zipper*.84);
       diffuseColor.rgb *= 1.-front*seamThread*.26;
       diffuseColor.rgb *= 1.-.25*(1.-smoothstep(.001,.004,abs(vTailor.y-(.932-.041*uFlex.y)-.01*vTailor.z)));
+      ${pockets}
       float zip = abs(arm-.145+.31*(vTailor.y-1.096));
       float pocket = front*smoothstep(1.008,1.012,vTailor.y)*(1.-smoothstep(1.181,1.185,vTailor.y));
       float puller = front*(1.-smoothstep(.009,.011,zip))*(1.-smoothstep(.014,.017,abs(vTailor.y-1.166)));
@@ -868,7 +872,7 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
       float hole = length(fract(uvCloth*128.)-.5);
       diffuseColor.rgb *= 1.-.8*mask*(1.-smoothstep(.185,.27,hole))*fade;
     ` : `
-      diffuseColor.rgb+=vec3(.018,.022,.029)*(1.-smoothstep(.01,.078,diffuseColor.g));
+      diffuseColor.rgb+=vec3(.008,.011,.015)*(1.-smoothstep(.01,.078,diffuseColor.g));
       float beneath=smoothstep(.732,.916,vTailor.y);
       float gussetAO=(1.-smoothstep(.015,.113,abs(vTailor.x)))*smoothstep(.66,.767,vTailor.y);
       diffuseColor.rgb*=(1.-.54*beneath)*(1.-.34*gussetAO);
@@ -896,9 +900,6 @@ export function riderSurface(shader: THREE.WebGLProgramParametersWithUniforms, k
     `;
   shader.fragmentShader = declaration + shader.fragmentShader.replace('#include <color_fragment>', `
       #include <color_fragment>
-      vec2 uvCloth = vec2(vTailor.x + vTailor.z*.63,vTailor.y-vTailor.z*.46);
-      vec2 grid = abs(fract(uvCloth*158.)-.5);
-      float fade = 1.-smoothstep(.0011,.004, length(fwidth(uvCloth)));
-      diffuseColor.rgb *= 1.-.19*fade*(1.-smoothstep(.04,.18,min(grid.x,grid.y)));
+      ${kind==='knit'?'vec2 uvCloth=vTailor.xy; float fade=1.-smoothstep(.001,.004,length(fwidth(uvCloth)));':ripstop}
       ${panels}`);
 }

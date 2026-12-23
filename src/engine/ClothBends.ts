@@ -53,10 +53,10 @@ export function hingePlane(axis:THREE.Vector3,side:number,a:THREE.Quaternion,b:T
 /** Recover the longitudinal derivative of each influence on the cut
  * before rendering. Joint indices change at spline boundaries and a
  * clamped endpoint can occupy several slots. Store the first three
- * derivatives as signed shorts. The fourth is minus their sum. */
+ * derivatives as signed shorts, padded to an 8-byte Metal stride. The fourth is minus their sum. */
 export function seamSlopes(g:THREE.BufferGeometry){
   const {position:p,skinIndex:b,skinWeight:w}=g.attributes;
-  const packed=new Int16Array(3*p.count);
+  const packed=new Int16Array(4*p.count);
   const weight=(i:number,id:number)=>{
     let v=0;
     for(let k=0;k<4;k++)if(b.getComponent(i,k)===id)v+=w.getComponent(i,k);
@@ -70,11 +70,11 @@ export function seamSlopes(g:THREE.BufferGeometry){
         const id=b.getComponent(i,k);
         if(k>0&&id===b.getX(i)||k>1&&id===b.getY(i))continue;
         const change=(weight(i+stride,id)-weight(i-stride,id))/length;
-        packed[i*3+k]=Math.round(32767*THREE.MathUtils.clamp(change/16,-1,1));
+        packed[i*4+k]=Math.round(32767*THREE.MathUtils.clamp(change/16,-1,1));
       }
     }
   }
-  g.setAttribute('seamSlope',new THREE.Int16BufferAttribute(packed,3,true));
+  g.setAttribute('seamSlope',new THREE.Int16BufferAttribute(packed,4,true));
 }
 
 /** Five control sections per joint, in rig-local coordinates. Both the

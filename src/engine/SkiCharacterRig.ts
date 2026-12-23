@@ -1,3 +1,4 @@
+import { boardHardware } from './BootHardware';
 import { fitGearFrost } from './GearFrost';
 import { DeckSnow, alpineSkis, laminate, sidecut } from './Sidecut';
 import { PressPose } from './PressPose';
@@ -568,6 +569,7 @@ export class SkiCharacterRig {
       // Exact -90° sideways stance inside stanceGroup puts LeftFoot at -Z (front binding +Y=+0.25m) & RightFoot at +Z (rear binding -Y=-0.25m)!
       // Rotating `stanceGroup` 0°<->180° turns BOTH rider & board as ONE bolted unit -> ZERO boot-vs-binding clipping ever!
       bodyYawGroup.rotation.y = -Math.PI * 0.5;
+      const hardware=boardHardware(this.press.duckAngle,this.compact);
       boardScene.traverse((c) => {
         if ((c as THREE.Mesh).isMesh) {
           const bm = c as THREE.Mesh;
@@ -582,16 +584,7 @@ export class SkiCharacterRig {
             this.boardBase.add(bm,this.press.board);
           }
           if(bm.material.name==='BoardWhite')bm.visible=false;
-          if(bm.material.name==='BoardRed'){
-            // Retain the binding ratchets. The flat decal is now printed.
-            const g=bm.geometry.clone(),idx=g.index!,p=g.attributes.position,faces:number[]=[];
-            for(let i=0;i<idx.count;i+=3){
-              const a=idx.getX(i),b=idx.getX(i+1),c=idx.getX(i+2);
-              if(Math.max(p.getY(a),p.getY(b),p.getY(c))>.021)faces.push(a,b,c);
-            }
-            g.setIndex(faces);
-            bm.geometry=g;
-          }
+          hardware(bm);
         }
       });
       this.press.bindings.mount(boardScene);
@@ -768,10 +761,11 @@ export class SkiCharacterRig {
       metalness: isFabric ? 0 : 0.02,
       clearcoat: isFabric ? 0 : 0.12,
       clearcoatRoughness: 0.58,
-      sheen: isFabric ? 0.09 : 0.08,
+      specularIntensity: isFabric ? .28 : 1,
+      sheen: isFabric ? .036 : .08,
       sheenRoughness: 0.78,
       sheenColor: new THREE.Color(0xdbeafe),
-      envMapIntensity: isFabric ? 0.32 : 0.45,
+      envMapIntensity: isFabric ? .19 : .45,
     });
   }
 
@@ -794,7 +788,7 @@ export class SkiCharacterRig {
           mat.color.setHex(p.packSecondary).lerp(new THREE.Color(0xffffff),.80);
         } else if (n.includes('Mat_JacketPrimary')) {
           mat.color.setHex(p.jacketPrimary);
-          mat.roughness = .56 + p.jacketRoughness*.41 - p.jacketClearcoat*.09;
+          mat.roughness = .76 + p.jacketRoughness*.21;
         } else if (n.includes('Mat_JacketSecondary')) {
           mat.color.setHex(p.jacketSecondary);
           mat.roughness = Math.max(.72, p.jacketRoughness) - p.jacketClearcoat*.04;
@@ -803,10 +797,10 @@ export class SkiCharacterRig {
           mat.roughness=.66;
         } else if (n.includes('Mat_JacketAccent')) {
           mat.color.setHex(p.jacketAccent);
-          mat.roughness = 0.36;
+          mat.roughness = .72;
         } else if (n.includes('Mat_SnowPants')) {
           mat.color.setHex(p.snowPants);
-          mat.roughness = p.pantsRoughness;
+          mat.roughness = .71 + .24*p.pantsRoughness;
         } else if (n.includes('Mat_BootsGloves')) {
           mat.color.setHex(p.bootsGloves);
           mat.roughness = 0.44;

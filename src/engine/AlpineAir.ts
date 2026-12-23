@@ -29,11 +29,14 @@ export const alpineAir=/* glsl */`
     // ridges. Retain a thinner free-atmosphere component up to the skyline.
     float daylight=smoothstep(.02,.28,sky.b);
     float layers=(4.85*column+8.*mist)/(1.+d*.00017);
-    float depth=density*d*(1.14+daylight*layers)*smoothstep(45.,310.,d);
+    // Fine aerosol above the inversion. Successive high ridges still
+    // lose contrast even when the line of sight never enters a valley.
+    float aerial=daylight*smoothstep(310.,2900.,d);
+    float depth=density*d*(1.14+daylight*layers+.61*aerial)*smoothstep(45.,310.,d);
     float cosine=clamp(dot(ray,uAlpineSun.xyz)/d,-1.,1.);
     float forward=1./(1.+11.*(1.-cosine));
     vec3 horizon=mix(vec3(.42,.584,.815),vec3(.255,.365,.568),warm);
-    vec3 air=mix(sky,horizon,daylight*.77);
+    vec3 air=mix(sky,horizon,daylight*.77)+vec3(.024,.047,.067)*aerial;
     air+=daylight*(forward*(.68+.64*forward))*mix(vec3(.64,.58,.47),vec3(1.69,.667,.191),warm);
     air+=vec3(.235,.204,.19)*mist;
     vec3 extinction=mix(vec3(.8,.96,1.22),vec3(.965,1.,1.04),min(1.,column+mist));

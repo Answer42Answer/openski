@@ -5,8 +5,7 @@ import type { EdgeShadowTree, ForestPlacementResult } from './ForestPlacement';
 
 /**
  * Long soft winter canopy shadows beyond the directional shadow map + Very-Far
- * canopy density coordination via the existing terrain `uDistrict` texture
- * (no terrain shader edits required).
+ * local tree wells via the existing terrain `uDistrict` texture.
  *
  * Two complementary mechanisms:
  * 1. Projected Canopy Shadows (`ForestCanopyShadows`):
@@ -14,10 +13,8 @@ import type { EdgeShadowTree, ForestPlacementResult } from './ForestPlacement';
  *    canopy shadows from run-edge forest walls along -sunDir. Smoothly fades IN right
  *    where the real-time directional shadow map tapers out (`smoothstep(0.76, 0.98)`),
  *    modulated by `uTlSunVis` (zero double-shadowing inside mountain shade!).
- * 2. Baked Very-Far Canopy Tint & Macro Canopy Height (`rasterizeForestToDistrict`):
- *    Writes placed forest canopy density into `terrain.district` R channel (coordinated
- *    very-far canopy density tint in TerrainField without editing terrain shaders) and
- *    interior canopy height into G channel (baked into `uTlSunVis.g` by TerrainLightBaker).
+ * 2. Per-tree radial stamps for snow wells and filtered visibility. The
+ *    height channel is shared with buildings, distinguished by the R cap.
  */
 
 const MAX_ACTIVE_SHADOWS = 320;
@@ -278,11 +275,9 @@ export class ForestCanopyShadows {
 
 /**
  * Rasterize placed forest canopy into the existing terrain `uDistrict` RG8 DataTexture:
- * - R channel: Very-Far canopy density tint (coordinated via existing TerrainField `uDistrict.r`,
- *   automatically masked off groomed pistes and strengthened beyond 160–1310 m — zero terrain shader edits!)
- * - G channel: Macro canopy height in half-meters for TerrainLightBaker's `cityLight` ray-march.
- *   Interior stands write full canopy height; immediate piste-edge trees write moderated height so
- *   near-field real-time branch shadows keep bright sunlit gaps between crowns!
+ * - R stores canopy opacity up to 74. Reserve higher values for roads and structures.
+ * - G stores effective height in half metres. The light bake uses it for soft
+ *   canopy visibility, with lighter shade at the run edge.
  */
 export function rasterizeForestToDistrict(
   districtTex: THREE.DataTexture | undefined,
@@ -333,10 +328,13 @@ export function rasterizeForestToDistrict(
         const cov = 1 - (dx * dx + dz2) * invR2;
         if (cov <= 0) continue;
         const k = (pj * n + pi) * 2;
-        // R: very-far canopy density tint (soft dark timberland tone, never overwrites roads/buildings)
+        // R above 74 belongs to a road or building. Never give
+        // a roadside tree the opaque height of a building parcel.
+        if (pixels[k] > 74) continue;
+        // Radial opacity for the snow surface.
         const tintVal = Math.round(74 * opacity * cov);
         if (tintVal > pixels[k]) pixels[k] = tintVal;
-        // G: canopy height for macro baked sun shadows (never overwrites taller buildings)
+        // The tallest overlapping crown controls sky visibility.
         const hVal = Math.min(255, Math.round(topHalfM * Math.sqrt(cov)));
         if (hVal > pixels[k + 1]) pixels[k + 1] = hVal;
       }

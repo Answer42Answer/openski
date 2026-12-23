@@ -513,7 +513,7 @@ export class AtmosphereSystem {
    * surrounding each ski resort from 4km out to 28km in every compass direction!
    */
   public horizonVisibility?: StaticVisibility;
-  public async loadRealOuterVista(dataDir: string, rock: THREE.Texture, scree:THREE.Texture, cover:THREE.Texture): Promise<void> {
+  public async loadRealOuterVista(dataDir: string, rock: THREE.Texture, scree:THREE.Texture, cover:THREE.Texture, timber:THREE.Vector4): Promise<void> {
     const cleanDir = dataDir.replace(/\/$/, '');
     try {
       const [meta, binBuf, ridge] = await Promise.all([
@@ -623,7 +623,7 @@ export class AtmosphereSystem {
           : -99999.0;
 
       const mat = new THREE.ShaderMaterial({
-        uniforms: { ...this.peakUniforms, uAlpineSun:alpineSun, uWinterCover:{value:cover}, uErosion:{value:scree}, uRelief: {value:rock}, uRidgeNoise: { value: getTileableNoiseLUT() } },
+        uniforms: { ...this.peakUniforms, uAlpineSun:alpineSun, uWinterCover:{value:cover}, uErosion:{value:scree}, uTimber:{value:timber}, uRelief: {value:rock}, uRidgeNoise: { value: getTileableNoiseLUT() } },
         vertexShader: `
           ${winterProjection}
           centroid varying vec3 vNormalW;

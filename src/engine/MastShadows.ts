@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import type {TerrainField} from './TerrainField';
 import { terrainLightUniforms } from './TerrainLighting';
 
-// The moving sun cascade covers 96 m in chase mode. Beyond its fading
-// border the terrain still needs the silhouettes of the 14 m light poles.
-// One terrain-conforming strip batch, rebuilt only near a new part of the run.
+// One continuous, terrain-conforming shadow inside and outside the sun
+// cascade. The 14 m steel shafts subtend much less than the penumbra
+// on a receding slope. Rebuild only near a new part of the run.
 const active=96, bars=28, stride=bars*2+4;
 const headSample=[-.37,-.26,.35,.67];
 export class MastShadows {
@@ -30,15 +30,13 @@ export class MastShadows {
     const m=new THREE.ShaderMaterial({
       transparent:true,side:THREE.DoubleSide,depthWrite:false,
       polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,
-      uniforms:{uMap:{value:new THREE.Matrix4()},uBounds:terrainLightUniforms.uTlBounds,
+      uniforms:{uBounds:terrainLightUniforms.uTlBounds,
         uSun:terrainLightUniforms.uTlSunVis,uFade:{value:0}},
       vertexShader:`
-        uniform mat4 uMap;
         uniform vec4 uBounds;
-        varying vec2 vLight, vMast, vLand;
+        varying vec2 vMast, vLand;
         varying float vDistance;
         void main(){
-          vLight=(uMap*vec4(position,1.)).xy*2.-1.;
           vLand=(position.xz-uBounds.xy)/uBounds.zw;
           vMast=uv;
           vDistance=distance(position,cameraPosition);
@@ -47,14 +45,13 @@ export class MastShadows {
       fragmentShader:`
         uniform sampler2D uSun;
         uniform float uFade;
-        varying vec2 vLight, vMast, vLand;
+        varying vec2 vMast, vLand;
         varying float vDistance;
         void main(){
-          vec2 border=abs(vLight);
-          float outside=smoothstep(.78,.99,max(border.x,border.y));
-          float rim=1.-smoothstep(.04,1.,abs(vMast.x));
+          float rim=max(0.,1.-vMast.x*vMast.x);
+          rim*=rim*rim;
           float distanceFade=1.-smoothstep(126.,225.,vDistance);
-          float mask=rim*outside*distanceFade*texture2D(uSun,vLand).r;
+          float mask=rim*distanceFade*texture2D(uSun,vLand).r;
           // Short-range sky occlusion remains even behind a convex
           // shoulder, where the long projected shadow is out of view.
           float contact=1.-smoothstep(.33,.92,length(vMast+vec2(0.,2.)));
@@ -70,10 +67,9 @@ export class MastShadows {
     this.mesh.userData.noAO=true;
     this.mesh.visible=false;
   }
-  focus(eye:THREE.Vector3,sun:THREE.Vector3,matrix:THREE.Matrix4,night:number){
+  focus(eye:THREE.Vector3,sun:THREE.Vector3,night:number){
     const {mesh}=this;
     if(night>.83||sun.y<.053){mesh.visible=false;return;}
-    mesh.material.uniforms.uMap.value=matrix;
     mesh.material.uniforms.uFade.value=1-night;
     mesh.visible=true;
     if(this.last.distanceToSquared(eye)<36**2 && this.dir.distanceToSquared(sun)<1e-7)return;
@@ -102,9 +98,14 @@ export class MastShadows {
         // shoulder the ray can run below the foot for the entire strip.
         const level=ground.getBaseHeight(x+ux*dist,z+uz*dist)+dist*drop-y+14.3;
         const post=1-THREE.MathUtils.smoothstep(level,1.18,2.14);
-        const blur=.0052*dist*inv;
-        const width=head&&hit?1.02+blur:.215+blur+.39*post;
-        const weight=head&&hit?.41:.58*(.215+.39*post)/width;
+        // Light travels dist / cos(elevation). Widen the support of
+        // the soft kernel with that path, conserving integrated shade.
+        // Also account for the loss of contrast on snow in scattered sky.
+        const path=Math.max(0,dist)*inv;
+        const radius=head&&hit?1.04:.215+.39*post;
+        const width=radius+.020*path;
+        const haze=THREE.MathUtils.smoothstep(path,5,47);
+        const weight=(head && hit ? .39 : .58)*(1-.69*haze)*radius/width;
         const alpha=weight*THREE.MathUtils.smoothstep(level,-.18,.18)*
           (1-THREE.MathUtils.smoothstep(dist,54,74))*(j===bars-1?0:1);
         const k=n*stride+2*j;

@@ -11,6 +11,7 @@ import { assetUrl } from '../utils/assetUrl';
 import * as THREE from 'three';
 import type { TerrainMeta, TrailData } from '../types';
 import { snowRelief } from './PBRTextures';
+import { timberBelt } from './MountainRelief';
 import { terrainMaterial } from './TerrainMaterial';
 import type { HeightFieldSource } from './TerrainLightBaker';
 import {
@@ -42,6 +43,7 @@ export class TerrainField {
   readonly imprint:SnowImprint;
   readonly aprons=new LiftAprons();
   public readonly rockRelief = new THREE.Texture();
+  readonly timber = new THREE.Vector4();
   public readonly scree = new THREE.Texture();
   public readonly ruttedSnow = new THREE.Texture();
   public readonly powderRelief = new THREE.Texture();
@@ -126,6 +128,7 @@ export class TerrainField {
     ]);
 
     this.meta = metaRes;
+    this.timber.copy(timberBelt(metaRes));
     this.shaderUniforms.uWorldSize.value = metaRes.worldSize;
 
     const u16 = new Uint16Array(binRes);

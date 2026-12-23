@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {TerrainView} from './StaticVisibility';
 
-// Anchor buried 30 cm under the groomed surface. The folded cover and
-// the taper share one silhouette in both the main and sun passes.
+// Anchor buried under the groomed surface. The folded cover and
+// the taper share one silhouette in both lamp LODs.
 export const mastRadius=.416;
 export function paddedMast(){
   const profile=[
@@ -76,9 +76,8 @@ export function paddedMast(){
   return {geometry,material};
 }
 
-/** All lamp components use the same distance decision. Keep the pole,
- * collar and both lamp housings at every range, including in the shadow
- * map. The distant head omits hinge screws and back covers. */
+/** Both lamp LODs share the continuous penumbra in MastShadows. A second
+ * hard shadow from the sun cascade would draw a line through the strip. */
 export class MastDetail {
   private guard=new TerrainView();
   private guardScale=0;
@@ -97,7 +96,7 @@ export class MastDetail {
     this.banks=[[column,housing],[pole,head]].map(pair=>pair.map((g,i)=>{
       const m=new THREE.InstancedMesh(g,i?metal:stand,poles.length);
       m.frustumCulled=false;
-      m.castShadow=true;
+      m.castShadow=false;
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       parent.add(m);
       return m;

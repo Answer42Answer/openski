@@ -273,7 +273,7 @@ try {
       `Songhua Lake combined draw calls ${budget.maxCombinedDrawCalls} > 24`);
     assert.ok(loadMs < 1500, `Songhua Lake placement+build took ${loadMs.toFixed(0)} ms`);
 
-    // Verify Very-Far district canopy density tint (R) and macro height (G) were populated
+    // Verify radial canopy opacity (R) and effective height (G).
     const dBytes = district.image.data;
     let rNonZero = 0, gNonZero = 0;
     for (let i = 0; i < dBytes.length; i += 2) {
@@ -282,8 +282,22 @@ try {
     }
     assert.ok(rNonZero > 20_000 && gNonZero > 20_000, 'District Very-Far canopy tint & height must be populated');
 
+    // Forest texels must not masquerade as buildings in the sun bake.
+    const stamp = new THREE.DataTexture(new Uint8Array(8*8*2), 8, 8, THREE.RGFormat);
+    const center = 2*(4*8+4), pixels = stamp.image.data;
+    const tree = { count:1, tx:[.5], tz:[.5], scaleXZ:[1], scaleY:[1],
+      speciesIdx:[0], activeSpecies:['spruce'], edgeShadowTrees:[] };
+    rasterizeForestToDistrict(stamp,8,tree);
+    assert.ok(pixels[center] > 0 && pixels[center] <= 74 && pixels[center+1] > 3);
+    pixels[center] = 161;
+    pixels[center+1] = 4;
+    rasterizeForestToDistrict(stamp,8,tree);
+    assert.deepEqual([...pixels.slice(center,center+2)],[161,4]);
+
     // Verify every lit forest material compiles cleanly with TerrainLighting, wind sway / impostor,
     // clumped snow, and zero-Bayer staggered alpha-to-coverage cross-fade!
+    const { assertVertexStrides } = await load('VertexLayout');
+    assertVertexStrides(forest.group);
     const checkedMats = new Set();
     forest.group.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;

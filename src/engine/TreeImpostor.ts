@@ -8,7 +8,7 @@ import {
   FOREST_TINT_GLSL,
   forestTreeHash01,
 } from './ForestShading';
-import type { SpeciesGeometrySet } from './TreeSpecies';
+import { SPECIES_META, type SpeciesGeometrySet } from './TreeSpecies';
 
 // The far batch uses the same four crown shapes as the 3D trees. Each
 // instance is a cropped quad, oriented toward the camera and relit in world space.
@@ -136,7 +136,7 @@ void main() {
   vec4 alb = texture2D(uAlbedoAtlas, vUv);
   float isCard = vTreeData.z;
   float cutoff = isCard > 0.5 ? 0.34 : 0.1;
-  if (alb.a < cutoff) discard;
+  if ((isCard > 1.5 ? twigCoverage(alb.a) : alb.a) < cutoff) discard;
 
   vec4 det = texture2D(uDetailAtlas, vUv);
   vec3 n = normalize(vLocalNormal);
@@ -149,7 +149,7 @@ void main() {
   baseRgb = forestNeedles(baseRgb, isCard, vTreeData.x, n.y);
 
   // Average wind exposure across orientations for the baked stand.
-  vec4 snowRes = applyForestSnowClumps(
+  vec4 snowRes = isCard > 1.5 ? winterTwigs(baseRgb,n,det.b,vHeightFrac) : applyForestSnowClumps(
     baseRgb,
     n,
     vLocalPos,
@@ -380,7 +380,9 @@ export class TreeImpostorSystem {
       impGeom[o4 + 3] = spI * variantsPerSpecies + vI + .5 * b.widthRatio;
 
       impLook[o4] = tintHash[i] / 255;
-      impLook[o4 + 1] = snowLoad[i] / 255;
+      // Sign preserves leaf habit even for a lightly loaded evergreen.
+      const evergreen = SPECIES_META[spec.speciesSets[spI].species].evergreen;
+      impLook[o4 + 1] = snowLoad[i] / (evergreen ? 255 : -255);
       impLook[o4 + 2] = b.centerY * sy;
       impLook[o4 + 3] = forestTreeHash01(i);
     }
@@ -422,7 +424,7 @@ export class TreeImpostorSystem {
         varying float vBlendAlt;
         varying float vTreeDist;
         varying float vImpYaw;
-        varying vec3 vImpLook;
+        varying vec4 vImpLook;
         varying float vCulled;
 
         vec2 hemiOctEncodeImp(vec3 d) {
@@ -449,7 +451,7 @@ export class TreeImpostorSystem {
         float effDist = length(toCam + vec3(0., aImpLook.z, 0.)) + jitter;
         vTreeDist = effDist;
         vImpYaw = aImpGeom.z;
-        vImpLook = vec3(aImpLook.xy, position.y * .5 + .5);
+        vImpLook = vec4(aImpLook.x,abs(aImpLook.y),position.y*.5+.5,step(0.,aImpLook.y));
 
         // GPU distance + 6-plane frustum culling (culled billboards collapse outside clip space -> 0 fragments!)
         bool keep = effDist >= uMidEndMin && effDist <= uVeryFarEnd + maxR;
@@ -566,7 +568,7 @@ export class TreeImpostorSystem {
         varying float vBlendAlt;
         varying float vTreeDist;
         varying float vImpYaw;
-        varying vec3 vImpLook;
+        varying vec4 vImpLook;
         varying float vCulled;
 
         ${FOREST_LOD_FADE_GLSL}
@@ -605,6 +607,7 @@ export class TreeImpostorSystem {
           float footprint2 = max(dot(dx,dx), dot(dy,dy)) * uAtlasSize * uAtlasSize;
           float mip = clamp(.5 * log2(max(1., footprint2)), 0., 3.5);
           impAlpha = min(1., impAlpha * (1. + .16 * mip));
+          impAlpha *= 1. - .26*(1.-vImpLook.w)*stand;
           float lodFade = forestFadeIn(vTreeDist, uMidEndMin, uMidEndMax);
           #ifdef ALPHA_TO_COVERAGE
             float finalA = impAlpha * lodFade * forestFadeOut(vTreeDist, uVeryFarStart, uVeryFarEnd);
@@ -616,7 +619,7 @@ export class TreeImpostorSystem {
 
           // The nearest stands retain branch normals. At distance, smoothly
           // approach a sky-facing canopy and retire both normal samples.
-          float crown = smoothstep(.18, .90, vImpLook.z);
+          float crown = smoothstep(.28, .89, vImpLook.z);
           vec3 impWorldN = vec3(0., 1., 0.);
           float impSnowMask = vImpLook.y * crown;
           if (vTreeDist < 300.) {
@@ -630,8 +633,8 @@ export class TreeImpostorSystem {
             float nCy = cos(vImpYaw), nSy = sin(vImpYaw);
             vec3 branch = vec3(locN.x*nCy + locN.z*nSy, locN.y, locN.z*nCy - locN.x*nSy);
             float farMix = smoothstep(180., 300., vTreeDist);
-            vec3 canopy = vec3(0., .48 + .43*crown, 0.);
-            vec3 average = mix(branch, canopy, mix(.76*stand, 1., farMix));
+            vec3 canopy = vec3(0., .33 + .49*crown, 0.);
+            vec3 average = mix(branch, canopy, mix(.52*stand, 1., farMix));
             impWorldN = normalize(average + vec3(0., .018, 0.));
             impSnowMask = mix(impNormPack.a, impSnowMask, farMix);
           }
@@ -639,10 +642,10 @@ export class TreeImpostorSystem {
           impRgb *= 1. + (vImpLook.y - .68) * .44 * impSnowMask;
           // Preserve warm bare stems and cool evergreen interiors. Only
           // snow-bearing upper crowns converge toward the snow colour.
-          float evergreen = smoothstep(.22, .48, vImpLook.y);
-          vec3 body = mix(vec3(.116,.108,.103), vec3(.032,.062,.065), evergreen);
-          vec3 mantle = vec3(.36,.42,.48) * (crown * vImpLook.y);
-          impRgb = mix(impRgb, body + mantle, .80 * stand);
+          vec3 body = mix(vec3(.148,.135,.121),vec3(.023,.046,.049),vImpLook.w);
+          float load = vImpLook.y*(.52+.59*vImpLook.x);
+          vec3 mantle = vec3(.31,.37,.43)*(crown*load);
+          impRgb = mix(impRgb,body+mantle,.63*stand);
           diffuseColor *= vec4(impRgb * forestTreeTint(vImpLook.x), finalA);
         `)
         .replace('#include <alphatest_fragment>', /* glsl */ `
@@ -662,7 +665,7 @@ export class TreeImpostorSystem {
         `);
     };
     mat.customProgramCacheKey = () =>
-      `forestImpostorC3|${allowSeamBlend ? '2tap' : '1tap'}|${spec.treeCoverage ? 'a2c' : 'cut'}`;
+      `forestImpostorD7|${allowSeamBlend ? '2tap' : '1tap'}|${spec.treeCoverage ? 'a2c' : 'cut'}`;
     patchMaterialWithTerrainLight(mat);
     this.material = mat;
 

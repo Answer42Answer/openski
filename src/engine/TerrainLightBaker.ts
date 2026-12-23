@@ -91,7 +91,7 @@ const FRAG_COMMON = /* glsl */ `
     float forest=texture2D(uSplat,uv).b;
     if(!uHasDistrict || forest<=.001)return forest;
     vec2 placed=texture2D(uDistrict,uv).rg;
-    return forest*smoothstep(0.,.036,placed.g)*(1.-smoothstep(.29,.46,placed.r));
+    return forest*smoothstep(0.,.054,placed.g)*(1.-smoothstep(.29,.46,placed.r));
   }
   uniform float uGrid;
   uniform float uWorld;
@@ -145,8 +145,12 @@ const FRAG_SUN = /* glsl */ `
       float d=3.+float(i)*(5.+.36*float(i));
       vec2 p=xz+dir*d;
       vec2 uv=(p-uOrigin)/uWorld;
-      float h=texture2D(uDistrict,uv).g*127.5;
-      if(h>1.5 && !outside(p)){
+      // Tree height shares G with buildings. A tree writes at most
+      // 74/255 into R and already contributes soft forest visibility.
+      // Do not project those texels again as opaque building parcels.
+      vec2 parcel=texture2D(uDistrict,uv).rg;
+      float h=parcel.g*127.5;
+      if(parcel.r>74.5/255. && h>1.5 && !outside(p)){
         float gap=h+sampleH(p)-h0-d*rise;
         float covered=smoothstep(-2.-d*.035,1.,gap);
         shadow=max(shadow,covered*(1.-smoothstep(115.,310.,d)));

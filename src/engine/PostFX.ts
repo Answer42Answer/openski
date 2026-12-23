@@ -184,10 +184,18 @@ const AlpineCinemaShader = {
         vec2 offset=.5*(previous.xy/max(previous.w,.001)-clip.xy);
         vec3 pos=relative.xyz/max(relative.w,.000001);
         float separation=length(vec3(pos.x,pos.y-.91,pos.z));
-        float follow=smoothstep(1.28,1.88,separation);
-        // Leave the centre of the chase view and the rider crisp.
-        float peripheral=smoothstep(.21,.57,distFromCenter);
-        vec2 motion=offset*uShutter*follow*peripheral*(1.+4.2*uSpeedBlur);
+        // Spend the shutter on nearby snow in the lower periphery.
+        // Reuse the reprojection derivatives: trunks, nets and cutouts
+        // either stand upright or have a depth/colour discontinuity.
+        vec3 face=cross(dFdx(pos),dFdy(pos));
+        float up=abs(face.y)*inversesqrt(max(1.e-18,dot(face,face)));
+        float floorMask=smoothstep(.62,.85,up)*smoothstep(.08,.18,relative.w)
+            *(1.-smoothstep(.19,.47,vUv.y))*smoothstep(1.46,2.04,separation);
+        float rim=smoothstep(.27,.55,distFromCenter);
+        float snow=floorMask*rim*smoothstep(.035,.22,level)
+            *(1.-smoothstep(.024,.095,depthBreak))
+            *(1.-smoothstep(.08,.21,length(slope)/(.14+level)));
+        vec2 motion=offset*(uShutter*snow*4.6*uSpeedBlur);
         float actor=0.;
         if(uMoving && separation<1.54){
           // Reconstruct local image velocity with a compact kernel in
@@ -205,7 +213,7 @@ const AlpineCinemaShader = {
           actor=smoothstep(.018,.24,norm)*smoothstep(.015,.17,pos.y);
           // Keep even the fastest moving hand within a single pixel.
           vec2 hand=sum*(uShutter/max(.0001,norm));
-          motion=mix(motion,hand/max(1.,length(hand*uFrame)),actor);
+          motion=mix(motion,.35*hand/max(1.,length(hand*uFrame)),actor);
         }
         float pass=0.;
         if(uPassing && relative.w>.092){
@@ -294,7 +302,7 @@ const AlpineCinemaShader = {
               float radius=width+min(4.8,length(sweep)*.45);
               float strength=smoothstep(.026,.132,t)*(1.-smoothstep(width*.43,radius+1.,d));
               if(strength>poleWeight){
-                motion=mix(motion,sweep/(uFrame*max(1.,length(sweep))),strength);
+                motion=mix(motion,.35*sweep/(uFrame*max(1.,length(sweep))),strength);
                 poleWeight=strength;
               }
             }
@@ -303,7 +311,7 @@ const AlpineCinemaShader = {
         float span=length(motion*uFrame);
         if(span>.4 && previous.w>0.) {
           // Spend additional samples only on the longer scenery streaks.
-          float limit=4.4+11.*uSpeedBlur+5.8*pass;
+          float limit=3.+3.5*uSpeedBlur+5.8*pass;
           float thin=foliage*(1.-poleWeight);
           limit=mix(limit,1.9,thin);
           motion*=min(1.,limit/span);
@@ -315,15 +323,14 @@ const AlpineCinemaShader = {
             float z=texture2D(uDepth,sceneUv(at)).r;
             float relativeDepth=(z-depth)/max(1.-depth,.0003);
             float confidence=1.-smoothstep(.07,.42,abs(relativeDepth));
-            // A thin moving foreground edge exposes its background
-            // during the shutter. Retain that light at the sky end of
-            // a fence post as well as at its snow end. Avoid importing
-            // foreground colour into the background across a silhouette.
-            float reveal=smoothstep(3.,6.,separation)*smoothstep(.1,.53,relativeDepth);
-            confidence=max(confidence,(.63-.55*thin)*reveal);
+            vec3 tap=sanitizeColor(texture2D(tDiffuse,at).rgb);
+            // Transparent netting can share the depth of the snow behind
+            // it. Reject those taps on colour as well as geometry.
+            float sameSnow=1.-smoothstep(.10,.25,length(tap-col)/(.14+level));
+            confidence*=mix(sameSnow,1.,pass);
             confidence=max(confidence,max(.58*actor,.87*pass)*smoothstep(.1,.41,relativeDepth));
             confidence=mix(confidence,1.,poleWeight);
-            acc+=sanitizeColor(texture2D(tDiffuse,at).rgb)*confidence;
+            acc+=tap*confidence;
             weight+=confidence;
           }
           col=mix(col,acc/weight,smoothstep(.4,1.2,span));
@@ -675,9 +682,9 @@ export class AlpinePostFX {
     }
     this.priorPoleMask=poleMask;
 
-    const speedNorm = THREE.MathUtils.smoothstep(speedKmh,42,95);
+    const speedNorm = THREE.MathUtils.smoothstep(speedKmh,50,90);
     const targetBlur = Math.sqrt(cameraMotion)*speedNorm*(airborne ? 1.12 : 1);
-    u.uSpeedBlur.value = !rider || cameraMotion===0 ? 0 : THREE.MathUtils.lerp(
+    u.uSpeedBlur.value = !rider || cameraMotion===0 || speedKmh<=50 ? 0 : THREE.MathUtils.lerp(
       u.uSpeedBlur.value,
       targetBlur,
       1-Math.exp(-9.05*Math.max(0,Math.min(.08,dt)))

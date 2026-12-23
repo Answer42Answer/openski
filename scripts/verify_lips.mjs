@@ -60,9 +60,10 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
   };
   // The continuous net now redirects the original .6 line before the
   // padded mast. Keep that line and add a parallel approach 2 m closer in.
-  for(const hz of [60,30,120])for(const [progress,off,mast] of [[.3,false],[.45,false],[.6,true],[.6,true,true]]){
+  for(const hz of [60,30,120])for(const [progress,off,mast,fixture] of [[.3,false],[.3,false,false,true],[.45,false],[.6,true],[.6,true,true]]){
     solid=net=false;
-    const p=new SkiPhysics(g,park,world),dt=1/hz;
+    const obstacles=fixture?new CollisionWorld():world;
+    const p=new SkiPhysics(g,park,obstacles),dt=1/hz;
     if(off){
       const i=Math.floor(trail.points.length*progress),a=trail.points[i],b=trail.points[i+1];
       const dx=b[0]-a[0],dz=b[2]-a[2],len=Math.hypot(dx,dz);
@@ -101,8 +102,18 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
       skull.push(rider.exposureRig.bones.Head.getWorldPosition(head).y);
       hips.push(rider.exposureRig.bones.Hips.getWorldPosition(head).y);
       if(p.airborne && !airborne.at(-1))flights++;
-      if(!p.airborne && airborne.at(-1))landing=j;
-      if(net && brush<0)brush=j;
+      if(!p.airborne && airborne.at(-1)){
+        landing=j;
+        if(fixture){
+          // Isolate this replay from the resort layout. Put a glancing
+          // net across the run-out, a metre clear of the collision skin.
+          const v=p.vel.clone().setY(0).normalize();
+          const nx=.3*v.x-.954*v.z,nz=.3*v.z+.954*v.x;
+          const cx=x+1.55*nx,cz=z+1.55*nz;
+          obstacles.addFenceSegment(cx-30*nz,cz+30*nx,cx+30*nz,cz-30*nx);
+        }
+      }
+      if((fixture?obstacles.net.engaged:net) && brush<0)brush=j;
       feet.push(y);airborne.push(p.airborne);
       const dy=park.getKickerDelta(x,z);
       rise=Math.max(rise,dy);
@@ -114,11 +125,13 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
       lowest=Math.min(lowest,(skull[j-1]+skull[j+1]-2*skull[j])*hz*hz,
         (hips[j-1]+hips[j+1]-2*hips[j])*hz*hz);
     const [cam,body,ride]=[eye,skull,feet].map(y=>vertical(y,hz));
-    const name='金光大道 '+progress+(mast?' mast ':' ')+hz+' Hz';
+    const name='金光大道 '+progress+(fixture?' landing-net ':mast?' mast ':' ')+hz+' Hz';
     console.log(name,'camera RMS / peak, head RMS, body contact min, base min, air s/m, clearance',
       ...[cam[0],Math.max(-cam[1],cam[2]),body[0],lowest,ride[1],air,peak,low,high].map(v=>v.toFixed(3)));
     assert.ok(Math.max(-cam[1],cam[2])<=40,name+' camera peak');
-    assert.ok(low>=1.6 && high<=2.6,name+' clearance');
+    // Ordinary slopes have their own 1.2–1.7 m test. Allow for the
+    // ballistic crest and for the extra clearance when passing a net.
+    assert.ok(low>=1.0 && high<=2.4,name+' clearance');
     assert.ok(lowest>=-15,name+' body contact');
     const [,down,up]=vertical(pitch,hz);
     assert.ok(Math.max(-down,up)<400,name+' horizon kick');
@@ -126,6 +139,7 @@ export async function verifyLips(load,g,trail,rider,ChaseCamera,checkBoots) {
       // Whether and when this line meets a net depends on the planned
       // layout. The comfort limits above apply with or without contact.
       assert.ok(flights===1 && landing>0 && (brush<0 || brush>landing),name+' landing before net');
+      if(fixture)assert.ok(brush>landing && brush-landing<.5*hz,name+' contact after landing');
       assert.ok(rise>1.45 && air>.15 && peak>.1 && !p.airborne,name+' roller release and catch');
       assert.ok(ride[1]>=-15,name+' unilateral contact');
       assert.equal(p.getTotalScore(),0,'passive release must not award tricks');

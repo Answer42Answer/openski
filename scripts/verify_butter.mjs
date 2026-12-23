@@ -27,14 +27,28 @@ function checkProfile(DeckFlex) {
     assert.ok(Math.abs(deck.pitch(tail ? -.54 : .54))>.15);
     const sign=tail?-1:1;
     const end=tail ? deck.nose : deck.tail;
-    const theta=deck.pitch(0);
+    // Bending can continue between the feet. From the inner edge of
+    // the free binding onward the unloaded beam must stay straight.
+    const start=board ? .136 : 0;
+    const theta=deck.pitch(sign*start);
     // The press should build over the beam without a hinge at the plate.
     for(let i=-65;i<20;i++){
       const slope=deck.pitch(sign*i*.01), next=deck.pitch(sign*(i+1)*.01);
       assert.ok(Math.abs(next-slope)<.015,'smooth bend through the binding');
     }
     for(let j=1;j<=48;j++)
-      assert.ok(Math.abs(deck.pitch(sign*end*j/48)-theta)<THREE.MathUtils.degToRad(6),'straight free section');
+      assert.ok(Math.abs(deck.pitch(sign*(start+(end-start)*j/48))-theta)<THREE.MathUtils.degToRad(6),'straight free section');
+    for(const load of [0,.2,.7,1]){
+      deck.set(load,tail,.8);
+      for(const center of board?[-.25,.25]:[0]){
+        const extent=board ? .1135 : .17;
+        const tangent=deck.pitch(center);
+        for(let i=-10;i<=10;i++){
+          const z=center+i*extent/10;
+          assert.ok(Math.abs(deck.pitch(z)-tangent)<1e-7,'rigid binding plate');
+        }
+      }
+    }
   }
 }
 
@@ -119,6 +133,14 @@ function checkSnow(SnowVFX) {
   assert.ok(vfx.sprayCursor>0 && vfx.tracks.mesh.geometry.drawRange.count>0);
   // Measure the actual mesh across the second row of each stamp.
   const tracks=vfx.tracks, pos=tracks.mesh.geometry.attributes.position;
+  // A press scuffs sideways even when the stamp heading exactly follows
+  // the moving contact. Resolve curvature on a step shorter than 20 cm.
+  function scuff(slip){
+    tracks.clear();
+    for(let j=0;j<2;j++)tracks.stamp(patch.set(0,0,-.1*j),0,'snowboard',1,0,0,0,0,slip);
+    return pos.getX(23)-pos.getX(16);
+  }
+  assert.ok(scuff(.95)>1.5*scuff(.05),'press scuff follows slip');
   for(const style of ['snowboard','ski']){
     const ski=style==='ski';
     function stroke(edge,dx=0){
@@ -222,6 +244,13 @@ export async function verifyButter(load) {
       if(i===-1)neutral=points;
       const axis=new THREE.Vector3().subVectors(points[48],points[0]);
       axis.y=0;
+      const patch=rider.press.patch;
+      if(p.buttering>.99 && !tel.airborne){
+        assert.ok(patch.pressure>.95 && patch.slip>=0 && patch.slip<=1,'press pressure and slip');
+        if(Math.abs(axis.x)>.85*axis.length())assert.ok(patch.slip>.45,'sliding press');
+      }
+      if(ski)for(const pole of [rig.poleL,rig.poleR])
+        assert.ok(pole.localToWorld(new THREE.Vector3(0,-1.18,0)).y>=0,'pole in snow');
       if(prevAxis)assert.ok(axis.angleTo(prevAxis)*hz<THREE.MathUtils.degToRad(480),'stance handoff');
       prevAxis=axis;
       const rate=(p.butterSpinYaw-previous)*hz;

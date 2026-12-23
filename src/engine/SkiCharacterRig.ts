@@ -1249,7 +1249,11 @@ export class SkiCharacterRig {
     // and pre-compute rig-local bone uniform matrices so First-Person camera, Shadow pass, and Main pass stay 100% coherent!
     this.container.updateMatrixWorld(true);
     if (activeRig) {
-      this.press.contact();
+      this.press.contact(inp);
+      if(inp.ground && activeRig.poleL && activeRig.poleR){
+        this.polePlant.clearSnow(activeRig.poleL,inp.ground);
+        this.polePlant.clearSnow(activeRig.poleR,inp.ground);
+      }
       this.syncRigSkinning(activeRig);
       activeRig.syncedThisStep = true;
     }
@@ -1845,13 +1849,13 @@ export class SkiCharacterRig {
           ? bEnv * 0.18
           : 0;
     const spineFwd =
-      0.175 - 1.04*toeDrive -
+      0.175 - 1.20*toeDrive -
       relax * 0.034 +
       effTuck * .096 +
       effAeroTuck * .079 -
       ollieCoil * 0.06 -
       s.popExtend * 0.16 +
-      heelDrop * .68 * (1 - ollieCoil * .45) +
+      heelDrop * 1.02 * (1 - ollieCoil * .45) +
       s.grab * (isMethod ? 0.18 : 0.56) +
       boardButterSpine +
       flipCurl * 0.28;

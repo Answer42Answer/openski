@@ -72,6 +72,7 @@ export class ChaseCamera {
   private readonly sightline = new VerticalTravel();
   private readonly yaw = new Damper();
   private readonly grade = new Damper();
+  private readonly netRise = new Damper();
   private readonly anchor = new THREE.Vector3();
   private readonly normal = new THREE.Vector3();
   private readonly target = new THREE.Vector3();
@@ -131,8 +132,13 @@ export class ChaseCamera {
         const azimuth = pan+lerp(orbit,2.32,show);
         // The rendered feet trail the fixed state by one tick. Leave
         // room for that travel, including its vertical part on steeps.
-        const radius = lerp(5.88-.74*width,3.56,show);
-        const height = lerp(2.10+.06*fast+pitch*1.9,1.22,show)-dip-p.ollieCharge*.09;
+        const radius = lerp(5.42-.43*width,3.56,show);
+        // The rider reaches a fence before the trailing eye does. Start
+        // clearing the web early and hold the reserve until the boom passes.
+        const web = scene.collisions.nearFence(pos.x,pos.z,3.5)
+          || scene.collisions.nearFence(pos.x-4*fx,pos.z-4*fz,3);
+        const lift = this.netRise.step(web ? .4 : 0,9,dt,snap);
+        const height = lerp(1.51+.07*fast+lift+pitch*1.9,1.22,show)-dip-p.ollieCharge*.09;
         chaseBoom(p.surface.camera,pos,eye,aim,azimuth,radius,height,grade,show,p.fall.down,flying || chute,width);
         baseFov = lerp(54,50,show);
       } else {

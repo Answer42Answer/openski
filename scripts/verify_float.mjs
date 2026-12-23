@@ -92,8 +92,8 @@ export async function verifyFloat(load,spawn,trail,rider,ChaseCamera){
     console.log(name,'camera / peak / head / ride / visible / base',...[cam.rms,cam.max,body.rms,ride.rms,snow.rms,bed.rms].map(v=>v.toFixed(2)),
       'eye',low.toFixed(2),high.toFixed(2),'ms',ms.toFixed(3));
     assert.ok(deep&&(off||piste),'exercise real relief and piste transition');
-    assert.ok(cam.rms<=5&&cam.max<=40&&body.rms<=(off?7:6),name+' vertical acceleration');
-    assert.ok(low>=1.6&&high<=2.6,name+' camera clearance');
+    assert.ok(cam.rms<=(off?2:5)&&cam.max<=40&&body.rms<=(off?7:6),name+' vertical acceleration');
+    assert.ok(low>=1.18&&high<=2.0,name+' camera clearance');
     assert.ok(peakFlex-leastFlex>.15,'terrain must still exercise leg suspension');
     assert.ok(cut>.2&&fill>.02&&gap<=.005,'check the running surface in hollows and pillows');
     if(off)assert.ok(checks>5&&trackError<.035,'fresh trench floor error '+trackError);

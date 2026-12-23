@@ -161,9 +161,12 @@ export class BodyPose {
         const lag = THREE.MathUtils.clamp(momentum,-1,1);
         const open = .74*reach+.26*this.pressure;
         const lift = this.wristLoad*(.09+.05*front);
-        hand.set(.133+.019*front+(.23-.11*front)*turn-.095*open*(1-front)-.052*side*lag+.034*side*this.wristLoad,
-          -.421+.017*front+open*(.031+.285*front)-.049*front*turn+.085*side*lag+lift,
-          side*(.138+.027*front+open*(.146+.142*front))+.057*lag).clampLength(0,.426);
+        // Reach along the board early. Keep separation from the hips
+        // through the heel-side sit and let the rear wrist trail lower.
+        const balance=.66*open+.34*reach;
+        hand.set(.14+.032*front+(.04+.025*front)*turn-.065*side*lag+.03*side*this.wristLoad,
+          -.408+.021*front+balance*(.126+.283*front)-.04*front*turn+.071*side*lag+lift,
+          side*(.201+.048*front+balance*(.226+.066*front))+.035*lag).clampLength(0,.46);
         end.lerp(hand,ride/(ride+weight));
       } else if (ride>0) {
         // Keep both grips ahead of the elbows through the edge change.

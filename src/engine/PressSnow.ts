@@ -41,7 +41,7 @@ export class PressSnow {
   public stamp(
     terrain: TerrainField,
     tracks: CarveTracks,
-    patch: THREE.Vector3,
+    patch: THREE.Vector3 & {pressure?:number; slip?:number},
     count: number,
     dt: number
   ): void {
@@ -55,7 +55,8 @@ export class PressSnow {
     const distance = Math.hypot(dx, dz);
     if (distance > 0.0001) {
       // 'snowboard' stamps a single wide butter scuff channel even in a one-ski press
-      tracks.stamp(patch, Math.atan2(-dx, -dz), 'snowboard', 0.76);
+      tracks.stamp(patch, Math.atan2(-dx, -dz), 'snowboard', .42+.58*(patch.pressure??.59),
+        0,0,0,0,patch.slip);
       const n = terrain.getNormal(patch.x, patch.z, this.normal, 0.28);
       const ny = Math.max(0.32, n.y);
       const slopePack = packSlopeXZ(-n.x / ny, -n.z / ny);

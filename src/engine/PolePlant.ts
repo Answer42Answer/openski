@@ -48,4 +48,33 @@ export class PolePlant {
   }
 
   private readonly identity=new THREE.Quaternion();
+  private readonly up=new THREE.Vector3();
+  private readonly shaft=new THREE.Vector3();
+  private readonly inverse=new THREE.Matrix4();
+
+  /** The plant is solved on the ski plane. At full extension the tip can
+   * reach a different slope or wind deposit. After suspension and rail
+   * lift, pivot around the wrist to clear the actual snow at the tip. */
+  clearSnow(pole:THREE.Object3D,ground:NonNullable<AnimInput['ground']>) {
+    for(let i=0;i<4;i++){
+      const p=this.tip.set(0,-length,0).applyMatrix4(pole.matrixWorld);
+      const penetration=ground.getHeight(p.x,p.z)+.003-p.y;
+      if(penetration<=.0001)return;
+      // Against a steep uphill face, simply swinging the tip upward
+      // can move it farther into the hill. Solve against the tangent
+      // plane at the new footprint, then recheck the curved surface.
+      if(!i)this.inverse.copy(pole.parent!.matrixWorld).invert();
+      ground.getNormal(p.x,p.z,this.up,.22);
+      const depth=penetration*this.up.y;
+      this.up.transformDirection(this.inverse);
+      const shaft=this.shaft.copy(this.down).applyQuaternion(pole.quaternion);
+      const y=shaft.dot(this.up);
+      const raise=clamp(y+(depth*(i?1.2:1)+.001)/length,-1,1);
+      const flat=this.target.copy(shaft).addScaledVector(this.up,-y);
+      if(flat.lengthSq()<1e-8)flat.set(0,0,1).projectOnPlane(this.up);
+      flat.setLength(Math.sqrt(1-raise*raise)).addScaledVector(this.up,raise);
+      pole.quaternion.premultiply(this.correction.setFromUnitVectors(shaft,flat));
+      pole.updateMatrixWorld(true);
+    }
+  }
 }

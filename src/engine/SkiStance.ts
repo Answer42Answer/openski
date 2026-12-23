@@ -22,8 +22,9 @@ class SkiLeg {
     this.knee.setFromMatrixPosition(lower.matrixWorld).applyMatrix4(inverse);
     this.thigh = this.hip.distanceTo(this.knee);
     const length = this.knee.distanceTo(this.ankle);
-    // A constant track width projected into the banked equipment frame.
-    this.delta.set(.15*side*Math.cos(roll)-sole.x, y+.15*side*Math.sin(roll)-sole.y, 0);
+    // A slightly narrower transition stance projected into the banked equipment frame.
+    const track=side*(.138+.012*THREE.MathUtils.smoothstep(Math.abs(roll),.06,.52));
+    this.delta.set(track*Math.cos(roll)-sole.x, y+track*Math.sin(roll)-sole.y, 0);
     this.knee.copy(this.ankle).add(this.delta).addScaledVector(shin,length);
   }
 
@@ -59,7 +60,7 @@ export class SkiStance {
   angulate(rig: Legs, edge: number) {
     // Tip the inside hip down and lead with it. Cancel the pelvic turn
     // before the lumbar chain so the shoulders can face down the hill.
-    this.turn.setFromEuler(this.angles.set(0,-.98*edge,.64*edge));
+    this.turn.setFromEuler(this.angles.set(0,-1.22*edge,.64*edge));
     rig.bones.Hips.quaternion.multiply(this.turn);
     rig.bones.Spine.quaternion.premultiply(this.turn.invert());
   }
@@ -72,13 +73,13 @@ export class SkiStance {
     // As the outside leg lengthens, open both cuffs together. Keeping
     // the neutral forward pitch at high bank forces excessive tip lead.
     const apex = THREE.MathUtils.smoothstep(Math.abs(roll),.06,.67);
-    const pitch = .51+.11*flex-.14*apex;
+    const pitch = .46+.075*flex-.075*apex;
     this.shin.set(0,Math.cos(pitch),-Math.sin(pitch));
     this.inverse.copy(stance.matrixWorld).invert();
     this.left.measure(this.inverse,b.LeftUpLeg,b.LeftLeg,b.LeftFoot,l,-1,roll,mid,this.shin);
     this.right.measure(this.inverse,b.RightUpLeg,b.RightLeg,b.RightFoot,r,1,roll,mid,this.shin);
     move.setFromMatrixPosition(b.Hips.matrixWorld).applyMatrix4(this.inverse);
-    const height = .912 - .159*flex + .104*(Math.hypot(Math.sin(roll),.08)-.08);
+    const height = .895 - .159*flex + .104*(Math.hypot(Math.sin(roll),.08)-.08);
     const x = height*Math.tan(angle)-move.x;
     // Ease off the last 3 cm of extension. A hard stop changes the
     // pelvis velocity in one frame as the outside knee reaches its limit.
@@ -87,7 +88,7 @@ export class SkiStance {
     move.set(x,y,0);
     const a = this.left.target(move,weight), c = this.right.target(move,weight);
     const lead = l.z+a.z-r.z-c.z;
-    const excess = lead-THREE.MathUtils.clamp(lead,-.135,.135);
+    const excess = lead-THREE.MathUtils.clamp(lead,-.106,.106);
     a.z -= .5*excess*weight;
     c.z += .5*excess*weight;
     move.multiplyScalar(weight);
